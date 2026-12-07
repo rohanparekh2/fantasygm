@@ -19,8 +19,10 @@ tradesim = "tradesim.cli:main"
 yahoo = ["yahoo_fantasy_api", "yahoo_oauth"]
 espn = ["espn-api"]
 data = ["nba_api", "pandas"]
+nfl = ["nflreadpy>=0.1.5"]
+sleeper = ["requests", "tradesim[nfl]"]
 web = ["fastapi>=0.110", "uvicorn[standard]>=0.29"]
-all = ["tradesim[yahoo,espn,data,web]"]
+all = ["tradesim[yahoo,espn,data,sleeper,web]"]
 dev = ["pytest>=7", "httpx>=0.27"]
 
 [tool.setuptools.packages.find]

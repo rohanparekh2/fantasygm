@@ -117,6 +117,9 @@ export interface StatOdds {
 
 export interface Matchup {
   week: number;
+  kind: "regular" | "playoff" | "consolation";
+  round: number | null;
+  round_name: string | null;
   opponent_id: string;
   opponent_name: string;
   n_sims: number;
@@ -201,7 +204,7 @@ export const api = {
   search: (key: string, body: { me: string; partner: string | null; max_players: number }) =>
     post<{ job_id: string }>(`/leagues/${key}/search`, body),
   job: <R,>(id: string) => request<Job<R>>(`/jobs/${id}`),
-  matchup: (key: string, team: string) => request<{ matchup: Matchup | null }>(`/leagues/${key}/matchup?team=${team}`),
+  matchup: (key: string, team: string) => request<{ matchup: Matchup | null; reason: string | null }>(`/leagues/${key}/matchup?team=${team}`),
   streams: (key: string, team: string) => request<StreamOption[]>(`/leagues/${key}/streams?team=${team}`),
   freeAgents: (key: string) => request<Player[]>(`/leagues/${key}/free-agents?limit=100`),
   addDrop: (key: string, body: { me: string; add: string; drop: string | null }) =>

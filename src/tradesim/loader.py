@@ -36,6 +36,9 @@ def make_adapter(platform: Platform, settings: Settings, interactive: bool = Tru
     if platform is Platform.ESPN:
         from tradesim.adapters.espn import ESPNAdapter
         return ESPNAdapter(settings.espn_s2, settings.espn_swid)
+    if platform is Platform.SLEEPER:
+        from tradesim.adapters.sleeper import SleeperAdapter
+        return SleeperAdapter(settings.sleeper_username)
     raise ConfigError(f"platform {platform.value!r} is not supported yet")
 
 

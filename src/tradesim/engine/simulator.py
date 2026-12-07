@@ -107,12 +107,18 @@ def simulate_season(
         losses[ib] += r.wins
         ties[ib] += r.ties
 
-    # Seeding by win percentage. TODO: platform tiebreakers (points for, head-to-head).
-    games = wins + losses + ties
-    with np.errstate(divide="ignore", invalid="ignore"):
-        pct = np.where(games > 0, (wins + 0.5 * ties) / games, 0.0)
-    jitter = rand.for_key("seeding").random((n_teams, n_sims)) * 1e-9
-    seeds = np.argsort(-(pct + jitter), axis=0)  # seeds[k, s] = team index of seed k+1 in sim s
+    # Seeding: the platform's seeds once the regular season is over, otherwise by win
+    # percentage. TODO: platform tiebreakers (points for, head-to-head) before then.
+    if league.playoff_seeds:
+        ranked = sorted((tid for tid in league.playoff_seeds if tid in index), key=league.playoff_seeds.get)
+        ranked += [tid for tid in ids if tid not in league.playoff_seeds]
+        seeds = np.repeat(np.array([index[tid] for tid in ranked])[:, None], n_sims, axis=1)
+    else:
+        games = wins + losses + ties
+        with np.errstate(divide="ignore", invalid="ignore"):
+            pct = np.where(games > 0, (wins + 0.5 * ties) / games, 0.0)
+        jitter = rand.for_key("seeding").random((n_teams, n_sims)) * 1e-9
+        seeds = np.argsort(-(pct + jitter), axis=0)  # seeds[k, s] = team index of seed k+1 in sim s
 
     n_playoff = min(league.playoff_teams, n_teams)
     made_playoffs = np.zeros((n_teams, n_sims), dtype=bool)
@@ -127,20 +133,29 @@ def simulate_season(
             slot_team[pos] = seeds[k - 1]
             slot_seed[pos] = k
 
+    knocked_out = np.zeros(n_teams + 1, dtype=bool)  # last entry stands for "bye"
+    for tid in league.eliminated:
+        if tid in index:
+            knocked_out[index[tid]] = True
+
     for week in league.playoff_weeks():
         if len(slot_team) == 1:
             break
-        weekly = [sample(t, week) for t in league.teams]
-        stacked = {stat: np.stack([w[stat] for w in weekly]) for stat in weekly[0]}
         ta, tb = slot_team[0::2], slot_team[1::2]
         sa, sb = slot_seed[0::2], slot_seed[1::2]
-        a_advances = np.empty(ta.shape, dtype=bool)
-        for j in range(len(ta)):
-            a = {stat: v[ta[j].clip(0), sims] for stat, v in stacked.items()}
-            b = {stat: v[tb[j].clip(0), sims] for stat, v in stacked.items()}
-            r = sport.score_matchup(a, b, league.scoring)
-            a_wins = (r.wins > r.losses) | ((r.wins == r.losses) & (sa[j] < sb[j]))  # ties: higher seed
-            a_advances[j] = np.where(tb[j] < 0, True, np.where(ta[j] < 0, False, a_wins))
+        if week < league.current_week:
+            # Already played: the team still alive advances.
+            a_advances = (tb < 0) | ((ta >= 0) & ~knocked_out[ta])
+        else:
+            weekly = [sample(t, week) for t in league.teams]
+            stacked = {stat: np.stack([w[stat] for w in weekly]) for stat in weekly[0]}
+            a_advances = np.empty(ta.shape, dtype=bool)
+            for j in range(len(ta)):
+                a = {stat: v[ta[j].clip(0), sims] for stat, v in stacked.items()}
+                b = {stat: v[tb[j].clip(0), sims] for stat, v in stacked.items()}
+                r = sport.score_matchup(a, b, league.scoring)
+                a_wins = (r.wins > r.losses) | ((r.wins == r.losses) & (sa[j] < sb[j]))  # ties: higher seed
+                a_advances[j] = np.where(tb[j] < 0, True, np.where(ta[j] < 0, False, a_wins))
         slot_team = np.where(a_advances, ta, tb)
         slot_seed = np.where(a_advances, sa, sb)
     champions = slot_team[0]

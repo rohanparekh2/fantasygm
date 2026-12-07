@@ -6,7 +6,7 @@
   tradesim suggest                         search the league for trades
   tradesim serve                           the web app, at http://127.0.0.1:8000
 
-Common options: --sport basketball|football, --platform yahoo|espn|fake,
+Common options: --sport basketball|football, --platform yahoo|espn|sleeper|fake,
 --league ID, --me TEAM, --sims N. League ids default to the ones in .env.
 """
 
@@ -185,7 +185,7 @@ def cmd_serve(args) -> None:
 def main(argv: list[str] | None = None) -> None:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--sport", choices=[s.value for s in Sport], default="basketball")
-    common.add_argument("--platform", choices=["yahoo", "espn", "fake"], help="default: yahoo for basketball, espn for football")
+    common.add_argument("--platform", choices=["yahoo", "espn", "sleeper", "fake"], help="default: yahoo for basketball, espn for football")
     common.add_argument("--league", help="league id (default: from .env)")
     common.add_argument("--season", type=int, help="season start year (default: current)")
     common.add_argument("--me", help="your team name (default: the logged-in user's team)")

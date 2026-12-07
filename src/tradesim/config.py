@@ -22,6 +22,7 @@ class Settings:
     yahoo_consumer_secret: str | None
     espn_s2: str | None
     espn_swid: str | None
+    sleeper_username: str | None = None
 
     @staticmethod
     def league_id(platform: Platform, sport: Sport) -> str | None:
@@ -36,4 +37,5 @@ def load_settings() -> Settings:
         yahoo_consumer_secret=os.getenv("YAHOO_CONSUMER_SECRET") or None,
         espn_s2=os.getenv("ESPN_S2") or None,
         espn_swid=os.getenv("ESPN_SWID") or None,
+        sleeper_username=os.getenv("SLEEPER_USERNAME") or None,
     )

@@ -107,13 +107,37 @@ def basketball_progress(
     return progress
 
 
+def _playoff_kind(m: dict) -> str | None:
+    tier = m.get("playoffTierType") or "NONE"
+    if tier == "NONE":
+        return None
+    return "playoff" if tier == "WINNERS_BRACKET" else "consolation"
+
+
 def parse_schedule(raw_schedule: list[dict], regular_weeks: int) -> list[Matchup]:
+    """Regular-season matchups, plus playoff and consolation matchups once ESPN has set them."""
     out = []
     for m in raw_schedule:
         week = m.get("matchupPeriodId", 0)
         home, away = m.get("home", {}).get("teamId"), m.get("away", {}).get("teamId")
-        if week <= regular_weeks and home is not None and away is not None:
-            out.append(Matchup(week, str(home), str(away)))
+        if home is None or away is None:
+            continue  # a bye
+        kind = "regular" if week <= regular_weeks else _playoff_kind(m)
+        if kind:
+            out.append(Matchup(week, str(home), str(away), kind))
+    return out
+
+
+def parse_eliminated(raw_schedule: list[dict], regular_weeks: int) -> set[str]:
+    """Teams that have lost a decided winners-bracket game."""
+    out = set()
+    for m in raw_schedule:
+        if m.get("matchupPeriodId", 0) <= regular_weeks or _playoff_kind(m) != "playoff":
+            continue
+        home, away = m.get("home", {}).get("teamId"), m.get("away", {}).get("teamId")
+        loser = {"HOME": away, "AWAY": home}.get(m.get("winner"))
+        if loser is not None:
+            out.add(str(loser))
     return out
 
 
@@ -200,18 +224,23 @@ class ESPNAdapter(PlatformAdapter):
             playoff_teams=int(lg.settings.playoff_team_count), week_dates=week_dates,
             free_agents=free_agents, my_team_id=my_team,
         )
+        if current_week > regular_weeks:
+            league.playoff_seeds = {
+                str(t.team_id): int(t.standing) for t in lg.teams
+                if getattr(t, "standing", 0) and int(t.standing) <= league.playoff_teams
+            }
+            league.eliminated = parse_eliminated(raw.get("schedule", []), regular_weeks)
         if sport is Sport.FOOTBALL:
             players = [p for t in lg.teams for p in t.roster] + list(espn_free_agents)
             self._football = self._football_projections(players, current_week, int(lg.finalScoringPeriod))
-        if current_week <= regular_weeks:
-            try:
-                league.progress = (
-                    football_progress(lg.box_scores(week=current_week), current_week)
-                    if sport is Sport.FOOTBALL
-                    else basketball_progress(lg.box_scores(matchup_period=current_week), current_week, week_dates)
-                )
-            except Exception as e:  # live stats are a refinement; the week can still be simulated whole
-                log.warning("Couldn't read this week's ESPN box scores: %s", e)
+        try:  # box scores exist for playoff weeks too
+            league.progress = (
+                football_progress(lg.box_scores(week=current_week), current_week)
+                if sport is Sport.FOOTBALL
+                else basketball_progress(lg.box_scores(matchup_period=current_week), current_week, week_dates)
+            )
+        except Exception as e:  # live stats are a refinement; the week can still be simulated whole
+            log.warning("Couldn't read this week's ESPN box scores: %s", e)
         return league
 
     @staticmethod

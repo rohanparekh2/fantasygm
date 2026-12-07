@@ -92,6 +92,7 @@ class Matchup:
     week: int
     team_a: str
     team_b: str
+    kind: str = "regular"  # "regular", "playoff" (winners bracket) or "consolation"
 
 
 @dataclass
@@ -138,15 +139,29 @@ class League:
     free_agents: list[Player] = field(default_factory=list)  # best available, for roster balancing
     my_team_id: str | None = None  # the logged-in user's team, if the platform says
     progress: WeekProgress | None = None  # the week in progress, if it has started
+    # Once the regular season is over: each playoff team's seed, and teams knocked out so far.
+    playoff_seeds: dict[str, int] = field(default_factory=dict)
+    eliminated: set[str] = field(default_factory=set)
 
     def progress_for(self, week: int) -> WeekProgress | None:
         return self.progress if self.progress is not None and self.progress.week == week else None
 
-    def opponent(self, team_id: str, week: int) -> str | None:
+    def matchup_for(self, team_id: str, week: int) -> Matchup | None:
+        """The team's matchup in `week`, including playoff and consolation games the platform has set."""
         for m in self.schedule:
             if m.week == week and team_id in (m.team_a, m.team_b):
-                return m.team_b if m.team_a == team_id else m.team_a
+                return m
         return None
+
+    def opponent(self, team_id: str, week: int) -> str | None:
+        m = self.matchup_for(team_id, week)
+        if m is None:
+            return None
+        return m.team_b if m.team_a == team_id else m.team_a
+
+    def playoff_round(self, week: int) -> int | None:
+        """1 for the first playoff week, and so on; None in the regular season."""
+        return week - self.regular_season_weeks if week > self.regular_season_weeks else None
 
     @property
     def all_players(self) -> list[Player]:
@@ -161,7 +176,7 @@ class League:
     def remaining_matchups(self) -> list[Matchup]:
         return [
             m for m in self.schedule
-            if self.current_week <= m.week <= self.regular_season_weeks
+            if m.kind == "regular" and self.current_week <= m.week <= self.regular_season_weeks
         ]
 
     def playoff_weeks(self) -> list[int]:

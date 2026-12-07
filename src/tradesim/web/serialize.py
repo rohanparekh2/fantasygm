@@ -128,8 +128,15 @@ def trade_result(
 
 
 def matchup(m: MatchupOutlook, league: League) -> dict:
+    rnd = league.playoff_round(m.week)
+    rounds = (league.playoff_teams - 1).bit_length()
     return {
         "week": m.week,
+        "kind": m.kind,
+        "round": rnd,
+        "round_name": None if rnd is None else (
+            "Championship" if rnd == rounds else "Semifinals" if rnd == rounds - 1 else f"Round {rnd}"
+        ),
         "opponent_id": m.opponent_id,
         "opponent_name": league.team(m.opponent_id).name,
         "n_sims": m.n_sims,

@@ -77,12 +77,13 @@ def default_sources(settings: Settings | None = None) -> list[Source]:
                lambda refresh: demo_football()),
     ]
     settings = settings or load_settings()
-    for platform in (Platform.YAHOO, Platform.ESPN):
+    names = {Platform.YAHOO: "Yahoo", Platform.ESPN: "ESPN", Platform.SLEEPER: "Sleeper"}
+    for platform in names:
         for sport in (Sport.BASKETBALL, Sport.FOOTBALL):
             if settings.league_id(platform, sport):
                 sources.append(Source(
                     f"{platform.value}-{sport.value}",
-                    f"My {'Yahoo' if platform is Platform.YAHOO else 'ESPN'} {sport.value} league",
+                    f"My {names[platform]} {sport.value} league",
                     sport, platform, False, _platform_builder(platform, sport, settings),
                 ))
     return sources

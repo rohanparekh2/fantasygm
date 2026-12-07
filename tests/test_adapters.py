@@ -156,3 +156,19 @@ def test_espn_football_progress():
     assert progress.team_stats == {"1": {"FPTS": 31.5}}
     assert progress.slots_used == {"1": {"QB": 1, "FLEX": 1}}
     assert progress.finished == {"espn:1", "espn:2", "espn:4"}
+
+
+def test_espn_playoff_schedule():
+    from tradesim.adapters.espn import parse_eliminated
+
+    raw = [
+        {"matchupPeriodId": 14, "home": {"teamId": 1}, "away": {"teamId": 2}},
+        {"matchupPeriodId": 15, "playoffTierType": "WINNERS_BRACKET", "home": {"teamId": 1}},  # bye
+        {"matchupPeriodId": 15, "playoffTierType": "WINNERS_BRACKET", "home": {"teamId": 3}, "away": {"teamId": 6}, "winner": "HOME"},
+        {"matchupPeriodId": 15, "playoffTierType": "LOSERS_CONSOLATION_LADDER", "home": {"teamId": 7}, "away": {"teamId": 8}, "winner": "AWAY"},
+        {"matchupPeriodId": 16, "playoffTierType": "WINNERS_BRACKET", "home": {"teamId": 1}, "away": {"teamId": 3}, "winner": "UNDECIDED"},
+    ]
+    assert [(m.week, m.team_a, m.team_b, m.kind) for m in parse_schedule(raw, regular_weeks=14)] == [
+        (14, "1", "2", "regular"), (15, "3", "6", "playoff"), (15, "7", "8", "consolation"), (16, "1", "3", "playoff"),
+    ]
+    assert parse_eliminated(raw, regular_weeks=14) == {"6"}

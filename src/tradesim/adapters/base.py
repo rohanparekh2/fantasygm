@@ -41,7 +41,7 @@ class PlatformAdapter(ABC):
 # Without return dates these are rough. TODO: use news / expected return dates.
 WEEKS_OUT = {
     "O": 1, "OUT": 1, "INJ": 1, "SUSP": 1, "SUSPENSION": 1, "SUSPENDED": 1,
-    "IR": 4, "INJURY_RESERVE": 4, "PUP-R": 4, "NFI-R": 4, "IR-R": 4,
+    "IR": 4, "INJURY_RESERVE": 4, "PUP-R": 4, "NFI-R": 4, "IR-R": 4, "PUP": 4, "NFI": 4, "SUS": 1,
 }
 INJURED_SLOTS = {"IL": 2, "IL+": 2, "IR": 4}
 

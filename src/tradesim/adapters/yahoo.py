@@ -92,6 +92,18 @@ def parse_matchups(raw: dict) -> list[tuple[int, list[str], str | None, str | No
     return out
 
 
+def parse_playoff_matchups(raw: dict) -> list[tuple[int, list[str], str, str | None]]:
+    """(week, team keys, "playoff" or "consolation", winner key if decided) for each playoff matchup."""
+    out = []
+    for m in find_key(raw, "matchup"):
+        if not isinstance(m, dict) or str(m.get("is_playoffs", "0")) != "1":
+            continue
+        keys = list(dict.fromkeys(k for k in find_key(m, "team_key") if isinstance(k, str)))
+        kind = "consolation" if str(m.get("is_consolation", "0")) == "1" else "playoff"
+        out.append((int(m["week"]), keys, kind, m.get("winner_team_key") or None))
+    return out
+
+
 def parse_stat_names(raw_settings: dict) -> dict[str, str]:
     """Yahoo stat id -> display name, for every stat the league shows (scored or display-only)."""
     return {
@@ -287,19 +299,27 @@ class YahooAdapter(PlatformAdapter):
             week_dates.update(parse_game_weeks(yh.get(f"game/{key.split('.l.')[0]}/game_weeks")))
         except Exception:  # dates for playoff weeks are a nice-to-have
             pass
-        schedule, current_scoreboard = [], None
-        for week in range(start_week, regular_weeks + 1):
+        schedule, current_scoreboard, eliminated = [], None, set()
+        for week in range(start_week, max(regular_weeks, min(current_week, end_week)) + 1):
             raw_board = yh.get_scoreboard_raw(key, week=week)
             if week == current_week:
                 current_scoreboard = raw_board
             for wk, keys, start, end in parse_matchups(raw_board):
-                if len(keys) == 2:
+                if len(keys) == 2 and wk <= regular_weeks:
                     schedule.append(Matchup(wk, keys[0], keys[1]))
                 if start and end:
                     week_dates[wk] = (date.fromisoformat(start), date.fromisoformat(end))
+            if week > regular_weeks:
+                for wk, keys, kind, winner in parse_playoff_matchups(raw_board):
+                    if len(keys) == 2:
+                        schedule.append(Matchup(wk, keys[0], keys[1], kind))
+                        if kind == "playoff" and winner and wk < current_week:
+                            eliminated.update(k for k in keys if k != winner)
 
-        records = {}
+        records, seeds = {}, {}
         for row in lg.standings():
+            if current_week > regular_weeks and str(row.get("playoff_seed") or "").isdigit():
+                seeds[row["team_key"]] = int(row["playoff_seed"])
             totals = row.get("outcome_totals", {})
             records[row["team_key"]] = Record(
                 float(totals.get("wins", 0)), float(totals.get("losses", 0)), float(totals.get("ties", 0))
@@ -335,4 +355,6 @@ class YahooAdapter(PlatformAdapter):
             records=records, current_week=current_week, regular_season_weeks=regular_weeks,
             playoff_teams=int(s.get("num_playoff_teams", 1)) if uses_playoff else 1,
             week_dates=week_dates, free_agents=free_agents, my_team_id=lg.team_key(), progress=progress,
+            playoff_seeds={k: v for k, v in seeds.items() if uses_playoff and v <= int(s.get("num_playoff_teams", 0))},
+            eliminated=eliminated,
         )

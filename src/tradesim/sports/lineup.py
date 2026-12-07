@@ -24,7 +24,7 @@ SLOT_ELIGIBILITY: dict[str, frozenset[str]] = {
     "UTIL": frozenset({"PG", "SG", "SF", "PF", "C"}),
 }
 
-NON_STARTING = frozenset({"BN", "IR", "IL"})
+NON_STARTING = frozenset({"BN", "IR", "IL", "TAXI"})
 
 
 def starting_slots(slots: dict[str, int]) -> int:

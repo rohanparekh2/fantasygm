@@ -49,21 +49,23 @@ The web app opens on a **demo league**: real NBA players drafted into ten teams,
 cp .env.example .env     # fill in credentials and league ids
 .venv/bin/tradesim outlook                                   # Yahoo basketball (default)
 .venv/bin/tradesim suggest --sport football                  # ESPN football (default)
+.venv/bin/tradesim outlook --sport football --platform sleeper
 .venv/bin/tradesim evaluate --give "Jalen Duren" --get "Dyson Daniels"
 .venv/bin/tradesim roster "Team Name"
 ```
 
-Common options: `--sport basketball|football`, `--platform yahoo|espn|fake`, `--league ID`, `--me TEAM`, `--sims N`, `--refresh` (league data is cached for 6 hours, NBA stats for a day).
+Common options: `--sport basketball|football`, `--platform yahoo|espn|sleeper|fake`, `--league ID`, `--me TEAM`, `--sims N`, `--refresh` (league data is cached for 6 hours, NBA stats for a day).
 
 ### Connecting leagues
 
 - **Yahoo:** create an app at <https://developer.yahoo.com/apps/> (redirect URI `oob`, Fantasy Sports read access) and put its key and secret in `.env`. The first time you open the league, the web app (or the CLI) links to Yahoo; approve access and paste the code back. Tokens are saved to `.yahoo_oauth.json` (git-ignored).
 - **ESPN:** public leagues need only the league id. Private leagues also need the `espn_s2` and `SWID` cookies from your browser while logged in to ESPN. `SWID` also tells the app which team is yours.
+- **Sleeper** (football): no login; set `SLEEPER_NFL_LEAGUE_ID` (the number in the league's URL) and `SLEEPER_USERNAME` (so the app knows your team). Sleeper's API has no projections, so they're built from nflverse box scores in your league's scoring (below).
 
 ## How it works
 
 1. **Load** the league through a platform adapter into one shared model (`models.py`): rosters, schedule, standings, scoring and lineup slots, free agents. Nothing past this point knows which platform the league came from.
-2. **Project** players. Basketball uses NBA.com stats via `nba_api`: this season's per-game numbers, shrunk toward last season when the sample is small and blended with the last 15 games. Football uses ESPN's own season average and projections, in your league's scoring.
+2. **Project** players. Basketball uses NBA.com stats via `nba_api`: this season's per-game numbers, shrunk toward last season when the sample is small and blended with the last 15 games. Football uses ESPN's own season average and projections, in your league's scoring; for Sleeper, nflverse box scores scored with your league's settings (kickers and team defenses included), weighting recent games more and shrinking toward last season when the sample is small.
 3. **Simulate** each remaining week, starting from what's already been scored in the current one. Every player's performance is drawn at random around their projection. In basketball, FG% and FT% come from simulated makes and attempts, and **daily lineup limits** are applied using the real NBA schedule, so a bench player only counts on days a starter has no game. In football, the best lineup is picked each week around bye weeks. Then the playoff bracket is played out.
 4. **Compare** with and without the trade, using the *same random draws for every player* in both runs (common random numbers). The difference comes from the trade, not from simulation noise.
 5. **Search** (`engine/search.py`) runs in three stages. It enumerates deals up to N-for-N, skips ones the other manager would see as lopsided by player value, and screens the rest with a fast analytic estimate of weekly strength. It then fully simulates a shortlist, keeps trades where the partner doesn't get worse, and drops trades padded with players that add nothing.
@@ -86,8 +88,9 @@ frontend/            React + TypeScript app (Vite)
 src/tradesim/
   models.py          Shared data model (League, Team, Player, Trade, ...)
   randomness.py      Per-player random streams (common random numbers)
-  adapters/          yahoo.py, espn.py: platform -> shared model, both sports
+  adapters/          yahoo.py, espn.py (both sports), sleeper.py (football): platform -> shared model
   data/nba.py        NBA projections + schedule from nba_api, cached daily
+  data/nfl.py        NFL projections from nflverse box scores in any league's scoring
   data/static.py     In-memory projections (tests, fake leagues, ESPN football)
   sports/
     base.py          The SportModule interface the engine uses
@@ -111,12 +114,13 @@ src/tradesim/
 
 ## Known limitations
 
-- **Not yet run against live Yahoo or ESPN leagues.** The adapters are written against the libraries' source and tested on payloads shaped like their responses, but the first run on a real league may need fixes.
-- Yahoo football has no projection source yet (ESPN football and both platforms' basketball do). `data/nfl.py` outlines an nflverse-based source that would cover it.
-- The week in progress counts stats already scored (Yahoo and ESPN basketball, ESPN football) and simulates the rest. ESPN basketball reports only FG% and FT% so far, not makes and attempts, so the attempts are estimated from the games played.
+- **Not yet run against live Yahoo or ESPN leagues.** The adapters are written against the libraries' source and tested on payloads shaped like their responses, but the first run on a real league may need fixes. The Sleeper adapter has run against Sleeper's public sample league, which is from a finished season.
+- Yahoo football has no projection source yet. The nflverse projections Sleeper uses would cover it, given a map from Yahoo's scoring stat ids.
+- nflverse projections ignore matchups and depth-chart changes, and players with no NFL games yet (rookies before their debut) have no projection.
+- The week in progress counts stats already scored (Yahoo and ESPN basketball, ESPN and Sleeper football) and simulates the rest. ESPN basketball reports only FG% and FT% so far, not makes and attempts, so the attempts are estimated from the games played.
 - Simulations include game-to-game randomness but not uncertainty in the projections themselves, so the odds are probably overconfident: small roster changes can move them more than they should. Backtesting against past seasons would calibrate this.
 - Injured players are assumed out for a fixed number of weeks by status (ESPN basketball uses real return dates).
-- Standings ties are broken randomly instead of by platform rules; playoff rounds are one week each.
+- Standings ties are broken randomly instead of by platform rules; playoff rounds are one week each (two-week rounds are simulated as one).
 - Variance parameters are rough guesses; fitting them to game logs would sharpen the odds.
 - Basketball points leagues and roto aren't supported.
 - The web app is built for one user on their own computer: leagues, simulations and jobs live in memory, and credentials come from `.env`. Hosting it for other people needs accounts and per-user credential storage.

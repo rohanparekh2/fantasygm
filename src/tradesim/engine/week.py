@@ -36,6 +36,7 @@ class MatchupOutlook:
     week: int
     team_id: str
     opponent_id: str
+    kind: str  # "regular", "playoff" or "consolation"
     n_sims: int
     in_progress: bool
     win: float  # chance of winning the matchup (more categories, or more points)
@@ -56,6 +57,19 @@ class StreamOption:
     @property
     def score(self) -> float:
         return self.expected_wins_change if self.expected_wins_change else self.win_change
+
+
+def no_matchup_reason(league: League, team_id: str) -> str:
+    """Why a team has no matchup this week."""
+    week = league.current_week
+    if week <= league.regular_season_weeks:
+        return "No matchup scheduled this week."
+    seed = league.playoff_seeds.get(team_id)
+    if team_id in league.eliminated or (league.playoff_seeds and (seed is None or seed > league.playoff_teams)):
+        return "Your season is over: you're out of the playoffs."
+    if seed is not None:
+        return "You have a bye this round."
+    return "The platform hasn't set this week's playoff matchups yet."
 
 
 def week_started(league: League, week: int) -> bool:
@@ -86,11 +100,12 @@ def _line_wins(sport: SportModule, league: League, mine, theirs) -> dict[str, tu
 def matchup_outlook(
     league: League, sport: SportModule, team_id: str, n_sims: int = 4000, seed: int = 0
 ) -> MatchupOutlook | None:
-    """Odds for the team's matchup this week, or None if it has no regular-season matchup."""
+    """Odds for the team's matchup this week (regular season or playoffs), or None if it has none."""
     week = league.current_week
-    opponent_id = league.opponent(team_id, week) if week <= league.regular_season_weeks else None
-    if opponent_id is None:
+    m = league.matchup_for(team_id, week)
+    if m is None:
         return None
+    opponent_id = m.team_b if m.team_a == team_id else m.team_a
     me, them = league.team(team_id), league.team(opponent_id)
     mine, theirs = _sample(sport, me, league, seed, n_sims), _sample(sport, them, league, seed, n_sims)
     result = sport.score_matchup(mine, theirs, league.scoring)
@@ -117,7 +132,7 @@ def matchup_outlook(
         ))
 
     return MatchupOutlook(
-        week=week, team_id=team_id, opponent_id=opponent_id, n_sims=n_sims,
+        week=week, team_id=team_id, opponent_id=opponent_id, kind=m.kind, n_sims=n_sims,
         in_progress=started,
         win=float((result.wins > result.losses).mean()), tie=float((result.wins == result.losses).mean()),
         expected_wins=float(np.mean(result.wins)), stats=stats,
@@ -145,7 +160,7 @@ def stream_options(
 ) -> list[StreamOption]:
     """Free-agent pickups that most improve this week's matchup."""
     week = league.current_week
-    opponent_id = league.opponent(team_id, week) if week <= league.regular_season_weeks else None
+    opponent_id = league.opponent(team_id, week)
     if opponent_id is None:
         return []
     me = league.team(team_id)

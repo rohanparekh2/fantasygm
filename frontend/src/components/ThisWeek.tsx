@@ -21,8 +21,8 @@ export function ThisWeek({ league, me, onSeasonImpact }: Props) {
     return (
       <div className="state-card">
         <div>
-          <div className="state-title">No regular-season matchup this week</div>
-          <div className="muted">The regular season is over. Playoff odds are on the Odds tab.</div>
+          <div className="state-title">No matchup for you this week</div>
+          <div className="muted">{matchup.data.reason}</div>
         </div>
       </div>
     );
@@ -92,10 +92,16 @@ function MatchupHero({ league, m }: { league: League; m: Matchup }) {
   return (
     <div className="hero">
       <div className="hero-main">
-        <div className="eyebrow">Week {m.week} vs {m.opponent_name}</div>
+        <div className="eyebrow">
+          {m.kind === "regular" ? `Week ${m.week}` : m.kind === "playoff" ? `Playoffs · ${m.round_name}` : "Consolation bracket"}{" "}
+          vs {m.opponent_name}
+        </div>
         <div className="hero-figure">{pct(m.win, 0)}</div>
         <div className="muted">
-          chance to win the week{categories ? " (more categories than them)" : ""}
+          {m.kind === "playoff"
+            ? m.round_name === "Championship" ? "chance to win the title" : "chance to advance"
+            : "chance to win the week"}
+          {categories ? " (more categories than them)" : ""}
         </div>
       </div>
       <div className="tiles">

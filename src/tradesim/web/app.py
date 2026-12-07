@@ -21,6 +21,7 @@ from tradesim.engine import (
     evaluate_add_drop, evaluate_trade, execute_add_drop, execute_trade, find_pickups, find_trades,
     matchup_outlook, stream_options,
 )
+from tradesim.engine.week import no_matchup_reason
 from tradesim.models import Trade
 from tradesim.web import serialize
 from tradesim.web.store import Job, LoadedLeague, Store
@@ -210,7 +211,9 @@ def create_app(store: Store | None = None) -> FastAPI:
         check_team(ll, team)
         with ll.lock:
             m = matchup_outlook(ll.league, ll.sport, team)
-            return {"matchup": serialize.matchup(m, ll.league) if m else None}
+            if m is None:
+                return {"matchup": None, "reason": no_matchup_reason(ll.league, team)}
+            return {"matchup": serialize.matchup(m, ll.league), "reason": None}
 
     @app.get("/api/leagues/{key}/streams")
     def streams(key: str, team: str):
