@@ -14,6 +14,7 @@ ESPN's projection for the current week when available.
 
 from __future__ import annotations
 
+import logging
 from collections import defaultdict
 from datetime import date, datetime
 from typing import Any
@@ -31,8 +32,11 @@ from tradesim.models import (
     ScoringType,
     Sport,
     Team,
+    WeekProgress,
 )
 from tradesim.sports.basketball import NINE_CAT
+
+log = logging.getLogger(__name__)
 
 SLOT_NAMES = {
     Sport.FOOTBALL: {"RB/WR/TE": "FLEX", "OP": "SUPERFLEX", "D/ST": "DST", "BE": "BN"},
@@ -57,6 +61,50 @@ def scoring_type(espn_type: str | None) -> ScoringType:
     if "POINTS" in t:
         return ScoringType.H2H_POINTS
     raise NotImplementedError(f"ESPN scoring type {espn_type!r} is not supported")
+
+
+def football_progress(box_scores: list[Any], week: int) -> WeekProgress:
+    """Points from players whose games are over, and the lineup slots they filled."""
+    progress = WeekProgress(week=week)
+    for box in box_scores:
+        for team, lineup in ((box.home_team, box.home_lineup), (box.away_team, box.away_lineup)):
+            if not team or isinstance(team, int):
+                continue
+            tid, points, used = str(team.team_id), 0.0, {}
+            for p in lineup:
+                if getattr(p, "game_played", 0) < 100:
+                    continue
+                progress.finished.add(f"espn:{p.playerId}")
+                slot = SLOT_NAMES[Sport.FOOTBALL].get(p.slot_position, p.slot_position)
+                if slot not in ("BN", "IR"):
+                    points += float(p.points or 0.0)
+                    used[slot] = used.get(slot, 0) + 1
+            progress.team_stats[tid] = {"FPTS": points}
+            progress.slots_used[tid] = used
+    return progress
+
+
+def basketball_progress(
+    box_scores: list[Any], week: int, week_dates: dict[int, tuple[date, date]]
+) -> WeekProgress | None:
+    """Category totals so far this week (percentages only, for FG% and FT%), if the week has started."""
+    span, today = week_dates.get(week), date.today()
+    if not span or not span[0] <= today <= span[1]:
+        return None
+    progress = WeekProgress(week=week, as_of=today)
+    for box in box_scores:
+        for team, stats in ((box.home_team, getattr(box, "home_stats", {})), (box.away_team, getattr(box, "away_stats", {}))):
+            if not team or isinstance(team, int):
+                continue
+            line = {}
+            for name, entry in (stats or {}).items():
+                value = entry.get("value") if isinstance(entry, dict) else entry
+                if value is None:
+                    continue
+                key = NBA_CATEGORIES[name].stat if name in NBA_CATEGORIES else name
+                line[key] = float(value)
+            progress.team_stats[str(team.team_id)] = line
+    return progress
 
 
 def parse_schedule(raw_schedule: list[dict], regular_weeks: int) -> list[Matchup]:
@@ -155,6 +203,15 @@ class ESPNAdapter(PlatformAdapter):
         if sport is Sport.FOOTBALL:
             players = [p for t in lg.teams for p in t.roster] + list(espn_free_agents)
             self._football = self._football_projections(players, current_week, int(lg.finalScoringPeriod))
+        if current_week <= regular_weeks:
+            try:
+                league.progress = (
+                    football_progress(lg.box_scores(week=current_week), current_week)
+                    if sport is Sport.FOOTBALL
+                    else basketball_progress(lg.box_scores(matchup_period=current_week), current_week, week_dates)
+                )
+            except Exception as e:  # live stats are a refinement; the week can still be simulated whole
+                log.warning("Couldn't read this week's ESPN box scores: %s", e)
         return league
 
     @staticmethod

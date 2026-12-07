@@ -116,3 +116,43 @@ def test_current_season():
     assert current_season(Sport.BASKETBALL, date(2026, 12, 7)) == 2026
     assert current_season(Sport.BASKETBALL, date(2027, 3, 1)) == 2026
     assert current_season(Sport.FOOTBALL, date(2027, 1, 10)) == 2026
+
+
+def test_yahoo_week_stats():
+    from tradesim.adapters.yahoo import parse_stat_names, parse_week_stats
+
+    settings = {"fantasy_content": {"league": [{}, {"settings": [{"stat_categories": {"stats": [
+        {"stat": {"stat_id": 9004003, "display_name": "FGM/A", "is_only_display_stat": "1"}},
+        {"stat": {"stat_id": 5, "display_name": "FG%"}},
+        {"stat": {"stat_id": 12, "display_name": "PTS"}},
+        {"stat": {"stat_id": 17, "display_name": "ST"}},
+    ]}}]}]}}
+    board = {"fantasy_content": {"league": [{}, {"scoreboard": {"0": {"matchups": {"0": {"matchup": {
+        "week": "9", "0": {"teams": {
+            "0": {"team": [[{"team_key": "466.l.1.t.1"}], {"team_stats": {"coverage_type": "week", "stats": [
+                {"stat": {"stat_id": "9004003", "value": "120/250"}},
+                {"stat": {"stat_id": "5", "value": ".480"}},
+                {"stat": {"stat_id": "12", "value": "310"}},
+                {"stat": {"stat_id": "17", "value": "-"}},
+            ]}}]},
+            "count": 1,
+        }}}}, "count": 1}}}}]}}
+    stats = parse_week_stats(board, parse_stat_names(settings))
+    assert stats == {"466.l.1.t.1": {"FGM": 120.0, "FGA": 250.0, "FG%": 0.48, "PTS": 310.0}}
+
+
+def test_espn_football_progress():
+    from tradesim.adapters.espn import football_progress
+
+    def bp(pid, slot, pts, played):
+        return SimpleNamespace(playerId=pid, slot_position=slot, points=pts, game_played=played)
+
+    box = SimpleNamespace(
+        home_team=SimpleNamespace(team_id=1),
+        home_lineup=[bp(1, "QB", 22.5, 100), bp(2, "RB/WR/TE", 9.0, 100), bp(3, "WR", 0.0, 0), bp(4, "BE", 30.0, 100)],
+        away_team=0, away_lineup=[],
+    )
+    progress = football_progress([box], week=10)
+    assert progress.team_stats == {"1": {"FPTS": 31.5}}
+    assert progress.slots_used == {"1": {"QB": 1, "FLEX": 1}}
+    assert progress.finished == {"espn:1", "espn:2", "espn:4"}

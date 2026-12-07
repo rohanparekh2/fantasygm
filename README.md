@@ -30,7 +30,9 @@ The web app opens on a **demo league**: real NBA players drafted into ten teams,
 | View | What it does |
 |---|---|
 | **Odds** | Every team's playoff and title odds, from 2,000 simulations of the rest of the season |
+| **This week** | Your chance to win this week's matchup and each category in it, counting stats already scored, plus the free agents who'd most improve it (with games left this week) |
 | **Rosters** | Each team's category strengths and weaknesses (basketball) or projected lineup (football), and players' projections |
+| **Waivers** | The best free-agent pickups ranked by how much they raise your title and playoff odds, and an evaluator for any add/drop |
 | **Trade builder** | Pick players on both sides and simulate. Shows both teams' change in title and playoff odds, and why: category win rates or lineup changes. "Copy link" shares the trade; opening the link runs it |
 | **Trade finder** | Searches every deal with every team for trades that help you without costing the other team projected wins |
 
@@ -62,7 +64,7 @@ Common options: `--sport basketball|football`, `--platform yahoo|espn|fake`, `--
 
 1. **Load** the league through a platform adapter into one shared model (`models.py`): rosters, schedule, standings, scoring and lineup slots, free agents. Nothing past this point knows which platform the league came from.
 2. **Project** players. Basketball uses NBA.com stats via `nba_api`: this season's per-game numbers, shrunk toward last season when the sample is small and blended with the last 15 games. Football uses ESPN's own season average and projections, in your league's scoring.
-3. **Simulate** each remaining week. Every player's performance is drawn at random around their projection. In basketball, FG% and FT% come from simulated makes and attempts, and **daily lineup limits** are applied using the real NBA schedule, so a bench player only counts on days a starter has no game. In football, the best lineup is picked each week around bye weeks. Then the playoff bracket is played out.
+3. **Simulate** each remaining week, starting from what's already been scored in the current one. Every player's performance is drawn at random around their projection. In basketball, FG% and FT% come from simulated makes and attempts, and **daily lineup limits** are applied using the real NBA schedule, so a bench player only counts on days a starter has no game. In football, the best lineup is picked each week around bye weeks. Then the playoff bracket is played out.
 4. **Compare** with and without the trade, using the *same random draws for every player* in both runs (common random numbers). The difference comes from the trade, not from simulation noise.
 5. **Search** (`engine/search.py`) runs in three stages. It enumerates deals up to N-for-N, skips ones the other manager would see as lopsided by player value, and screens the rest with a fast analytic estimate of weekly strength. It then fully simulates a shortlist, keeps trades where the partner doesn't get worse, and drops trades padded with players that add nothing.
 
@@ -111,7 +113,8 @@ src/tradesim/
 
 - **Not yet run against live Yahoo or ESPN leagues.** The adapters are written against the libraries' source and tested on payloads shaped like their responses, but the first run on a real league may need fixes.
 - Yahoo football has no projection source yet (ESPN football and both platforms' basketball do). `data/nfl.py` outlines an nflverse-based source that would cover it.
-- The current week is simulated from scratch, ignoring stats already accumulated this week.
+- The week in progress counts stats already scored (Yahoo and ESPN basketball, ESPN football) and simulates the rest. ESPN basketball reports only FG% and FT% so far, not makes and attempts, so the attempts are estimated from the games played.
+- Simulations include game-to-game randomness but not uncertainty in the projections themselves, so the odds are probably overconfident: small roster changes can move them more than they should. Backtesting against past seasons would calibrate this.
 - Injured players are assumed out for a fixed number of weeks by status (ESPN basketball uses real return dates).
 - Standings ties are broken randomly instead of by platform rules; playoff rounds are one week each.
 - Variance parameters are rough guesses; fitting them to game logs would sharpen the odds.

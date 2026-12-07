@@ -73,7 +73,7 @@ export function TradeResultView({ result, league }: { result: TradeResult; leagu
   );
 }
 
-function ImpactCard({ impact, title, league }: { impact: Impact; title: string; league: League }) {
+export function ImpactCard({ impact, title, league }: { impact: Impact; title: string; league: League }) {
   const { before, after } = impact;
   return (
     <div className="impact">

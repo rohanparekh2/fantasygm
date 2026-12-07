@@ -1,3 +1,6 @@
+import pytest
+
+from tradesim.fake import fake_basketball_league, fake_football_league
 from tradesim.data.static import StaticBasketballProjections
 from tradesim.models import Player, Sport
 from tradesim.sports.basketball import NINE_CAT, category_zscores
@@ -33,3 +36,50 @@ def test_optimal_lineup_fills_flex_with_best_leftover():
              (p("wr1", "WR"), 18), (p("wr2", "WR"), 9), (p("qb1", "QB"), 25), (p("qb2", "QB"), 22)]
     lineup = optimal_lineup(cands, {"QB": 1, "RB": 1, "WR": 1, "FLEX": 1, "BN": 5})
     assert sorted(pl.id for pl, _ in lineup) == ["qb1", "rb1", "rb2", "wr1"]
+
+
+def test_week_in_progress_counts_what_is_already_scored():
+    from datetime import timedelta
+
+    from tradesim.models import WeekProgress
+    from tradesim.randomness import RandomSource
+    from tradesim.sports import BasketballModule
+
+    league, proj = fake_basketball_league(seed=2)
+    sport = BasketballModule(proj)
+    team, week = league.teams[0], league.current_week
+    full = sport.games_counted(team, week, league)
+    start = league.week_dates[week][0]
+
+    # Nothing played yet: the whole week is still to come.
+    league.progress = WeekProgress(week=week, as_of=start, team_stats={team.id: {}})
+    assert sport.games_counted(team, week, league) == full
+
+    # After the week: nothing left to simulate, so every draw equals what was scored.
+    league.progress = WeekProgress(week=week, as_of=start + timedelta(days=7),
+                                   team_stats={team.id: {"PTS": 400.0, "FG%": 0.5}})
+    assert sum(sport.games_counted(team, week, league).values()) == 0
+    pts = sport.sample_team_week(team, week, league, RandomSource(0), 50)["PTS"]
+    assert (pts == 400.0).all()
+    so_far = sport.week_so_far(team, league)  # attempts estimated from games played
+    assert so_far["FGA"] > 0 and so_far["FGM"] == pytest.approx(0.5 * so_far["FGA"])
+
+
+def test_football_week_in_progress_uses_only_open_slots():
+    from tradesim.models import WeekProgress
+    from tradesim.randomness import RandomSource
+    from tradesim.sports import FootballModule
+
+    league, proj = fake_football_league(seed=2)
+    sport = FootballModule(proj)
+    team, week = league.teams[0], league.current_week
+    qbs = [p for p in team.roster if "QB" in p.positions]
+    league.progress = WeekProgress(
+        week=week, team_stats={team.id: {"FPTS": 30.0}},
+        finished={p.id for p in qbs}, slots_used={team.id: {"QB": 1}},
+    )
+    lineup_slots = {k: v for k, v in league.scoring.lineup_slots.items() if k != "BN"}
+    pts = sport.sample_team_week(team, week, league, RandomSource(0), 4000)["FPTS"]
+    assert pts.mean() > 30.0  # the QB's 30 points, plus the rest of the lineup still to play
+    league.progress.slots_used[team.id] = dict(lineup_slots)  # every slot already played
+    assert (sport.sample_team_week(team, week, league, RandomSource(0), 10)["FPTS"] == 30.0).all()

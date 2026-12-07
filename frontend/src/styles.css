@@ -238,6 +238,7 @@ button, select, input { font: inherit; color: inherit; }
 
 /* --- Trade result --- */
 .result { display: flex; flex-direction: column; gap: 16px; }
+.trade-bar + .result, .trade-bar ~ .state-card { margin-top: 16px; }
 .verdict { border-radius: 10px; padding: 14px 16px; border-left: 4px solid var(--ink-3); background: var(--surface-2); }
 .verdict.good { border-left-color: var(--good); background: var(--good-wash); }
 .verdict.bad { border-left-color: var(--bad); background: var(--bad-wash); }
@@ -276,6 +277,32 @@ button, select, input { font: inherit; color: inherit; }
 .mini-label { font-size: 0.72rem; color: var(--ink-2); white-space: nowrap; }
 .suggestion-actions { display: flex; gap: 8px; }
 
+/* --- This week --- */
+.tile-value.status { color: var(--accent-strong); }
+.table.matchup td { padding: 9px 10px; }
+.tag.close { background: var(--surface-2); color: var(--ink-2); }
+.streams, .pickups { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.stream, .pickup { display: grid; align-items: center; gap: 16px; padding: 12px 0; border-top: 1px solid var(--hairline); }
+.stream:first-child, .pickup:first-child { border-top: 0; }
+.stream { grid-template-columns: minmax(260px, 1.2fr) 1fr auto; }
+.pickup { grid-template-columns: 30px minmax(240px, 1fr) auto auto; }
+.stream-move, .pickup-move { display: flex; flex-direction: column; gap: 6px; }
+.stream-move > div, .pickup-move > div { display: flex; align-items: center; gap: 6px; }
+.stream-move .tag, .pickup-move .tag { margin-left: 0; width: 44px; text-align: center; }
+.games { font-size: 0.75rem; font-weight: 600; color: var(--accent-strong); background: var(--accent-wash); padding: 1px 7px; border-radius: 999px; margin-left: 4px; white-space: nowrap; }
+.flips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.flip { font-size: 0.75rem; padding: 2px 7px; border-radius: 6px; background: var(--surface-2); color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.flip.up strong { color: var(--good); }
+.flip.down strong { color: var(--bad); }
+
+/* --- Waivers --- */
+.search { width: 100%; font-size: 0.9rem; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.search:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pick.fa { grid-template-columns: 18px minmax(120px, 1fr) auto; }
+.fa-stats { display: flex; gap: 10px; font-size: 0.75rem; color: var(--ink-2); flex-wrap: wrap; justify-content: flex-end; font-variant-numeric: tabular-nums; }
+.fa-stats b { color: var(--ink); font-weight: 600; }
+.chip.plain { padding: 3px 10px; }
+
 /* --- Login --- */
 .login { max-width: 620px; }
 .steps { padding-left: 20px; display: flex; flex-direction: column; gap: 18px; margin: 18px 0 8px; }
@@ -288,6 +315,8 @@ button, select, input { font: inherit; color: inherit; }
   .tiles { grid-template-columns: 1fr 1fr 1fr; }
   .topbar-inner, .tabs-inner, .content, .footer { padding-left: 14px; padding-right: 14px; }
   .suggestion-stats { width: 100%; justify-content: space-between; }
+  .stream, .pickup { grid-template-columns: 1fr; }
+  .pickup .rank { display: none; }
   .mini-stat { text-align: left; }
 }
 @media (max-width: 520px) {

@@ -57,13 +57,13 @@ export function CategoryBars({ profile }: { profile: Categories }) {
 }
 
 /** Category win rates before and after a trade, as a dumbbell per category. */
-export function CategoryChange({ before, after }: { before: Categories; after: Categories }) {
+export function CategoryChange({ before, after, afterLabel = "After the trade" }: { before: Categories; after: Categories; afterLabel?: string }) {
   const afterBy = Object.fromEntries(after.categories.map((c) => [c.stat, c.win_rate]));
   return (
     <div className="dumbbell" role="table" aria-label="Category win rates before and after the trade">
       <div className="legend" aria-hidden>
         <span><i className="key before" /> Before</span>
-        <span><i className="key after" /> After the trade</span>
+        <span><i className="key after" /> {afterLabel}</span>
       </div>
       <div className="catbars-axis" aria-hidden>
         <span />
@@ -104,7 +104,7 @@ export function CategoryChange({ before, after }: { before: Categories; after: C
 }
 
 /** Football: projected starting lineup before and after a trade. */
-export function LineupChange({ before, after, tradedAway }: { before: Lineup; after: Lineup; tradedAway: Set<string> }) {
+export function LineupChange({ before, after, tradedAway, awayLabel = "Traded away" }: { before: Lineup; after: Lineup; tradedAway: Set<string>; awayLabel?: string }) {
   const beforeIds = new Set(before.lineup.map((p) => p.id));
   const afterIds = new Set(after.lineup.map((p) => p.id));
   const benched = before.lineup.filter((p) => !afterIds.has(p.id));
@@ -129,7 +129,7 @@ export function LineupChange({ before, after, tradedAway }: { before: Lineup; af
           ))}
           {benched.map((p) => (
             <tr key={p.id} className="row-out">
-              <td>{p.name} <span className="tag weak">{tradedAway.has(p.id) ? "Traded away" : "Moves to bench"}</span></td>
+              <td>{p.name} <span className="tag weak">{tradedAway.has(p.id) ? awayLabel : "Moves to bench"}</span></td>
               <td>{p.positions.join("/")}</td>
               <td className="num">{p.points.toFixed(1)}</td>
             </tr>
@@ -140,8 +140,8 @@ export function LineupChange({ before, after, tradedAway }: { before: Lineup; af
   );
 }
 
-export function ProfileChange({ before, after, tradedAway }: { before: Profile; after: Profile; tradedAway: Set<string> }) {
-  if (before.kind === "categories" && after.kind === "categories") return <CategoryChange before={before} after={after} />;
-  if (before.kind === "lineup" && after.kind === "lineup") return <LineupChange before={before} after={after} tradedAway={tradedAway} />;
+export function ProfileChange({ before, after, tradedAway, afterLabel, awayLabel }: { before: Profile; after: Profile; tradedAway: Set<string>; afterLabel?: string; awayLabel?: string }) {
+  if (before.kind === "categories" && after.kind === "categories") return <CategoryChange before={before} after={after} afterLabel={afterLabel} />;
+  if (before.kind === "lineup" && after.kind === "lineup") return <LineupChange before={before} after={after} tradedAway={tradedAway} awayLabel={awayLabel} />;
   return null;
 }

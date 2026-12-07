@@ -34,6 +34,7 @@ export interface League {
   wins_label: string;
   my_team_id: string | null;
   teams: TeamSummary[];
+  progress: { week: number; as_of: string | null } | null;
 }
 
 export interface TeamOutlook {
@@ -103,13 +104,52 @@ export interface TradeResult {
   theirs: Impact;
 }
 
-export interface Job {
+export interface StatOdds {
+  stat: string;
+  higher_is_better: boolean;
+  win: number;
+  tie: number;
+  mine_now: number | null;
+  theirs_now: number | null;
+  mine_proj: number;
+  theirs_proj: number;
+}
+
+export interface Matchup {
+  week: number;
+  opponent_id: string;
+  opponent_name: string;
+  n_sims: number;
+  in_progress: boolean;
+  win: number;
+  tie: number;
+  expected_wins: number;
+  stats: StatOdds[];
+}
+
+export interface StreamOption {
+  add: Player;
+  drop: Player;
+  games_left: number | null;
+  win_change: number;
+  expected_wins_change: number;
+  stat_changes: { stat: string; before: number; after: number }[];
+}
+
+export interface AddDropResult {
+  add: Player;
+  drop: Player | null;
+  score: number | null;
+  impact: Impact;
+}
+
+export interface Job<R = { suggestions: TradeResult[] }> {
   id: string;
   status: "running" | "done" | "error";
   stage: string;
   progress: number;
   total: number;
-  result: { suggestions: TradeResult[] } | null;
+  result: R | null;
   error: string | null;
 }
 
@@ -160,7 +200,13 @@ export const api = {
     post<TradeResult>(`/leagues/${key}/evaluate`, body),
   search: (key: string, body: { me: string; partner: string | null; max_players: number }) =>
     post<{ job_id: string }>(`/leagues/${key}/search`, body),
-  job: (id: string) => request<Job>(`/jobs/${id}`),
+  job: <R,>(id: string) => request<Job<R>>(`/jobs/${id}`),
+  matchup: (key: string, team: string) => request<{ matchup: Matchup | null }>(`/leagues/${key}/matchup?team=${team}`),
+  streams: (key: string, team: string) => request<StreamOption[]>(`/leagues/${key}/streams?team=${team}`),
+  freeAgents: (key: string) => request<Player[]>(`/leagues/${key}/free-agents?limit=100`),
+  addDrop: (key: string, body: { me: string; add: string; drop: string | null }) =>
+    post<AddDropResult>(`/leagues/${key}/add-drop`, body),
+  pickups: (key: string, body: { me: string }) => post<{ job_id: string }>(`/leagues/${key}/pickups`, body),
   yahooAuth: () => request<YahooAuth>("/auth/yahoo"),
   yahooLogin: (code: string) => post<YahooAuth>("/auth/yahoo", { code }),
 };

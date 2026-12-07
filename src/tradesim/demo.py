@@ -13,9 +13,12 @@ from datetime import date, timedelta
 import numpy as np
 
 from tradesim.fake import FOOTBALL_POINTS_RANGE, fake_basketball_league, fake_football_league, round_robin
-from tradesim.models import League, Platform, Player, Record, ScoringSettings, ScoringType, Sport, Team
+from tradesim.models import (
+    League, Platform, Player, Record, ScoringSettings, ScoringType, Sport, Team, WeekProgress,
+)
 from tradesim.randomness import RandomSource
 from tradesim.sports import NINE_CAT, BasketballModule, FootballModule, SportModule, category_zscores
+from tradesim.sports.lineup import assign_lineup
 
 log = logging.getLogger(__name__)
 
@@ -59,6 +62,30 @@ def play_weeks(league: League, sport: SportModule, seed: int = 0) -> dict[str, R
             records[tid].losses += float(l[0])
             records[tid].ties += float(r.ties[0])
     return records
+
+
+def start_week(league: League, sport: SportModule, as_of: date | None, seed: int = 0) -> None:
+    """Basketball: mark days before `as_of` as played, with one random draw of what each team scored."""
+    week = league.current_week
+    league.progress = WeekProgress(week=week, as_of=as_of)
+    rng = np.random.default_rng(seed + 20_000)
+    for team in league.teams:
+        by_id = {p.id: p for p in team.roster}
+        totals: dict[str, float] = {}
+        for pid, games in sport.games_counted(team, week, league, "played").items():
+            per_game = sport.projections.per_game(by_id[pid])
+            if games <= 0 or not per_game:
+                continue
+            drawn = {}
+            for stat in ("FGA", "FTA", "3PM", "PTS", "REB", "AST", "STL", "BLK", "TO"):
+                mean = per_game.get(stat, 0.0) * games
+                drawn[stat] = max(round(rng.normal(mean, 0.4 * mean)), 0)
+            for makes, attempts in (("FGM", "FGA"), ("FTM", "FTA")):
+                pct = per_game[makes] / per_game[attempts] if per_game.get(attempts) else 0.0
+                drawn[makes] = int(rng.binomial(drawn[attempts], min(max(pct, 0.0), 1.0)))
+            for stat, value in drawn.items():
+                totals[stat] = totals.get(stat, 0.0) + float(value)
+        league.progress.team_stats[team.id] = totals
 
 
 def _invent_names(rng: np.random.Generator, n: int) -> list[str]:
@@ -127,6 +154,7 @@ def _real_nba_league(seed: int, today: date) -> tuple[League, SportModule]:
     )
     sport = BasketballModule(proj)
     league.records = play_weeks(league, sport, seed)
+    start_week(league, sport, today, seed)
     return league, sport
 
 
@@ -140,6 +168,7 @@ def _synthetic_basketball(seed: int) -> tuple[League, SportModule]:
     league.name, league.id, league.current_week = "Demo 9-Cat League", "demo-nba", 9
     sport = BasketballModule(proj)
     league.records = play_weeks(league, sport, seed)
+    start_week(league, sport, league.week_dates[9][0] + timedelta(days=3), seed)  # Thursday
     return league, sport
 
 
@@ -169,4 +198,24 @@ def demo_football(seed: int = 0) -> tuple[League, SportModule]:
             league.free_agents.append(Player(pid, name, Sport.FOOTBALL, (pos,), team))
     sport = FootballModule(proj)
     league.records = play_weeks(league, sport, seed)
+    _sunday_afternoon(league, sport, seed)
     return league, sport
+
+
+def _sunday_afternoon(league: League, sport: FootballModule, seed: int) -> None:
+    """Football: the early games are over. Their players' points are in; everyone else is still to play."""
+    rng = np.random.default_rng(seed + 30_000)
+    week = league.current_week
+    done_teams = set(rng.choice(NFL_TEAMS, size=18, replace=False))
+    progress = WeekProgress(week=week)
+    progress.finished = {p.id for p in league.all_players if p.pro_team in done_teams}
+    for team in league.teams:
+        candidates = [(p, pts) for p in team.roster if (pts := sport._week_points(p, week, league)) is not None]
+        scored, used = 0.0, {}
+        for slot, p, mean in assign_lineup(candidates, league.scoring.lineup_slots):
+            if p.id in progress.finished:
+                scored += max(float(rng.normal(mean, sport._sd(p, mean))), 0.0)
+                used[slot] = used.get(slot, 0) + 1
+        progress.team_stats[team.id] = {"FPTS": round(scored, 2)}
+        progress.slots_used[team.id] = used
+    league.progress = progress

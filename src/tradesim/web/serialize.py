@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from tradesim.engine import SeasonOutlook, TeamOutlook, TradeImpact
+from tradesim.engine import MatchupOutlook, PickupSuggestion, SeasonOutlook, StreamOption, TeamOutlook, TradeImpact
 from tradesim.models import League, Player, ScoringType, Trade
 from tradesim.sports import SportModule
 
@@ -41,6 +41,10 @@ def league_summary(key: str, league: League, demo: bool) -> dict:
         "categories": cats,
         "wins_label": "category wins" if cats and league.scoring.scoring_type is ScoringType.H2H_CATEGORIES else "wins",
         "my_team_id": league.my_team_id,
+        "progress": (
+            {"week": league.progress.week, "as_of": league.progress.as_of.isoformat() if league.progress.as_of else None}
+            if league.progress else None
+        ),
         "teams": [
             {
                 "id": t.id,
@@ -121,3 +125,52 @@ def trade_result(
         "mine": impact(impacts[me], league, after, sport),
         "theirs": impact(impacts[partner], league, after, sport),
     }
+
+
+def matchup(m: MatchupOutlook, league: League) -> dict:
+    return {
+        "week": m.week,
+        "opponent_id": m.opponent_id,
+        "opponent_name": league.team(m.opponent_id).name,
+        "n_sims": m.n_sims,
+        "in_progress": m.in_progress,
+        "win": r(m.win),
+        "tie": r(m.tie),
+        "expected_wins": r(m.expected_wins, 3),
+        "stats": [
+            {
+                "stat": s.stat, "higher_is_better": s.higher_is_better, "win": r(s.win), "tie": r(s.tie),
+                "mine_now": None if s.mine_now is None else r(s.mine_now),
+                "theirs_now": None if s.theirs_now is None else r(s.theirs_now),
+                "mine_proj": r(s.mine_proj), "theirs_proj": r(s.theirs_proj),
+            }
+            for s in m.stats
+        ],
+    }
+
+
+def stream(o: StreamOption, sport: SportModule, league: League) -> dict:
+    return {
+        "add": player(o.add, sport, league),
+        "drop": player(o.drop, sport, league),
+        "games_left": o.games_left,
+        "win_change": r(o.win_change),
+        "expected_wins_change": r(o.expected_wins_change, 3),
+        "stat_changes": [{"stat": st, "before": r(b), "after": r(a)} for st, b, a in o.stat_changes],
+    }
+
+
+def add_drop(
+    league: League, after: League, sport: SportModule, add: Player, drop: Player | None, i: TradeImpact,
+    score: float | None = None,
+) -> dict:
+    return {
+        "add": player(add, sport, league),
+        "drop": player(drop, sport, league) if drop else None,
+        "score": r(score) if score is not None else None,
+        "impact": impact(i, league, after, sport),
+    }
+
+
+def pickup(s: PickupSuggestion, league: League, after: League, sport: SportModule) -> dict:
+    return add_drop(league, after, sport, s.add, s.drop, s.impact, s.score)

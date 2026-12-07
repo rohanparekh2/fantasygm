@@ -36,7 +36,7 @@ export function useAsync<T>(fn: () => Promise<T>, deps: unknown[], enabled = tru
   return { ...state, reload };
 }
 
-export type Tab = "standings" | "team" | "trade" | "finder";
+export type Tab = "standings" | "week" | "team" | "waivers" | "trade" | "finder";
 
 export interface UrlState {
   league: string | null;
@@ -46,6 +46,8 @@ export interface UrlState {
   partner: string | null;
   give: string[];
   get: string[];
+  add: string | null; // waiver evaluator: free agent to add
+  drop: string | null; // and player to drop
 }
 
 function read(): UrlState {
@@ -54,12 +56,14 @@ function read(): UrlState {
   const tab = q.get("tab") as Tab | null;
   return {
     league: q.get("league"),
-    tab: tab && ["standings", "team", "trade", "finder"].includes(tab) ? tab : "standings",
+    tab: tab && ["standings", "week", "team", "waivers", "trade", "finder"].includes(tab) ? tab : "standings",
     team: q.get("team"),
     me: q.get("me"),
     partner: q.get("partner"),
     give: list("give"),
     get: list("get"),
+    add: q.get("add"),
+    drop: q.get("drop"),
   };
 }
 
@@ -72,6 +76,8 @@ export function urlFor(s: UrlState): string {
   if (s.partner) q.set("partner", s.partner);
   if (s.give.length) q.set("give", s.give.join(","));
   if (s.get.length) q.set("get", s.get.join(","));
+  if (s.add) q.set("add", s.add);
+  if (s.drop) q.set("drop", s.drop);
   const qs = q.toString();
   return `${window.location.pathname}${qs ? `?${qs}` : ""}`;
 }

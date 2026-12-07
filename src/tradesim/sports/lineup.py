@@ -31,8 +31,10 @@ def starting_slots(slots: dict[str, int]) -> int:
     return sum(n for s, n in slots.items() if s not in NON_STARTING)
 
 
-def fill_lineup(candidates: Sequence[tuple[Player, float]], slots: dict[str, int]) -> list[tuple[Player, float]]:
-    """Choose starters from (player, value) pairs, highest value first.
+def assign_lineup(
+    candidates: Sequence[tuple[Player, float]], slots: dict[str, int]
+) -> list[tuple[str, Player, float]]:
+    """Choose starters from (player, value) pairs, highest value first: (slot, player, value) for each.
 
     Fills single-position slots first, then multi-position slots from most to
     least restrictive. That greedy order is optimal for the usual roster
@@ -44,7 +46,7 @@ def fill_lineup(candidates: Sequence[tuple[Player, float]], slots: dict[str, int
     order.sort(key=lambda s: len(SLOT_ELIGIBILITY.get(s, (s,))))
 
     used: set[str] = set()
-    lineup: list[tuple[Player, float]] = []
+    lineup: list[tuple[str, Player, float]] = []
     for slot in order:
         eligible = SLOT_ELIGIBILITY.get(slot, frozenset({slot}))
         for _ in range(slots[slot]):
@@ -55,5 +57,17 @@ def fill_lineup(candidates: Sequence[tuple[Player, float]], slots: dict[str, int
             if pick is None:
                 break
             used.add(pick[0].id)
-            lineup.append(pick)
+            lineup.append((slot, pick[0], pick[1]))
     return lineup
+
+
+def fill_lineup(candidates: Sequence[tuple[Player, float]], slots: dict[str, int]) -> list[tuple[Player, float]]:
+    """The starters `assign_lineup` picks, as (player, value) pairs."""
+    return [(p, v) for _, p, v in assign_lineup(candidates, slots)]
+
+
+def remaining_slots(slots: dict[str, int], used: dict[str, int] | None) -> dict[str, int]:
+    """Lineup slots still open after `used` ones are filled."""
+    if not used:
+        return slots
+    return {s: max(n - used.get(s, 0), 0) for s, n in slots.items()}

@@ -56,7 +56,7 @@ export function TradeBuilder({ league, me, partner, give, get, onChange }: Props
   };
 
   const share = async () => {
-    const url = window.location.origin + urlFor({ league: league.key, tab: "trade", team: null, me, partner, give, get });
+    const url = window.location.origin + urlFor({ league: league.key, tab: "trade", team: null, me, partner, give, get, add: null, drop: null });
     await navigator.clipboard.writeText(url);
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);

@@ -74,3 +74,55 @@ def test_search_job(client):
 def test_yahoo_login_without_credentials(client):
     assert client.get("/api/auth/yahoo").json() == {"configured": False, "authorized": False, "url": None}
     assert client.post("/api/auth/yahoo", json={"code": "abc"}).status_code == 400
+
+
+def wait(client, job_id):
+    for _ in range(600):
+        status = client.get(f"/api/jobs/{job_id}").json()
+        if status["status"] != "running":
+            return status
+        time.sleep(0.1)
+    raise AssertionError("job didn't finish")
+
+
+def test_this_week(client):
+    league = client.get("/api/leagues/demo-football").json()
+    assert league["progress"]["week"] == league["current_week"]
+    m = client.get("/api/leagues/demo-football/matchup?team=t0").json()["matchup"]
+    assert m["opponent_id"] != "t0" and 0 <= m["win"] <= 1
+    assert m["stats"][0]["stat"] == "Points" and m["stats"][0]["mine_now"] is not None
+
+    b = client.get("/api/leagues/demo-basketball/matchup?team=t0").json()["matchup"]
+    assert [s["stat"] for s in b["stats"]][:2] == ["FG%", "FT%"] and b["in_progress"]
+    assert all(0 <= s["mine_now"] <= 1 for s in b["stats"][:2])  # percentages so far are real percentages
+
+    streams = client.get("/api/leagues/demo-football/streams?team=t0").json()
+    assert streams and all(s["win_change"] > 0 for s in streams)
+
+
+def test_add_drop_and_pickups(client):
+    fas = client.get("/api/leagues/demo-football/free-agents").json()
+    mine = client.get("/api/leagues/demo-football/teams/t0").json()["players"]
+    res = client.post("/api/leagues/demo-football/add-drop",
+                      json={"me": "t0", "add": fas[0]["id"], "drop": mine[-1]["id"], "sims": 300}).json()
+    assert res["add"]["id"] == fas[0]["id"] and res["impact"]["profile_after"]["kind"] == "lineup"
+    bad = {"me": "t0", "add": mine[0]["id"], "drop": mine[-1]["id"]}  # not a free agent
+    assert client.post("/api/leagues/demo-football/add-drop", json=bad).status_code == 400
+
+    job = client.post("/api/leagues/demo-football/pickups", json={"me": "t0", "sims": 300}).json()
+    status = wait(client, job["job_id"])
+    assert status["status"] == "done", status["error"]
+    assert all(s["score"] > 0 for s in status["result"]["suggestions"])
+
+
+def test_week_not_started_shows_no_live_stats():
+    from datetime import timedelta
+
+    from tradesim.engine import matchup_outlook
+
+    league, sport = demo_basketball(real_players=False)
+    league.progress.as_of = league.week_dates[league.current_week][0]  # first day: nothing played
+    m = matchup_outlook(league, sport, "t0", n_sims=200)
+    assert not m.in_progress and all(s.mine_now is None for s in m.stats)
+    league.progress.as_of += timedelta(days=2)
+    assert matchup_outlook(league, sport, "t0", n_sims=200).in_progress

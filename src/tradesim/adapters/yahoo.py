@@ -15,6 +15,7 @@ library doesn't expose; it nests data unpredictably, so we search it by key
 from __future__ import annotations
 
 import json
+import logging
 import time
 from datetime import date
 from pathlib import Path
@@ -32,9 +33,13 @@ from tradesim.models import (
     ScoringSettings,
     ScoringType,
     Sport,
+    StatLine,
     Team,
+    WeekProgress,
 )
 from tradesim.sports.basketball import NINE_CAT
+
+log = logging.getLogger(__name__)
 
 AUTHORIZE_URL = "https://api.login.yahoo.com/oauth2/request_auth"
 TOKEN_URL = "https://api.login.yahoo.com/oauth2/get_token"
@@ -84,6 +89,49 @@ def parse_matchups(raw: dict) -> list[tuple[int, list[str], str | None, str | No
             continue
         keys = list(dict.fromkeys(k for k in find_key(m, "team_key") if isinstance(k, str)))
         out.append((int(m["week"]), keys, m.get("week_start"), m.get("week_end")))
+    return out
+
+
+def parse_stat_names(raw_settings: dict) -> dict[str, str]:
+    """Yahoo stat id -> display name, for every stat the league shows (scored or display-only)."""
+    return {
+        str(st["stat_id"]): st["display_name"]
+        for st in find_key(raw_settings, "stat")
+        if isinstance(st, dict) and "stat_id" in st and "display_name" in st
+    }
+
+
+def parse_week_stats(raw_scoreboard: dict, stat_names: dict[str, str]) -> dict[str, StatLine]:
+    """Each team's totals so far this week, from a scoreboard response.
+
+    "FGM/A" style stats ("120/250") become makes and attempts; percentages are
+    kept as-is in case the league doesn't show makes and attempts.
+    """
+    pairs = {f"{c.makes}/{c.attempts[-1]}": c for c in NBA_CATEGORIES.values() if c.is_ratio}  # "FGM/A"
+    out: dict[str, StatLine] = {}
+    for team in find_key(raw_scoreboard, "team"):
+        if not isinstance(team, list):
+            continue
+        key = next((k for k in find_key(team, "team_key") if isinstance(k, str)), None)
+        if key is None:
+            continue
+        line: StatLine = {}
+        for st in find_key(team, "stat"):
+            if not isinstance(st, dict) or "stat_id" not in st:
+                continue
+            name, value = stat_names.get(str(st["stat_id"])), str(st.get("value") or "")
+            if not name or value in ("", "-"):
+                continue
+            try:
+                if name in pairs and "/" in value:
+                    made, att = value.split("/")
+                    line[pairs[name].makes] = float(made)
+                    line[pairs[name].attempts] = float(att)
+                elif name in NBA_CATEGORIES:
+                    line[NBA_CATEGORIES[name].stat] = float(value)
+            except ValueError:
+                continue
+        out[key] = line
     return out
 
 
@@ -223,9 +271,9 @@ class YahooAdapter(PlatformAdapter):
             if unknown:
                 raise NotImplementedError(f"unsupported Yahoo categories: {unknown}")
             categories = tuple(NBA_CATEGORIES[n] for n in names)
+        raw_settings = yh.get_settings_raw(key)
         scoring = ScoringSettings(
-            scoring_type, categories=categories,
-            lineup_slots=parse_roster_slots(yh.get_settings_raw(key), sport),
+            scoring_type, categories=categories, lineup_slots=parse_roster_slots(raw_settings, sport),
         )
 
         current_week = int(s["current_week"])
@@ -239,9 +287,12 @@ class YahooAdapter(PlatformAdapter):
             week_dates.update(parse_game_weeks(yh.get(f"game/{key.split('.l.')[0]}/game_weeks")))
         except Exception:  # dates for playoff weeks are a nice-to-have
             pass
-        schedule = []
+        schedule, current_scoreboard = [], None
         for week in range(start_week, regular_weeks + 1):
-            for wk, keys, start, end in parse_matchups(yh.get_scoreboard_raw(key, week=week)):
+            raw_board = yh.get_scoreboard_raw(key, week=week)
+            if week == current_week:
+                current_scoreboard = raw_board
+            for wk, keys, start, end in parse_matchups(raw_board):
                 if len(keys) == 2:
                     schedule.append(Matchup(wk, keys[0], keys[1]))
                 if start and end:
@@ -268,10 +319,20 @@ class YahooAdapter(PlatformAdapter):
                 if (p := to_player(e, sport, current_week)).id not in rostered and p.positions
             ]
 
+        progress = None
+        span = week_dates.get(current_week)
+        today = date.today()
+        if sport is Sport.BASKETBALL and current_scoreboard and span and span[0] <= today <= span[1]:
+            try:
+                stats = parse_week_stats(current_scoreboard, parse_stat_names(raw_settings))
+                progress = WeekProgress(week=current_week, team_stats=stats, as_of=today)
+            except Exception as e:  # live stats are a refinement; the week can still be simulated whole
+                log.warning("Couldn't read this week's Yahoo stats: %s", e)
+
         return League(
             id=key, name=s.get("name", key), platform=Platform.YAHOO, sport=sport,
             season=int(s.get("season", season or 0)), teams=teams, scoring=scoring, schedule=schedule,
             records=records, current_week=current_week, regular_season_weeks=regular_weeks,
             playoff_teams=int(s.get("num_playoff_teams", 1)) if uses_playoff else 1,
-            week_dates=week_dates, free_agents=free_agents, my_team_id=lg.team_key(),
+            week_dates=week_dates, free_agents=free_agents, my_team_id=lg.team_key(), progress=progress,
         )

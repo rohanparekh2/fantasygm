@@ -6,11 +6,15 @@ import { LoginPanel } from "./components/LoginPanel";
 import { Standings } from "./components/Standings";
 import { TeamView } from "./components/TeamView";
 import { TradeBuilder } from "./components/TradeBuilder";
+import { ThisWeek } from "./components/ThisWeek";
 import { TradeFinder, type FinderState } from "./components/TradeFinder";
+import { Waivers, type PickupsState } from "./components/Waivers";
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "standings", label: "Odds" },
+  { id: "week", label: "This week" },
   { id: "team", label: "Rosters" },
+  { id: "waivers", label: "Waivers" },
   { id: "trade", label: "Trade builder" },
   { id: "finder", label: "Trade finder" },
 ];
@@ -29,18 +33,21 @@ export default function App() {
 
   // Finder results survive switching tabs; they belong to one league and team.
   const [finder, setFinder] = useState<FinderState | null>(null);
+  const [pickups, setPickups] = useState<PickupsState | null>(null);
 
   const me = useMemo(() => pickMe(league.data, url.me), [league.data, url.me]);
 
   const selectLeague = (key: string) => {
     setFinder(null);
-    setUrl({ league: key, team: null, me: null, partner: null, give: [], get: [] });
+    setPickups(null);
+    setUrl({ league: key, team: null, me: null, partner: null, give: [], get: [], add: null, drop: null });
   };
 
   const selectMe = (id: string) => {
     if (leagueKey) localStorage.setItem(`tradesim:me:${leagueKey}`, id);
     setFinder(null);
-    setUrl({ me: id, partner: url.partner === id ? null : url.partner, give: [], get: [] });
+    setPickups(null);
+    setUrl({ me: id, partner: url.partner === id ? null : url.partner, give: [], get: [], add: null, drop: null });
   };
 
   const openTrade = (partner: string, give: string[], get: string[]) =>
@@ -117,6 +124,14 @@ export default function App() {
               onRefresh={() => { setRefreshing(true); league.reload(); }} />
             {url.tab === "standings" && (
               <Standings league={league.data} me={me} onTeam={(id) => setUrl({ tab: "team", team: id })} />
+            )}
+            {url.tab === "week" && (
+              <ThisWeek league={league.data} me={me}
+                onSeasonImpact={(add, drop) => setUrl({ tab: "waivers", add, drop })} />
+            )}
+            {url.tab === "waivers" && (
+              <Waivers league={league.data} me={me} add={url.add} drop={url.drop} onChange={(patch) => setUrl(patch)}
+                state={pickups} setState={setPickups} />
             )}
             {url.tab === "team" && (
               <TeamView league={league.data} me={me} teamId={url.team ?? me}

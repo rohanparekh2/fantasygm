@@ -42,7 +42,7 @@ export function TradeFinder({ league, me, state, setState, onOpen }: Props) {
     if (!running || !job) return;
     const id = setInterval(async () => {
       try {
-        const next = await api.job(job.id);
+        const next = await api.job<{ suggestions: TradeResult[] }>(job.id);
         const cur = stateRef.current;
         if (cur && cur.job.id === next.id) setState({ ...cur, job: next });
       } catch (e) {
@@ -117,12 +117,12 @@ export function TradeFinder({ league, me, state, setState, onOpen }: Props) {
   );
 }
 
-function Progress({ job }: { job: Job }) {
+export function Progress({ job, stages = STAGES }: { job: Job<unknown>; stages?: Record<string, string> }) {
   const frac = job.stage === "simulating" && job.total ? job.progress / job.total : job.stage === "screening" ? 0.05 : 0.02;
   return (
     <div className="progress" role="status" aria-live="polite">
       <div className="progress-label">
-        {STAGES[job.stage] ?? job.stage}
+        {stages[job.stage] ?? job.stage}
         {job.stage === "simulating" && job.total > 0 && <span className="muted"> {job.progress} of {job.total}</span>}
       </div>
       <div className="progress-track"><div className="progress-fill" style={{ width: `${Math.max(frac, 0.02) * 100}%` }} /></div>
@@ -155,7 +155,7 @@ function Suggestion({ rank, result, league, onOpen }: { rank: number; result: Tr
   );
 }
 
-function Stat({ label, value, good }: { label: string; value: string; good: boolean }) {
+export function Stat({ label, value, good }: { label: string; value: string; good: boolean }) {
   return (
     <div className="mini-stat">
       <div className={`mini-value ${good ? "up" : "down"}`}><span aria-hidden>{good ? "▲" : "▼"}</span> {value}</div>

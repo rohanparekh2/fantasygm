@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from datetime import date
 from typing import Iterable, Protocol
 
 import numpy as np
@@ -20,7 +21,7 @@ from tradesim.models import (
 from tradesim.randomness import RandomSource
 from tradesim.sports.base import Moments, SportModule, win_probability
 from tradesim.sports.lineup import fill_lineup
-from tradesim.sports.scoring import WeekResult, score_categories
+from tradesim.sports.scoring import WeekResult, category_value, score_categories
 
 NINE_CAT: tuple[Category, ...] = (
     Category("FG%", makes="FGM", attempts="FGA"),
@@ -85,8 +86,32 @@ class BasketballModule(SportModule):
 
     # --- Simulation ---
 
-    def games_counted(self, team: Team, week: int, league: League) -> dict[str, int]:
-        """How many of each player's games count this week.
+    def _days(self, player: Player, week: int, league: League, part: str) -> set[date] | None:
+        """The player's game days this week: all of them, or in the week in progress only
+        those still to come ("remaining") or already played ("played")."""
+        game_days = getattr(self.projections, "game_days", None)
+        days = game_days(player, week) if game_days else None
+        if days is None or part == "all":
+            return days
+        progress = league.progress_for(week)
+        if progress is None or progress.as_of is None:  # the week hasn't started
+            return days if part == "remaining" else set()
+        if part == "remaining":
+            return {d for d in days if d >= progress.as_of}
+        return {d for d in days if d < progress.as_of}
+
+    def _remaining_share(self, week: int, league: League) -> float:
+        """Share of the week still to play, for projections without per-day schedules."""
+        progress = league.progress_for(week)
+        span = league.week_dates.get(week)
+        if progress is None or progress.as_of is None or not span:
+            return 1.0
+        total = (span[1] - span[0]).days + 1
+        left = (span[1] - max(progress.as_of, span[0])).days + 1
+        return min(max(left / total, 0.0), 1.0)
+
+    def games_counted(self, team: Team, week: int, league: League, part: str = "remaining") -> dict[str, int]:
+        """How many of each player's games count this week (by default, the ones still to play).
 
         With per-day schedules and lineup slots, each day starts the most
         valuable players with a game that day (respecting positions), so bench
@@ -94,14 +119,16 @@ class BasketballModule(SportModule):
         game by every healthy player counts.
         """
         healthy = [p for p in team.roster if p.available(week) and self.projections.per_game(p)]
-        game_days = getattr(self.projections, "game_days", None)
         slots = league.scoring.lineup_slots
-        if not slots or game_days is None:
-            return {p.id: self.projections.games_in_week(p, week) for p in healthy}
+        if not slots or getattr(self.projections, "game_days", None) is None:
+            share = self._remaining_share(week, league)
+            share = share if part == "remaining" else 1 - share if part == "played" else 1.0
+            return {p.id: round(self.projections.games_in_week(p, week) * share) for p in healthy}
 
-        key = (week, tuple(sorted(p.id for p in healthy)))
+        progress = league.progress_for(week)
+        key = (week, part, progress.as_of if progress else None, tuple(sorted(p.id for p in healthy)))
         if key not in self._games_counted_cache:
-            days = {p.id: game_days(p, week) or set() for p in healthy}
+            days = {p.id: self._days(p, week, league, part) or set() for p in healthy}
             counts = dict.fromkeys(days, 0)
             for day in sorted(set().union(*days.values())):
                 playing = [(p, self.player_value(p, league)) for p in healthy if day in days[p.id]]
@@ -110,6 +137,35 @@ class BasketballModule(SportModule):
             self._games_counted_cache[key] = counts
         return self._games_counted_cache[key]
 
+    def games_left(self, player: Player, league: League) -> int | None:
+        week = league.current_week
+        days = self._days(player, week, league, "remaining")
+        if days is not None:
+            return len(days)
+        return round(self.projections.games_in_week(player, week) * self._remaining_share(week, league))
+
+    def week_so_far(self, team: Team, league: League) -> StatLine | None:
+        """Totals so far this week. If the platform gave only a percentage for a ratio
+        category, attempts are estimated from the games the roster has played, so
+        the percentage carries the right weight against the rest of the week."""
+        so_far = super().week_so_far(team, league)
+        if so_far is None:
+            return None
+        for cat in self.categories(league):
+            if cat.is_ratio and cat.attempts not in so_far:
+                pct = so_far.get(cat.stat)
+                attempts = 0.0
+                if pct is not None:
+                    by_id = {p.id: p for p in team.roster}
+                    for pid, games in self.games_counted(team, league.current_week, league, "played").items():
+                        attempts += (self.projections.per_game(by_id[pid]) or {}).get(cat.attempts, 0.0) * games
+                so_far[cat.attempts] = attempts
+                so_far[cat.makes] = (pct or 0.0) * attempts
+        return so_far
+
+    def matchup_stats(self, league: League):
+        return [(c.stat, lambda s, c=c: category_value(s, c), c.higher_is_better) for c in self.categories(league)]
+
     def sample_team_week(
         self, team: Team, week: int, league: League, rand: RandomSource, n: int
     ) -> dict[str, np.ndarray]:
@@ -117,6 +173,10 @@ class BasketballModule(SportModule):
             raise NotImplementedError("basketball points leagues are not supported yet")
         cats = self.categories(league)
         totals = {stat: np.zeros(n) for stat in _needed_stats(cats)}
+        if league.progress_for(week):
+            for stat, value in (self.week_so_far(team, league) or {}).items():
+                if stat in totals:
+                    totals[stat] += value
 
         by_id = {p.id: p for p in team.roster}
         for pid, games in self.games_counted(team, week, league).items():

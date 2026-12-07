@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import math
 from abc import ABC, abstractmethod
+from typing import Callable, Mapping
 
 import numpy as np
 
-from tradesim.models import League, Player, ScoringSettings, Sport, Team
+from tradesim.models import League, Player, ScoringSettings, Sport, StatLine, Team
 from tradesim.randomness import RandomSource
 from tradesim.sports.scoring import WeekResult
 
 # Stat name -> (mean, variance) of a team's total in a typical remaining week.
 Moments = dict[str, tuple[float, float]]
+
+# A matchup line shown to the user: (label, value from weekly totals, higher is better).
+StatLineSpec = tuple[str, Callable[[Mapping[str, np.ndarray]], np.ndarray], bool]
 
 
 def normal_cdf(z: float) -> float:
@@ -45,6 +49,21 @@ class SportModule(ABC):
         self, a: dict[str, np.ndarray], b: dict[str, np.ndarray], scoring: ScoringSettings
     ) -> WeekResult:
         """Team a's result against team b, given both teams' weekly totals."""
+
+    def matchup_stats(self, league: League) -> list[StatLineSpec]:
+        """The lines a weekly matchup is decided on: categories, or total points."""
+        return [("Points", lambda s: s["FPTS"], True)]
+
+    def week_so_far(self, team: Team, league: League) -> StatLine | None:
+        """What the team has already scored in the week in progress, if one is."""
+        progress = league.progress
+        if progress is None:
+            return None
+        return dict(progress.team_stats.get(team.id, {}))
+
+    def games_left(self, player: Player, league: League) -> int | None:
+        """Games the player has left in the current week, where that's meaningful."""
+        return None
 
     # --- Analytic approximations (fast), for screening trades and explaining them ---
 

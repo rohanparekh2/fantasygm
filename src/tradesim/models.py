@@ -103,6 +103,24 @@ class ScoringSettings:
 
 
 @dataclass
+class WeekProgress:
+    """What has already happened in the week being played, so only the rest is simulated.
+
+    `team_stats` holds each team's totals so far (counting stats; for ratio
+    categories the makes and attempts, or just the percentage if that's all the
+    platform reports). Basketball simulates only games on or after `as_of`.
+    Football simulates only players not in `finished` (whose games are over),
+    in the lineup slots not already used by finished starters (`slots_used`).
+    """
+
+    week: int
+    team_stats: dict[str, StatLine] = field(default_factory=dict)
+    as_of: date | None = None
+    finished: set[str] = field(default_factory=set)
+    slots_used: dict[str, dict[str, int]] = field(default_factory=dict)
+
+
+@dataclass
 class League:
     id: str
     name: str
@@ -119,6 +137,16 @@ class League:
     week_dates: dict[int, tuple[date, date]] = field(default_factory=dict)  # week -> (first day, last day)
     free_agents: list[Player] = field(default_factory=list)  # best available, for roster balancing
     my_team_id: str | None = None  # the logged-in user's team, if the platform says
+    progress: WeekProgress | None = None  # the week in progress, if it has started
+
+    def progress_for(self, week: int) -> WeekProgress | None:
+        return self.progress if self.progress is not None and self.progress.week == week else None
+
+    def opponent(self, team_id: str, week: int) -> str | None:
+        for m in self.schedule:
+            if m.week == week and team_id in (m.team_a, m.team_b):
+                return m.team_b if m.team_a == team_id else m.team_a
+        return None
 
     @property
     def all_players(self) -> list[Player]:

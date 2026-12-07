@@ -9,7 +9,7 @@ import numpy as np
 from tradesim.models import League, Player, ScoringSettings, Sport, StatLine, Team
 from tradesim.randomness import RandomSource
 from tradesim.sports.base import Moments, SportModule, win_probability
-from tradesim.sports.lineup import fill_lineup
+from tradesim.sports.lineup import fill_lineup, remaining_slots
 from tradesim.sports.scoring import WeekResult, score_points
 
 # Week-to-week spread of fantasy points as a fraction of the projection.
@@ -60,11 +60,19 @@ class FootballModule(SportModule):
     def sample_team_week(
         self, team: Team, week: int, league: League, rand: RandomSource, n: int
     ) -> dict[str, np.ndarray]:
-        candidates = [
-            (p, pts) for p in team.roster if (pts := self._week_points(p, week, league)) is not None
-        ]
+        progress = league.progress_for(week)
+        finished = progress.finished if progress else set()
+        slots = league.scoring.lineup_slots
         total = np.zeros(n)
-        for player, mean in optimal_lineup(candidates, league.scoring.lineup_slots):
+        if progress:
+            # Points already scored stand; the rest of the lineup is whoever hasn't played yet.
+            total += (progress.team_stats.get(team.id) or {}).get("FPTS", 0.0)
+            slots = remaining_slots(slots, progress.slots_used.get(team.id))
+        candidates = [
+            (p, pts) for p in team.roster
+            if p.id not in finished and (pts := self._week_points(p, week, league)) is not None
+        ]
+        for player, mean in optimal_lineup(candidates, slots):
             total += mean + self._sd(player, mean) * rand.for_player(player.id, week).standard_normal(n)
         return {"FPTS": total}
 

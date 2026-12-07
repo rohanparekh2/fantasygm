@@ -17,7 +17,10 @@ from pydantic import BaseModel, Field
 
 from tradesim.adapters.base import NeedsLogin
 from tradesim.config import ConfigError
-from tradesim.engine import evaluate_trade, execute_trade, find_trades
+from tradesim.engine import (
+    evaluate_add_drop, evaluate_trade, execute_add_drop, execute_trade, find_pickups, find_trades,
+    matchup_outlook, stream_options,
+)
 from tradesim.models import Trade
 from tradesim.web import serialize
 from tradesim.web.store import Job, LoadedLeague, Store
@@ -41,6 +44,19 @@ class SearchRequest(BaseModel):
     max_players: int = Field(2, ge=1, le=3)
     top: int = Field(8, ge=1, le=25)
     sims: int = Field(2000, ge=100, le=10000)
+
+
+class AddDropRequest(BaseModel):
+    me: str
+    add: str
+    drop: str | None = None
+    sims: int = Field(2000, ge=100, le=20000)
+
+
+class PickupsRequest(BaseModel):
+    me: str
+    sims: int = Field(2000, ge=100, le=10000)
+    top: int = Field(8, ge=1, le=25)
 
 
 class LoginRequest(BaseModel):
@@ -119,7 +135,7 @@ def create_app(store: Store | None = None) -> FastAPI:
             }
 
     @app.get("/api/leagues/{key}/free-agents")
-    def free_agents(key: str, limit: int = Query(25, ge=1, le=100)):
+    def free_agents(key: str, limit: int = Query(50, ge=1, le=200)):
         ll = loaded(key)
         with ll.lock:
             league, sport = ll.league, ll.sport
@@ -183,6 +199,68 @@ def create_app(store: Store | None = None) -> FastAPI:
                         for s in suggestions
                     ]
                 }
+
+        return {"job_id": store.start_job(work).id}
+
+    # --- This week ---
+
+    @app.get("/api/leagues/{key}/matchup")
+    def matchup(key: str, team: str):
+        ll = loaded(key)
+        check_team(ll, team)
+        with ll.lock:
+            m = matchup_outlook(ll.league, ll.sport, team)
+            return {"matchup": serialize.matchup(m, ll.league) if m else None}
+
+    @app.get("/api/leagues/{key}/streams")
+    def streams(key: str, team: str):
+        ll = loaded(key)
+        check_team(ll, team)
+        with ll.lock:
+            options = stream_options(ll.league, ll.sport, team)
+            return [serialize.stream(o, ll.sport, ll.league) for o in options]
+
+    # --- Free-agent moves ---
+
+    @app.post("/api/leagues/{key}/add-drop")
+    def add_drop(key: str, body: AddDropRequest):
+        ll = loaded(key)
+        check_team(ll, body.me)
+        with ll.lock:
+            league, sport = ll.league, ll.sport
+            try:
+                after = execute_add_drop(league, body.me, body.add, body.drop)
+            except ValueError as e:
+                raise HTTPException(400, str(e)) from None
+            baseline, cache = ll.baseline(body.sims)
+            impact = evaluate_add_drop(league, sport, body.me, body.add, body.drop, body.sims, 0, baseline, cache)
+            by_id = {p.id: p for p in league.all_players}
+            return serialize.add_drop(league, after, sport, by_id[body.add], by_id.get(body.drop or ""), impact)
+
+    @app.post("/api/leagues/{key}/pickups")
+    def pickups(key: str, body: PickupsRequest):
+        ll = loaded(key)
+        check_team(ll, body.me)
+
+        def work(job: Job) -> dict:
+            with ll.lock:
+                league, sport = ll.league, ll.sport
+                job.stage = "baseline"
+                baseline, cache = ll.baseline(body.sims)
+                job.stage = "screening"
+
+                def progress(i: int, n: int) -> None:
+                    job.stage, job.progress, job.total = "simulating", i, n
+
+                found = find_pickups(
+                    league, sport, body.me, n_sims=body.sims, top_k=body.top,
+                    baseline=baseline, cache=cache, progress=progress,
+                )
+                job.stage = "done"
+                return {"suggestions": [
+                    serialize.pickup(s, league, execute_add_drop(league, body.me, s.add.id, s.drop.id), sport)
+                    for s in found
+                ]}
 
         return {"job_id": store.start_job(work).id}
 
