@@ -1,0 +1,118 @@
+"""Platform parsing, tested against payloads shaped like the real APIs' responses."""
+
+from datetime import date
+from types import SimpleNamespace
+
+from tradesim.adapters.base import out_until_week
+from tradesim.adapters.espn import ESPNAdapter, parse_schedule, scoring_type
+from tradesim.adapters.yahoo import parse_game_weeks, parse_matchups, parse_players, parse_roster_slots, to_player
+from tradesim.data.nba import NbaProjections, blend_projection, nba_tricode, season_string
+from tradesim.loader import current_season
+from tradesim.models import Player, ScoringType, Sport
+
+YAHOO_SCOREBOARD = {"fantasy_content": {"league": [
+    {"league_key": "466.l.1"},
+    {"scoreboard": {"0": {"matchups": {
+        "0": {"matchup": {
+            "week": "9", "week_start": "2026-12-14", "week_end": "2026-12-20", "status": "preevent",
+            "0": {"teams": {
+                "0": {"team": [[{"team_key": "466.l.1.t.1"}, {"team_id": "1"}, {"name": "A"}], {"team_points": {}}]},
+                "1": {"team": [[{"team_key": "466.l.1.t.4"}, {"team_id": "4"}, {"name": "B"}], {"team_points": {}}]},
+                "count": 2,
+            }},
+        }},
+        "count": 1,
+    }}, "week": "9"}},
+]}}
+
+YAHOO_SETTINGS = {"fantasy_content": {"league": [{}, {"settings": [{"roster_positions": [
+    {"roster_position": {"position": "PG", "count": 1}},
+    {"roster_position": {"position": "Util", "count": 3}},
+    {"roster_position": {"position": "IL", "count": 2}},
+    {"roster_position": {"position": "IL+", "count": 1}},
+]}]}]}}
+
+YAHOO_PLAYERS = {"fantasy_content": {"league": [{}, {"players": {
+    "0": {"player": [[
+        {"player_key": "466.p.6014"}, {"player_id": "6014"}, {"name": {"full": "Nikola Jokic"}},
+        [], {"editorial_team_abbr": "Den"}, {"eligible_positions": [{"position": "C"}, {"position": "Util"}]},
+    ]]},
+    "count": 1,
+}}]}}
+
+
+def test_yahoo_parsers():
+    assert parse_matchups(YAHOO_SCOREBOARD) == [(9, ["466.l.1.t.1", "466.l.1.t.4"], "2026-12-14", "2026-12-20")]
+    assert parse_roster_slots(YAHOO_SETTINGS, Sport.BASKETBALL) == {"PG": 1, "UTIL": 3, "IL": 3}
+    [entry] = parse_players(YAHOO_PLAYERS)
+    p = to_player(entry, Sport.BASKETBALL, current_week=9)
+    assert (p.id, p.name, p.positions, p.pro_team) == ("yahoo:6014", "Nikola Jokic", ("C",), "Den")
+    weeks = {"fantasy_content": {"game": [{}, {"game_weeks": {"0": {"game_week": {
+        "week": "20", "display_name": "20", "start": "2027-03-08", "end": "2027-03-14"}}}}]}}
+    assert parse_game_weeks(weeks) == {20: (date(2027, 3, 8), date(2027, 3, 14))}
+
+
+def test_injured_players_miss_weeks():
+    assert out_until_week(None, "BN", 9) is None
+    assert out_until_week("GTD", None, 9) is None
+    assert out_until_week("O", None, 9) == 10
+    assert out_until_week("INJ", "IL", 9) == 11
+    assert out_until_week("INJURY_RESERVE", None, 9) == 13
+    p = Player("x", "X", Sport.FOOTBALL, ("RB",), out_until_week=11)
+    assert not p.available(10) and p.available(11)
+
+
+def test_espn_parsers():
+    assert scoring_type("H2H_MOST_CATEGORIES") is ScoringType.H2H_MOST_CATEGORIES
+    assert scoring_type("H2H_CATEGORY") is ScoringType.H2H_CATEGORIES
+    assert scoring_type("H2H_POINTS") is ScoringType.H2H_POINTS
+    raw = [
+        {"matchupPeriodId": 1, "home": {"teamId": 1}, "away": {"teamId": 2}},
+        {"matchupPeriodId": 2, "home": {"teamId": 3}},  # bye
+        {"matchupPeriodId": 15, "home": {"teamId": 1}, "away": {"teamId": 3}},  # playoffs
+    ]
+    assert [(m.week, m.team_a, m.team_b) for m in parse_schedule(raw, regular_weeks=14)] == [(1, "1", "2")]
+
+
+def test_espn_football_projections_blend_and_find_byes():
+    player = SimpleNamespace(
+        playerId=42, proTeam="KC", avg_points=20.0, projected_avg_points=16.0,
+        stats={14: {"projected_points": 25.0}}, schedule={str(w): {} for w in range(1, 19) if w != 10},
+    )
+    proj = ESPNAdapter._football_projections([player], current_week=14, final_week=18)
+    p = Player("espn:42", "P", Sport.FOOTBALL, ("QB",), "KC")
+    assert proj.week(p, 15) == {"FPTS": 18.0}
+    assert proj.week(p, 14) == {"FPTS": 25.0}
+    assert proj.week(p, 10) is None
+
+
+def test_nba_projection_blending():
+    cur, prior, recent = {"PTS": 30.0}, {"PTS": 20.0}, {"PTS": 40.0}
+    assert blend_projection(cur, 10, prior, None, 0)["PTS"] == 25.0  # 10 games vs 10-game prior
+    assert blend_projection(cur, 10, prior, recent, 10)["PTS"] == 0.7 * 25 + 0.3 * 40
+    assert blend_projection(cur, 10, prior, recent, 3)["PTS"] == 25.0  # too few recent games
+    assert blend_projection(None, 0, prior, None, 0) == prior
+    assert blend_projection(None, 0, None, None, 0) is None
+    assert season_string(2026) == "2026-27" and nba_tricode("GS") == "GSW" and nba_tricode("Den") == "DEN"
+
+
+def test_nba_player_matching():
+    proj = NbaProjections(2026, {1: (date(2026, 12, 7), date(2026, 12, 13))})
+    proj.names = {1: "Nikola Jokić", 2: "Jalen Williams", 3: "Jaylin Williams", 4: "Jaren Jackson Jr."}
+    proj.team_of = {1: "DEN", 2: "OKC", 3: "OKC", 4: "MEM"}
+    proj.team_dates["DEN"] = [date(2026, 12, 8), date(2026, 12, 10), date(2026, 12, 20)]
+
+    def bb(pid, name, team):
+        return Player(pid, name, Sport.BASKETBALL, ("C",), team)
+
+    players = [bb("a", "Nikola Jokic", "Den"), bb("b", "Jalen Williams", "OKC"),
+               bb("c", "Jaren Jackson", "MEM"), bb("d", "Nobody Atall", "GS")]
+    assert [p.id for p in proj.attach(players)] == ["d"]
+    assert proj.player_map == {"a": 1, "b": 2, "c": 4}
+    assert proj.games_in_week(players[0], 1) == 2
+
+
+def test_current_season():
+    assert current_season(Sport.BASKETBALL, date(2026, 12, 7)) == 2026
+    assert current_season(Sport.BASKETBALL, date(2027, 3, 1)) == 2026
+    assert current_season(Sport.FOOTBALL, date(2027, 1, 10)) == 2026

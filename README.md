@@ -1,0 +1,119 @@
+# tradesim
+
+A fantasy trade simulator for **9-category basketball** and **football** that judges a trade by one question: *how much does it change my chance of winning the league?*
+
+It simulates the rest of the season and the playoffs thousands of times, with the trade and without it, and reports each team's change in title odds, playoff odds and expected wins. It also searches your league for trades that help you without hurting the other team, so they have a real chance of being accepted.
+
+```
+$ tradesim suggest
+1. You give Jalen Duren, Moussa Diabaté  |  You get Dyson Daniels, Ayo Dosunmu  (from Team 4)
+  Your Team
+    title odds      4.1% ->  10.9%  (+6.8 pts)
+    playoff odds   41.0% ->  52.8%  (+11.8 pts)
+    - Expected categories won per week: 4.3 -> 4.5
+    - STL: wins it in 17% -> 40% of matchups
+    - AST: wins it in 75% -> 91% of matchups
+  Team 4: category wins +0.1, title odds +0.4 pts
+```
+
+## Quick start
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -e '.[all,dev]'
+(cd frontend && npm install && npm run build)
+.venv/bin/tradesim serve          # open http://127.0.0.1:8000
+```
+
+The web app opens on a **demo league**: real NBA players drafted into ten teams, mid-season, so everything works without logging in. Your own leagues show up in the league picker once they're in `.env`.
+
+| View | What it does |
+|---|---|
+| **Odds** | Every team's playoff and title odds, from 2,000 simulations of the rest of the season |
+| **Rosters** | Each team's category strengths and weaknesses (basketball) or projected lineup (football), and players' projections |
+| **Trade builder** | Pick players on both sides and simulate. Shows both teams' change in title and playoff odds, and why: category win rates or lineup changes. "Copy link" shares the trade; opening the link runs it |
+| **Trade finder** | Searches every deal with every team for trades that help you without costing the other team projected wins |
+
+### Command line
+
+```bash
+.venv/bin/pytest
+
+# Try it on a synthetic league, no accounts needed
+.venv/bin/tradesim outlook --platform fake
+.venv/bin/tradesim suggest --platform fake --sport football
+
+# Your own leagues
+cp .env.example .env     # fill in credentials and league ids
+.venv/bin/tradesim outlook                                   # Yahoo basketball (default)
+.venv/bin/tradesim suggest --sport football                  # ESPN football (default)
+.venv/bin/tradesim evaluate --give "Jalen Duren" --get "Dyson Daniels"
+.venv/bin/tradesim roster "Team Name"
+```
+
+Common options: `--sport basketball|football`, `--platform yahoo|espn|fake`, `--league ID`, `--me TEAM`, `--sims N`, `--refresh` (league data is cached for 6 hours, NBA stats for a day).
+
+### Connecting leagues
+
+- **Yahoo:** create an app at <https://developer.yahoo.com/apps/> (redirect URI `oob`, Fantasy Sports read access) and put its key and secret in `.env`. The first time you open the league, the web app (or the CLI) links to Yahoo; approve access and paste the code back. Tokens are saved to `.yahoo_oauth.json` (git-ignored).
+- **ESPN:** public leagues need only the league id. Private leagues also need the `espn_s2` and `SWID` cookies from your browser while logged in to ESPN. `SWID` also tells the app which team is yours.
+
+## How it works
+
+1. **Load** the league through a platform adapter into one shared model (`models.py`): rosters, schedule, standings, scoring and lineup slots, free agents. Nothing past this point knows which platform the league came from.
+2. **Project** players. Basketball uses NBA.com stats via `nba_api`: this season's per-game numbers, shrunk toward last season when the sample is small and blended with the last 15 games. Football uses ESPN's own season average and projections, in your league's scoring.
+3. **Simulate** each remaining week. Every player's performance is drawn at random around their projection. In basketball, FG% and FT% come from simulated makes and attempts, and **daily lineup limits** are applied using the real NBA schedule, so a bench player only counts on days a starter has no game. In football, the best lineup is picked each week around bye weeks. Then the playoff bracket is played out.
+4. **Compare** with and without the trade, using the *same random draws for every player* in both runs (common random numbers). The difference comes from the trade, not from simulation noise.
+5. **Search** (`engine/search.py`) runs in three stages. It enumerates deals up to N-for-N, skips ones the other manager would see as lopsided by player value, and screens the rest with a fast analytic estimate of weekly strength. It then fully simulates a shortlist, keeps trades where the partner doesn't get worse, and drops trades padded with players that add nothing.
+
+Uneven trades are balanced automatically. A team left with too many players drops its least valuable one, and a team left short picks up the best free agent.
+
+## Frontend development
+
+```bash
+.venv/bin/tradesim serve --reload        # API on :8000, restarts on Python changes
+cd frontend && npm run dev               # app on :5173 with hot reload, /api proxied to :8000
+```
+
+The frontend is React + TypeScript (Vite) with no UI or chart libraries; charts are plain HTML/CSS. `npm run build` writes into `src/tradesim/web/static/`, which `tradesim serve` serves.
+
+## Layout
+
+```
+frontend/            React + TypeScript app (Vite)
+src/tradesim/
+  models.py          Shared data model (League, Team, Player, Trade, ...)
+  randomness.py      Per-player random streams (common random numbers)
+  adapters/          yahoo.py, espn.py: platform -> shared model, both sports
+  data/nba.py        NBA projections + schedule from nba_api, cached daily
+  data/static.py     In-memory projections (tests, fake leagues, ESPN football)
+  sports/
+    base.py          The SportModule interface the engine uses
+    basketball.py    9-cat simulation, daily lineups, volume-weighted z-scores, explanations
+    football.py      Weekly lineups, points simulation, explanations
+    lineup.py        Slot filling with multi-position slots (FLEX, G, F, UTIL, ...)
+    scoring.py       Category and points matchup scoring, vectorized over simulations
+  engine/
+    simulator.py     Rest-of-season + playoff bracket Monte Carlo
+    trades.py        execute_trade (with roster balancing), evaluate_trade
+    search.py        find_trades
+  web/
+    app.py           FastAPI: leagues, odds, rosters, trade evaluation, trade search jobs, Yahoo login
+    store.py         Loaded leagues, cached baseline simulations, background jobs
+    serialize.py     Engine objects -> JSON
+  loader.py          Adapter + projections + sport module wiring, league cache
+  cli.py             The `tradesim` command (`tradesim serve` runs the web app)
+  demo.py            Demo leagues (real NBA players; synthetic football)
+  fake.py            Synthetic leagues for tests
+```
+
+## Known limitations
+
+- **Not yet run against live Yahoo or ESPN leagues.** The adapters are written against the libraries' source and tested on payloads shaped like their responses, but the first run on a real league may need fixes.
+- Yahoo football has no projection source yet (ESPN football and both platforms' basketball do). `data/nfl.py` outlines an nflverse-based source that would cover it.
+- The current week is simulated from scratch, ignoring stats already accumulated this week.
+- Injured players are assumed out for a fixed number of weeks by status (ESPN basketball uses real return dates).
+- Standings ties are broken randomly instead of by platform rules; playoff rounds are one week each.
+- Variance parameters are rough guesses; fitting them to game logs would sharpen the odds.
+- Basketball points leagues and roto aren't supported.
+- The web app is built for one user on their own computer: leagues, simulations and jobs live in memory, and credentials come from `.env`. Hosting it for other people needs accounts and per-user credential storage.

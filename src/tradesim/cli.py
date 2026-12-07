@@ -1,0 +1,231 @@
+"""Command-line interface.
+
+  tradesim outlook                         playoff and title odds for every team
+  tradesim roster [TEAM]                   a roster ranked by player value
+  tradesim evaluate --give A --get B,C     simulate one trade
+  tradesim suggest                         search the league for trades
+  tradesim serve                           the web app, at http://127.0.0.1:8000
+
+Common options: --sport basketball|football, --platform yahoo|espn|fake,
+--league ID, --me TEAM, --sims N. League ids default to the ones in .env.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+
+from tradesim.config import ConfigError
+from tradesim.engine import TradeImpact, evaluate_trade, find_trades, simulate_season
+from tradesim.ids.crosswalk import normalize_name
+from tradesim.models import League, Platform, Player, Sport, Team, Trade
+from tradesim.sports import SportModule
+
+
+def load_league(args: argparse.Namespace) -> tuple[League, SportModule]:
+    sport = Sport(args.sport)
+    if args.platform == "fake":
+        from tradesim.fake import fake_basketball_league, fake_football_league
+        from tradesim.sports import BasketballModule, FootballModule
+        if sport is Sport.BASKETBALL:
+            league, proj = fake_basketball_league(seed=7)
+            return league, BasketballModule(proj)
+        league, proj = fake_football_league(seed=7)
+        return league, FootballModule(proj)
+
+    from tradesim.loader import load
+    platform = Platform(args.platform) if args.platform else None
+    return load(sport, platform, args.league, args.season, refresh=args.refresh)
+
+
+# --- Lookups ---
+
+def find_team(league: League, query: str | None) -> Team:
+    if query is None:
+        if league.my_team_id is None:
+            raise SystemExit("Couldn't tell which team is yours: pass --me TEAM.")
+        return league.team(league.my_team_id)
+    q = query.lower()
+    matches = [t for t in league.teams if t.id == query or t.name.lower() == q] or [
+        t for t in league.teams if q in t.name.lower()
+    ]
+    if len(matches) != 1:
+        names = ", ".join(t.name for t in (matches or league.teams))
+        raise SystemExit(f"{'Ambiguous' if matches else 'No'} team matching {query!r}. Teams: {names}")
+    return matches[0]
+
+
+def find_player(query: str, teams: list[Team]) -> tuple[Player, Team]:
+    q, raw = normalize_name(query), query.strip().lower()
+    roster = [(p, t) for t in teams for p in t.roster]
+    matches = (
+        [(p, t) for p, t in roster if p.name.lower() == raw]
+        or [(p, t) for p, t in roster if normalize_name(p.name) == q]
+        or [(p, t) for p, t in roster if q in normalize_name(p.name)]
+    )
+    if len(matches) != 1:
+        found = ", ".join(f"{p.name} ({t.name})" for p, t in matches) or "none"
+        raise SystemExit(f"{'Ambiguous' if matches else 'No'} player matching {query!r} (found: {found})")
+    return matches[0]
+
+
+# --- Output ---
+
+def pct(x: float) -> str:
+    return f"{x:6.1%}"
+
+
+def change(x: float) -> str:
+    return f"{x * 100:+.1f} pts"
+
+
+def print_impact(league: League, impact: TradeImpact, wins_label: str) -> None:
+    b, a = impact.before, impact.after
+    team = league.team(impact.team_id)
+    print(f"  {team.name}")
+    print(f"    title odds    {pct(b.title_odds)} -> {pct(a.title_odds)}  ({change(impact.title_odds_change)})")
+    print(f"    playoff odds  {pct(b.playoff_odds)} -> {pct(a.playoff_odds)}  ({change(impact.playoff_odds_change)})")
+    print(f"    {wins_label:<13} {b.expected_wins:6.1f} -> {a.expected_wins:6.1f}")
+    if impact.adjustment:
+        for p in impact.adjustment.added:
+            print(f"    picks up free agent {p.name}")
+        for p in impact.adjustment.dropped:
+            print(f"    drops {p.name}")
+    for line in impact.explanation:
+        print(f"    - {line}")
+
+
+def wins_label(league: League) -> str:
+    return "category wins" if league.sport is Sport.BASKETBALL else "wins"
+
+
+def describe_trade(league: League, trade: Trade, me: str) -> str:
+    names = {p.id: p.name for p in league.all_players}
+    give = [names[m.player_id] for m in trade.moves if m.from_team == me]
+    get = [names[m.player_id] for m in trade.moves if m.to_team == me]
+    partner = next(t for t in trade.team_ids if t != me)
+    return f"You give {', '.join(give)}  |  You get {', '.join(get)}  (from {league.team(partner).name})"
+
+
+# --- Commands ---
+
+def cmd_outlook(args, league: League, sport: SportModule) -> None:
+    out = simulate_season(league, sport, args.sims, args.seed)
+    print(f"{league.name}: {league.sport.value}, week {league.current_week}, {args.sims} simulations\n")
+    print(f"  {'team':<28} {'record':>11} {wins_label(league) + ' (final)':>22} {'playoffs':>9} {'title':>7}")
+    for o in sorted(out.teams.values(), key=lambda o: (o.title_odds, o.playoff_odds), reverse=True):
+        rec = league.records.get(o.team_id)
+        record = f"{rec.wins:.0f}-{rec.losses:.0f}-{rec.ties:.0f}" if rec else "-"
+        mark = "*" if o.team_id == league.my_team_id else " "
+        print(f"{mark} {league.team(o.team_id).name[:28]:<28} {record:>11} {o.expected_wins:22.1f}"
+              f" {pct(o.playoff_odds):>9} {pct(o.title_odds):>7}")
+
+
+def cmd_roster(args, league: League, sport: SportModule) -> None:
+    team = find_team(league, args.team or args.me)
+    print(f"{team.name}, ranked by player value\n")
+    for p in sorted(team.roster, key=lambda p: sport.player_value(p, league), reverse=True):
+        status = f"  [{p.injury_status}]" if p.injury_status else ""
+        print(f"  {sport.player_value(p, league):7.2f}  {p.name:<26} {'/'.join(p.positions):<10} {p.pro_team or ''}{status}")
+
+
+def cmd_evaluate(args, league: League, sport: SportModule) -> None:
+    me = find_team(league, args.me)
+    others = [t for t in league.teams if t.id != me.id]
+    give = [find_player(n, [me])[0] for n in args.give.split(",") if n.strip()]
+    got = [find_player(n, others) for n in args.get.split(",") if n.strip()]
+    partners = {t.id for _, t in got}
+    if len(partners) != 1:
+        raise SystemExit("All players you get must come from the same team.")
+    partner = partners.pop()
+    trade = Trade.two_team(me.id, [p.id for p in give], partner, [p.id for p, _ in got])
+
+    print(describe_trade(league, trade, me.id))
+    print(f"Simulating the rest of the season {args.sims} times with and without the trade...\n")
+    impacts = evaluate_trade(league, sport, trade, args.sims, args.seed)
+    for tid in (me.id, partner):
+        print_impact(league, impacts[tid], wins_label(league))
+        print()
+
+
+def cmd_suggest(args, league: League, sport: SportModule) -> None:
+    me = find_team(league, args.me)
+    partner_ids = [find_team(league, args.partner).id] if args.partner else None
+
+    def progress(i: int, n: int) -> None:
+        print(f"\rSimulating candidate trades: {i}/{n}", end="", file=sys.stderr, flush=True)
+
+    print(f"Searching for trades for {me.name}...", file=sys.stderr)
+    suggestions = find_trades(
+        league, sport, me.id, max_players_per_side=args.max_players, partner_ids=partner_ids,
+        top_k=args.top, n_sims=args.sims, seed=args.seed, progress=progress,
+    )
+    print(file=sys.stderr)
+    if not suggestions:
+        print("No trades found that help you without hurting the other team. Try --max-players 3 or more --sims.")
+        return
+    for i, s in enumerate(suggestions, 1):
+        print(f"\n{i}. {describe_trade(league, s.trade, me.id)}")
+        print_impact(league, s.mine, wins_label(league))
+        p = s.partner
+        print(f"  {league.team(p.team_id).name}: {wins_label(league)} {p.expected_wins_change:+.1f}, "
+              f"title odds {change(p.title_odds_change)}")
+
+
+def cmd_serve(args) -> None:
+    try:
+        import uvicorn
+    except ImportError:
+        raise SystemExit("The web app needs: pip install -e '.[web]'") from None
+    print(f"tradesim running at http://{args.host}:{args.port}  (Ctrl+C to stop)")
+    uvicorn.run("tradesim.web.app:create_app", factory=True, host=args.host, port=args.port, reload=args.reload)
+
+
+def main(argv: list[str] | None = None) -> None:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--sport", choices=[s.value for s in Sport], default="basketball")
+    common.add_argument("--platform", choices=["yahoo", "espn", "fake"], help="default: yahoo for basketball, espn for football")
+    common.add_argument("--league", help="league id (default: from .env)")
+    common.add_argument("--season", type=int, help="season start year (default: current)")
+    common.add_argument("--me", help="your team name (default: the logged-in user's team)")
+    common.add_argument("--sims", type=int, default=2000, help="simulations per scenario (default 2000)")
+    common.add_argument("--seed", type=int, default=0)
+    common.add_argument("--refresh", action="store_true", help="refetch league and stats instead of using the cache")
+    common.add_argument("-v", "--verbose", action="store_true")
+
+    parser = argparse.ArgumentParser(prog="tradesim", description="Fantasy trade simulator: trades judged by title odds.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("outlook", parents=[common], help="playoff and title odds for every team")
+    roster = sub.add_parser("roster", parents=[common], help="a roster ranked by player value")
+    roster.add_argument("team", nargs="?")
+    ev = sub.add_parser("evaluate", parents=[common], help="simulate one trade")
+    ev.add_argument("--give", required=True, help="comma-separated players you send")
+    ev.add_argument("--get", required=True, help="comma-separated players you receive")
+    sg = sub.add_parser("suggest", parents=[common], help="search the league for trades")
+    sg.add_argument("--max-players", type=int, default=2, help="most players per side (default 2)")
+    sg.add_argument("--partner", help="only trade with this team")
+    sg.add_argument("--top", type=int, default=5)
+    sv = sub.add_parser("serve", help="run the web app")
+    sv.add_argument("--host", default="127.0.0.1")
+    sv.add_argument("--port", type=int, default=8000)
+    sv.add_argument("--reload", action="store_true", help="restart on code changes (development)")
+
+    args = parser.parse_args(argv)
+    if args.command == "serve":
+        logging.basicConfig(level=logging.INFO, format="%(message)s")
+        return cmd_serve(args)
+    logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING, format="%(message)s")
+    if args.command == "suggest" and args.sims == 2000:
+        args.sims = 1000  # many trades to simulate; 1000 each keeps the search quick
+    try:
+        league, sport = load_league(args)
+    except ConfigError as e:
+        raise SystemExit(str(e)) from None
+    {"outlook": cmd_outlook, "roster": cmd_roster, "evaluate": cmd_evaluate, "suggest": cmd_suggest}[args.command](
+        args, league, sport
+    )
+
+
+if __name__ == "__main__":
+    main()

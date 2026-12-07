@@ -1,0 +1,17 @@
+# secrets
+.env
+*oauth*.json
+
+# python
+.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+
+# local data caches
+.cache/
+
+# frontend (build output lands in the Python package; rebuild with `npm run build`)
+node_modules/
+src/tradesim/web/static/
+*.tsbuildinfo

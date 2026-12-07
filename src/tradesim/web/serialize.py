@@ -1,0 +1,123 @@
+"""Engine objects -> JSON-ready dicts for the API."""
+
+from __future__ import annotations
+
+from tradesim.engine import SeasonOutlook, TeamOutlook, TradeImpact
+from tradesim.models import League, Player, ScoringType, Trade
+from tradesim.sports import SportModule
+
+
+def r(x: float, digits: int = 4) -> float:
+    return round(float(x), digits)
+
+
+def player(p: Player, sport: SportModule, league: League) -> dict:
+    return {
+        "id": p.id,
+        "name": p.name,
+        "positions": list(p.positions),
+        "pro_team": p.pro_team,
+        "injury_status": p.injury_status,
+        "out_until_week": p.out_until_week,
+        "value": r(sport.player_value(p, league), 2),
+        "stats": {k: r(v, 3) for k, v in sport.display_stats(p, league).items()},
+    }
+
+
+def league_summary(key: str, league: League, demo: bool) -> dict:
+    cats = [c.stat for c in league.scoring.categories]
+    return {
+        "key": key,
+        "demo": demo,
+        "id": league.id,
+        "name": league.name,
+        "sport": league.sport.value,
+        "platform": league.platform.value,
+        "season": league.season,
+        "current_week": league.current_week,
+        "regular_season_weeks": league.regular_season_weeks,
+        "playoff_teams": league.playoff_teams,
+        "scoring_type": league.scoring.scoring_type.value,
+        "categories": cats,
+        "wins_label": "category wins" if cats and league.scoring.scoring_type is ScoringType.H2H_CATEGORIES else "wins",
+        "my_team_id": league.my_team_id,
+        "teams": [
+            {
+                "id": t.id,
+                "name": t.name,
+                "manager": t.manager,
+                "record": _record(league, t.id),
+                "roster_size": len(t.roster),
+            }
+            for t in league.teams
+        ],
+    }
+
+
+def _record(league: League, team_id: str) -> dict | None:
+    rec = league.records.get(team_id)
+    return {"wins": rec.wins, "losses": rec.losses, "ties": rec.ties} if rec else None
+
+
+def team_outlook(o: TeamOutlook) -> dict:
+    return {
+        "team_id": o.team_id,
+        "expected_wins": r(o.expected_wins, 2),
+        "expected_losses": r(o.expected_losses, 2),
+        "expected_ties": r(o.expected_ties, 2),
+        "playoff_odds": r(o.playoff_odds),
+        "title_odds": r(o.title_odds),
+    }
+
+
+def season_outlook(out: SeasonOutlook) -> dict:
+    return {"n_sims": out.n_sims, "teams": [team_outlook(o) for o in out.teams.values()]}
+
+
+def _profile(profile: dict) -> dict:
+    """Round the floats in a sport module's profile."""
+    def clean(v):
+        if isinstance(v, float):
+            return r(v)
+        if isinstance(v, dict):
+            return {k: clean(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [clean(x) for x in v]
+        return v
+    return clean(profile)
+
+
+def impact(i: TradeImpact, before: League, after: League, sport: SportModule) -> dict:
+    adj = i.adjustment
+    return {
+        "team_id": i.team_id,
+        "team_name": before.team(i.team_id).name,
+        "before": team_outlook(i.before),
+        "after": team_outlook(i.after),
+        "title_odds_change": r(i.title_odds_change),
+        "playoff_odds_change": r(i.playoff_odds_change),
+        "expected_wins_change": r(i.expected_wins_change, 2),
+        "added": [player(p, sport, before) for p in (adj.added if adj else ())],
+        "dropped": [player(p, sport, before) for p in (adj.dropped if adj else ())],
+        "explanation": list(i.explanation),
+        "profile_before": _profile(sport.profile(before.team(i.team_id), before)),
+        "profile_after": _profile(sport.profile(after.team(i.team_id), after, opponents=before)),
+    }
+
+
+def trade_result(
+    league: League, after: League, sport: SportModule, trade: Trade, impacts: dict[str, TradeImpact],
+    me: str, score: float | None = None,
+) -> dict:
+    by_id = {p.id: p for p in league.all_players}
+    partner = next(t for t in trade.team_ids if t != me)
+    return {
+        "me": me,
+        "partner": partner,
+        "partner_name": league.team(partner).name,
+        "give": [player(by_id[m.player_id], sport, league) for m in trade.moves if m.from_team == me],
+        "get": [player(by_id[m.player_id], sport, league) for m in trade.moves if m.to_team == me],
+        "score": r(score) if score is not None else None,
+        "mine": impact(impacts[me], league, after, sport),
+        "theirs": impact(impacts[partner], league, after, sport),
+    }

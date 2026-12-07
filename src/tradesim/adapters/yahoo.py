@@ -1,0 +1,277 @@
+"""Yahoo Fantasy (NBA and NFL).
+
+Setup: pip install -e '.[yahoo]', then put YAHOO_CONSUMER_KEY and
+YAHOO_CONSUMER_SECRET in .env (create an app at https://developer.yahoo.com/apps/
+with redirect URI "oob"). The first run prints a Yahoo URL (or the web app shows it): open it,
+approve access, and paste the code back. Tokens are saved to
+`token_file` (git-ignored) and refreshed automatically after that.
+
+`yahoo_fantasy_api` covers settings, teams, rosters and standings. Yahoo's
+raw JSON is used for the schedule, week dates and free agents, which the
+library doesn't expose; it nests data unpredictably, so we search it by key
+(`find_key`) instead of by fixed paths.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from datetime import date
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlencode
+
+from tradesim.adapters.base import NeedsLogin, PlatformAdapter, find_key, out_until_week
+from tradesim.models import (
+    Category,
+    League,
+    Matchup,
+    Platform,
+    Player,
+    Record,
+    ScoringSettings,
+    ScoringType,
+    Sport,
+    Team,
+)
+from tradesim.sports.basketball import NINE_CAT
+
+AUTHORIZE_URL = "https://api.login.yahoo.com/oauth2/request_auth"
+TOKEN_URL = "https://api.login.yahoo.com/oauth2/get_token"
+
+GAME_CODES = {Sport.BASKETBALL: "nba", Sport.FOOTBALL: "nfl"}
+
+SCORING_TYPES = {
+    "head": ScoringType.H2H_CATEGORIES,
+    "headone": ScoringType.H2H_MOST_CATEGORIES,
+    "headpoint": ScoringType.H2H_POINTS,
+}
+
+# Yahoo display name -> our category
+NBA_CATEGORIES: dict[str, Category] = {
+    "FG%": NINE_CAT[0], "FT%": NINE_CAT[1], "3PTM": NINE_CAT[2], "PTS": NINE_CAT[3],
+    "REB": NINE_CAT[4], "AST": NINE_CAT[5], "ST": NINE_CAT[6], "BLK": NINE_CAT[7], "TO": NINE_CAT[8],
+}
+
+SLOT_NAMES = {
+    Sport.BASKETBALL: {"Util": "UTIL", "IL+": "IL"},
+    Sport.FOOTBALL: {"W/R/T": "FLEX", "Q/W/R/T": "SUPERFLEX", "W/R": "RB/WR", "W/T": "WR/TE", "DEF": "DST"},
+}
+BASE_POSITIONS = {
+    Sport.BASKETBALL: {"PG", "SG", "SF", "PF", "C"},
+    Sport.FOOTBALL: {"QB", "RB", "WR", "TE", "K", "DST"},
+}
+FREE_AGENTS = 50
+
+
+# --- Parsing helpers (pure functions over Yahoo JSON) ---
+
+def flatten(items: Any) -> dict:
+    """Yahoo often encodes one object as a list of single-key dicts; merge them."""
+    out: dict = {}
+    if isinstance(items, list):
+        for item in items:
+            if isinstance(item, dict):
+                out.update(item)
+    return out
+
+
+def parse_matchups(raw: dict) -> list[tuple[int, list[str], str | None, str | None]]:
+    """(week, team keys, week start, week end) for each matchup in a scoreboard response."""
+    out = []
+    for m in find_key(raw, "matchup"):
+        if not isinstance(m, dict) or "week" not in m:
+            continue
+        keys = list(dict.fromkeys(k for k in find_key(m, "team_key") if isinstance(k, str)))
+        out.append((int(m["week"]), keys, m.get("week_start"), m.get("week_end")))
+    return out
+
+
+def parse_game_weeks(raw: dict) -> dict[int, tuple[date, date]]:
+    return {
+        int(w["week"]): (date.fromisoformat(w["start"]), date.fromisoformat(w["end"]))
+        for w in find_key(raw, "game_week")
+        if isinstance(w, dict) and {"week", "start", "end"} <= w.keys()
+    }
+
+
+def parse_roster_slots(raw_settings: dict, sport: Sport) -> dict[str, int]:
+    slots: dict[str, int] = {}
+    for rp in find_key(raw_settings, "roster_position"):
+        if isinstance(rp, dict) and "position" in rp:
+            name = SLOT_NAMES[sport].get(rp["position"], rp["position"])
+            slots[name] = slots.get(name, 0) + int(rp.get("count", 1))
+    return slots
+
+
+def parse_players(raw: dict) -> list[dict]:
+    """Players from a players collection, as dicts shaped like yahoo_fantasy_api roster entries."""
+    out = []
+    for p in find_key(raw, "player"):
+        if not isinstance(p, list) or not p:
+            continue
+        info = flatten(p[0])
+        if "player_id" not in info:
+            continue
+        out.append({
+            "player_id": int(info["player_id"]),
+            "name": info.get("name", {}).get("full", ""),
+            "editorial_team_abbr": info.get("editorial_team_abbr", ""),
+            "eligible_positions": [e["position"] for e in info.get("eligible_positions", []) if "position" in e],
+            "status": info.get("status", ""),
+        })
+    return out
+
+
+def to_player(entry: dict, sport: Sport, current_week: int) -> Player:
+    positions = [SLOT_NAMES[sport].get(p, p) for p in entry.get("eligible_positions", [])]
+    return Player(
+        id=f"yahoo:{entry['player_id']}",
+        name=entry["name"],
+        sport=sport,
+        positions=tuple(p for p in positions if p in BASE_POSITIONS[sport]),
+        pro_team=entry.get("editorial_team_abbr") or None,
+        injury_status=entry.get("status") or None,
+        out_until_week=out_until_week(entry.get("status"), entry.get("selected_position"), current_week),
+    )
+
+
+# --- Adapter ---
+
+class YahooAdapter(PlatformAdapter):
+    platform = Platform.YAHOO
+
+    def __init__(
+        self,
+        consumer_key: str,
+        consumer_secret: str,
+        token_file: str = ".yahoo_oauth.json",
+        interactive: bool = True,
+    ):
+        self.consumer_key = consumer_key
+        self.consumer_secret = consumer_secret
+        self.token_file = Path(token_file)
+        self.interactive = interactive
+
+    # --- Login (OAuth2 with the "oob" redirect: Yahoo shows a code to paste back) ---
+
+    def authorize_url(self) -> str:
+        query = urlencode({"client_id": self.consumer_key, "redirect_uri": "oob", "response_type": "code"})
+        return f"{AUTHORIZE_URL}?{query}"
+
+    def is_authorized(self) -> bool:
+        if not self.token_file.exists():
+            return False
+        try:
+            data = json.loads(self.token_file.read_text())
+        except ValueError:
+            return False
+        return bool(data.get("refresh_token")) and data.get("consumer_key") == self.consumer_key
+
+    def complete_login(self, code: str) -> None:
+        """Exchange the code Yahoo showed the user for tokens, saved where yahoo_oauth expects them."""
+        import requests
+
+        resp = requests.post(
+            TOKEN_URL,
+            data={"code": code.strip(), "redirect_uri": "oob", "grant_type": "authorization_code"},
+            auth=(self.consumer_key, self.consumer_secret),
+            timeout=30,
+        )
+        if resp.status_code != 200:
+            raise ValueError(f"Yahoo rejected the code ({resp.status_code}): {resp.text[:200]}")
+        token = resp.json()
+        self.token_file.write_text(json.dumps({
+            "consumer_key": self.consumer_key,
+            "consumer_secret": self.consumer_secret,
+            "access_token": token["access_token"],
+            "refresh_token": token["refresh_token"],
+            "token_type": token.get("token_type", "bearer"),
+            "token_time": time.time(),
+        }))
+        self.token_file.chmod(0o600)
+
+    def _session(self):
+        from yahoo_oauth import OAuth2
+
+        if not self.is_authorized():
+            if not self.interactive:
+                raise NeedsLogin(self.platform, self.authorize_url())
+            print(f"Open this URL, approve access, and paste the code Yahoo shows you:\n{self.authorize_url()}")
+            self.complete_login(input("Code: "))
+        sc = OAuth2(None, None, from_file=str(self.token_file))
+        if not sc.token_is_valid():
+            sc.refresh_access_token()
+        return sc
+
+    def load_league(self, league_id: str, sport: Sport, season: int | None = None) -> League:
+        import yahoo_fantasy_api as yfa
+
+        game = yfa.Game(self._session(), GAME_CODES[sport])
+        key = league_id if ".l." in league_id else f"{game.game_id()}.l.{league_id}"
+        lg = game.to_league(key)
+        yh = lg.yhandler
+        s = lg.settings()
+
+        scoring_type = SCORING_TYPES.get(s.get("scoring_type"))
+        if scoring_type is None:
+            raise NotImplementedError(f"Yahoo scoring type {s.get('scoring_type')!r} is not supported")
+        categories: tuple[Category, ...] = ()
+        if sport is Sport.BASKETBALL and scoring_type is not ScoringType.H2H_POINTS:
+            names = [c["display_name"] for c in lg.stat_categories()]
+            unknown = [n for n in names if n not in NBA_CATEGORIES]
+            if unknown:
+                raise NotImplementedError(f"unsupported Yahoo categories: {unknown}")
+            categories = tuple(NBA_CATEGORIES[n] for n in names)
+        scoring = ScoringSettings(
+            scoring_type, categories=categories,
+            lineup_slots=parse_roster_slots(yh.get_settings_raw(key), sport),
+        )
+
+        current_week = int(s["current_week"])
+        start_week, end_week = int(s.get("start_week", 1)), int(s["end_week"])
+        uses_playoff = str(s.get("uses_playoff", "1")) == "1"
+        playoff_start = int(s.get("playoff_start_week") or end_week + 1) if uses_playoff else end_week + 1
+        regular_weeks = playoff_start - 1
+
+        week_dates: dict[int, tuple[date, date]] = {}
+        try:
+            week_dates.update(parse_game_weeks(yh.get(f"game/{key.split('.l.')[0]}/game_weeks")))
+        except Exception:  # dates for playoff weeks are a nice-to-have
+            pass
+        schedule = []
+        for week in range(start_week, regular_weeks + 1):
+            for wk, keys, start, end in parse_matchups(yh.get_scoreboard_raw(key, week=week)):
+                if len(keys) == 2:
+                    schedule.append(Matchup(wk, keys[0], keys[1]))
+                if start and end:
+                    week_dates[wk] = (date.fromisoformat(start), date.fromisoformat(end))
+
+        records = {}
+        for row in lg.standings():
+            totals = row.get("outcome_totals", {})
+            records[row["team_key"]] = Record(
+                float(totals.get("wins", 0)), float(totals.get("losses", 0)), float(totals.get("ties", 0))
+            )
+
+        teams = []
+        for team_key, meta in lg.teams().items():
+            roster = [to_player(e, sport, current_week) for e in lg.to_team(team_key).roster()]
+            teams.append(Team(id=team_key, name=meta.get("name", team_key), roster=roster))
+
+        rostered = {p.id for t in teams for p in t.roster}
+        free_agents = []
+        for start in range(0, FREE_AGENTS, 25):
+            page = yh.get(f"league/{key}/players;status=A;sort=AR;sort_type=season;start={start};count=25")
+            free_agents += [
+                p for e in parse_players(page)
+                if (p := to_player(e, sport, current_week)).id not in rostered and p.positions
+            ]
+
+        return League(
+            id=key, name=s.get("name", key), platform=Platform.YAHOO, sport=sport,
+            season=int(s.get("season", season or 0)), teams=teams, scoring=scoring, schedule=schedule,
+            records=records, current_week=current_week, regular_season_weeks=regular_weeks,
+            playoff_teams=int(s.get("num_playoff_teams", 1)) if uses_playoff else 1,
+            week_dates=week_dates, free_agents=free_agents, my_team_id=lg.team_key(),
+        )

@@ -1,0 +1,93 @@
+import { api, type League } from "../api";
+import { pct, record } from "../format";
+import { useAsync } from "../hooks";
+import { Meter } from "./charts";
+import { ErrorCard, Loading, Section } from "./common";
+
+export function Standings({ league, me, onTeam }: { league: League; me: string; onTeam: (id: string) => void }) {
+  const outlook = useAsync(() => api.outlook(league.key), [league.key]);
+  if (outlook.error) return <ErrorCard error={outlook.error} retry={outlook.reload} />;
+  if (!outlook.data) return <Loading label="Simulating the rest of the season 2,000 times…" />;
+
+  const byId = Object.fromEntries(league.teams.map((t) => [t.id, t]));
+  const rows = [...outlook.data.teams].sort(
+    (a, b) => b.title_odds - a.title_odds || b.playoff_odds - a.playoff_odds,
+  );
+  const mine = rows.find((r) => r.team_id === me)!;
+  const rank = rows.indexOf(mine) + 1;
+  const winsLabel = league.wins_label;
+
+  return (
+    <>
+      <div className="hero">
+        <div className="hero-main">
+          <div className="eyebrow">{byId[me].name}: chance to win the league</div>
+          <div className="hero-figure">{pct(mine.title_odds)}</div>
+          <div className="muted">
+            {ordinal(rank)} best odds in the league · {pct(mine.playoff_odds, 0)} to make the playoffs
+          </div>
+        </div>
+        <div className="tiles">
+          <Tile label="Playoff odds" value={pct(mine.playoff_odds)} />
+          <Tile label={`Projected ${winsLabel}`} value={mine.expected_wins.toFixed(1)}
+            sub={`${mine.expected_losses.toFixed(1)} losses at season's end`} />
+          <Tile label="Current record" value={record(byId[me].record)} />
+        </div>
+      </div>
+
+      <Section title="League odds" sub={`From ${outlook.data.n_sims.toLocaleString()} simulations of the rest of the regular season and the playoffs.`}>
+        <div className="table-wrap">
+          <table className="table standings">
+            <thead>
+              <tr>
+                <th className="num">#</th>
+                <th>Team</th>
+                <th className="num">Record</th>
+                <th className="num">Proj. {winsLabel}</th>
+                <th>Playoff odds</th>
+                <th>Title odds</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r, i) => {
+                const t = byId[r.team_id];
+                return (
+                  <tr key={r.team_id} className={`clickable ${r.team_id === me ? "row-me" : ""}`}
+                    onClick={() => onTeam(r.team_id)} tabIndex={0}
+                    onKeyDown={(e) => e.key === "Enter" && onTeam(r.team_id)}>
+                    <td className="num muted">{i + 1}</td>
+                    <td>
+                      <span className="team-name">{t.name}</span>
+                      {r.team_id === me && <span className="pill small">You</span>}
+                      {t.manager && <span className="pn-sub">{t.manager}</span>}
+                    </td>
+                    <td className="num">{record(t.record)}</td>
+                    <td className="num">{r.expected_wins.toFixed(1)}</td>
+                    <td><Meter value={r.playoff_odds} label="Playoff odds" /></td>
+                    <td><Meter value={r.title_odds} label="Title odds" /></td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </Section>
+    </>
+  );
+}
+
+function Tile({ label, value, sub }: { label: string; value: string; sub?: string }) {
+  return (
+    <div className="tile">
+      <div className="tile-label">{label}</div>
+      <div className="tile-value">{value}</div>
+      {sub && <div className="muted small">{sub}</div>}
+    </div>
+  );
+}
+
+function ordinal(n: number) {
+  const s = ["th", "st", "nd", "rd"];
+  const v = n % 100;
+  return n + (s[(v - 20) % 10] || s[v] || s[0]);
+}
