@@ -369,3 +369,14 @@ button, select, input { font: inherit; color: inherit; }
 .connect-espn p { margin: 0 0 8px; max-width: 70ch; }
 .connected { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .connected li { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+
+/* Trade cards */
+.verdict.with-action { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+.share-dialog { border: 0; border-radius: var(--radius); padding: 0; width: min(900px, 94vw); background: var(--surface); color: var(--ink); box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3); }
+.share-dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
+.share-body { padding: 20px; display: flex; flex-direction: column; gap: 14px; }
+.share-head { display: flex; justify-content: space-between; align-items: center; }
+.share-head h3 { margin: 0; }
+.share-preview { width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--border); background: #fff; }
+.share-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.share-body p { margin: 0; }

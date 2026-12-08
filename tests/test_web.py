@@ -54,6 +54,11 @@ def test_evaluate_trade(client):
     assert res["mine"]["profile_before"]["kind"] == "lineup"
     assert len(res["mine"]["dropped"]) == 1 and len(res["theirs"]["added"]) == 1  # 2-for-1 is balanced
 
+    card = client.get(f"/api/cards/{res['card_id']}.svg")
+    assert card.status_code == 200 and card.headers["content-type"].startswith("image/svg+xml")
+    assert card.text.startswith("<svg") and res["partner_name"] in card.text
+    assert client.get("/api/cards/nope.svg").status_code == 404
+
     bad = dict(body, get=[a[1]["id"]])  # a player who isn't on the partner's roster
     assert client.post("/api/leagues/demo-football/evaluate", json=bad).status_code == 400
     assert client.post("/api/leagues/demo-football/evaluate", json=dict(body, give=[], get=[])).status_code == 400

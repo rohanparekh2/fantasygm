@@ -26,6 +26,7 @@ Builder = Callable[[bool], tuple[League, SportModule]]  # refresh -> (league, sp
 
 log = logging.getLogger(__name__)
 MAX_UPDATES = 50
+MAX_CARDS = 200
 
 
 @dataclass(frozen=True)
@@ -168,6 +169,15 @@ class Store:
         self.jobs: dict[str, Job] = {}
         self._load_locks: dict[str, threading.Lock] = {k: threading.Lock() for k in self.sources}
         self._executor = ThreadPoolExecutor(max_workers=2)
+        self.cards: dict[str, tuple[dict, dict]] = {}  # card id -> (trade result, context), newest last
+
+    def save_card(self, result: dict, context: dict) -> str:
+        """Keep a trade result for its shareable card; returns the card's id. Only the last MAX_CARDS stay."""
+        card_id = uuid.uuid4().hex[:12]
+        self.cards[card_id] = (result, context)
+        while len(self.cards) > MAX_CARDS:
+            self.cards.pop(next(iter(self.cards)))
+        return card_id
 
     def connect(self, c) -> Source:
         """Add a league connected in the app (replacing one with the same key) and save it."""

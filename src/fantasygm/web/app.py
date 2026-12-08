@@ -12,7 +12,7 @@ import os
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -25,7 +25,7 @@ from fantasygm.engine import (
 from fantasygm.engine.week import no_matchup_reason
 from fantasygm.loader import current_season
 from fantasygm.models import Platform, ScoringType, Sport, Trade
-from fantasygm.web import connections
+from fantasygm.web import cards, connections
 from fantasygm.web import serialize
 from fantasygm.web.store import Job, LoadedLeague, Store
 
@@ -113,6 +113,19 @@ def create_app(store: Store | None = None) -> FastAPI:
             return store.get(key, refresh)
         except KeyError:
             raise HTTPException(404, f"No league source {key!r}") from None
+
+    def with_card(ll: LoadedLeague, result: dict, n_sims: int) -> dict:
+        """A trade result with the id of its shareable card."""
+        context = {"league_name": ll.league.name, "week": ll.league.current_week, "n_sims": n_sims}
+        return {**result, "card_id": store.save_card(result, context)}
+
+    @app.get("/api/cards/{card_id}.svg")
+    def trade_card(card_id: str):
+        found = store.cards.get(card_id)
+        if found is None:
+            raise HTTPException(404, "No such card (cards last until the app restarts).")
+        return Response(cards.trade_card_svg(*found), media_type="image/svg+xml",
+                        headers={"Cache-Control": "private, max-age=3600"})
 
     def check_team(ll: LoadedLeague, team_id: str) -> None:
         if team_id not in {t.id for t in ll.league.teams}:
@@ -228,7 +241,7 @@ def create_app(store: Store | None = None) -> FastAPI:
                 raise HTTPException(400, str(e)) from None
             baseline, cache = ll.baseline(body.sims)
             impacts = evaluate_trade(league, sport, trade, body.sims, 0, baseline=baseline, cache=cache)
-            return serialize.trade_result(league, after, sport, trade, impacts, body.me)
+            return with_card(ll, serialize.trade_result(league, after, sport, trade, impacts, body.me), body.sims)
 
     @app.post("/api/leagues/{key}/search")
     def search(key: str, body: SearchRequest):
@@ -255,10 +268,10 @@ def create_app(store: Store | None = None) -> FastAPI:
                 job.stage = "done"
                 return {
                     "suggestions": [
-                        serialize.trade_result(
+                        with_card(ll, serialize.trade_result(
                             league, execute_trade(league, s.trade, sport)[0], sport, s.trade, s.impacts,
                             body.me, s.score,
-                        )
+                        ), body.sims)
                         for s in suggestions
                     ]
                 }
@@ -354,7 +367,9 @@ def create_app(store: Store | None = None) -> FastAPI:
 
                 found = category_plan(league, sport, body.me, baseline=baseline, cache=cache, progress=progress)
                 job.stage = "done"
-                return serialize.category_plan(found, sport, league)
+                out = serialize.category_plan(found, sport, league)
+                out["trades"] = [with_card(ll, t, baseline.n_sims) for t in out["trades"]]
+                return out
 
         return {"job_id": store.start_job(work).id}
 

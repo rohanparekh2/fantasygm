@@ -135,6 +135,8 @@ export interface TradeResult {
   score: number | null;
   mine: Impact;
   theirs: Impact;
+  /** The shareable card: /api/cards/{card_id}.svg. */
+  card_id?: string | null;
 }
 
 export interface StatOdds {

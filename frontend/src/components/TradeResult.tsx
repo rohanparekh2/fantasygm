@@ -3,6 +3,7 @@ import type { Impact, League, TradeResult } from "../api";
 import { signed } from "../format";
 import { ProfileChange } from "./charts";
 import { BeforeAfter, Delta, PlayerName } from "./common";
+import { ShareButton } from "./ShareCard";
 
 const PLAYOFF_WEIGHT = 0.25; // matches engine/search.py
 
@@ -48,9 +49,12 @@ export function TradeResultView({ result, league }: { result: TradeResult; leagu
 
   return (
     <div className="result">
-      <div className={`verdict ${v.tone}`}>
-        <div className="verdict-head">{v.headline}</div>
-        <div className="muted">{v.partner}</div>
+      <div className={`verdict ${v.tone} with-action`}>
+        <div>
+          <div className="verdict-head">{v.headline}</div>
+          <div className="muted">{v.partner}</div>
+        </div>
+        <ShareButton result={result} />
       </div>
 
       <div className="impact-grid">

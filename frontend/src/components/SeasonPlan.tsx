@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, type CategoryNeed, type CategoryPlan, type Fit, type Job, type League } from "../api";
 import { pct, pts, signed } from "../format";
 import { ErrorCard, PlayerName, Section } from "./common";
+import { ShareButton } from "./ShareCard";
 import { TradeSummary } from "./TradeResult";
 import { Progress, Stat } from "./TradeFinder";
 
@@ -269,6 +270,7 @@ function Moves({ plan, league, onOpenTrade, onOpenPickup }: {
           </div>
           <div className="suggestion-actions">
             <button className="btn small" onClick={() => onOpenTrade(t.partner, t.give.map((p) => p.id), t.get.map((p) => p.id))}>Open in builder</button>
+            <ShareButton result={t} small />
           </div>
         </article>
       ))}

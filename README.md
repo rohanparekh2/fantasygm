@@ -213,6 +213,16 @@ Checks on the demo league:
 - **Push size:** the analytic weekly moments understate the simulated spread in points and rebounds by a third but in steals and blocks by only 3%, so pushes are sized from the simulated weeks. Sizing them analytically had made steals look like everyone's top category.
 - **Fit:** on 300 random pickups and one-for-one trades across five teams, the difference in fit predicts the simulated change in odds (title plus a quarter of playoff) with r = 0.90 and a slope of 1.15 (rank correlation 0.86). The generic strength screen that pickups and the trade finder use scores r = 0.85 (rank 0.82). Fit is a straight line, so it is too high for stars; the page shows it as a score for comparing players and leaves odds to the simulated moves.
 
+### Trade cards
+
+Every simulated trade (from the trade builder, the trade finder or the season plan) has a **Share card** button. The card is one 1200×630 image for a league chat:
+- who wins the trade, by title odds (plus a quarter of playoff odds, as everywhere else): one team, both ("Win-win") or neither,
+- who gets whom,
+- both teams' title odds before and after, on one scale, and their playoff odds,
+- what changes for your team: the biggest swings in your weekly chance to win each category, or projected points in football.
+
+`web/cards.py` draws it as SVG (no image library), served at `/api/cards/{id}.svg`. The page turns it into a PNG at twice the size to download, copy, or send with the phone's share sheet. Cards are kept in memory for the 200 most recent trades. 1200×630 is the size link previews use, so a hosted version can serve the same card as a shared link's preview.
+
 ### Injury news
 
 While the web app is open it reloads your platform leagues every 30 minutes (`FANTASYGM_REFRESH_MINUTES`). nflverse's injury report and depth charts refresh on the same schedule. Each reload compares every player's status with the last load. Changes show up as injury news, with your team's first, and the page offers the updated odds.
@@ -267,6 +277,8 @@ src/fantasygm/
     app.py           FastAPI: leagues, odds, rosters, trade evaluation, trade search jobs, Yahoo login
     store.py         Loaded leagues, cached baseline simulations, background jobs
     serialize.py     Engine objects -> JSON
+    cards.py         Shareable trade cards (SVG)
+    connections.py   Leagues connected in the app, saved in .fantasygm/
   loader.py          Adapter + projections + sport module wiring, league cache
   cli.py             The `fantasygm` command (`fantasygm serve` runs the web app)
   demo.py            Demo leagues (real NBA players; synthetic football)

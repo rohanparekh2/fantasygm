@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { ShareButton } from "./ShareCard";
 import { api, type Job, type League, type TradeResult } from "../api";
 import { pts, signed } from "../format";
 import { ErrorCard, Section } from "./common";
@@ -149,6 +150,7 @@ function Suggestion({ rank, result, league, onOpen }: { rank: number; result: Tr
           {open ? "Hide details" : "Show details"}
         </button>
         <button className="btn small" onClick={onOpen}>Open in builder</button>
+        {!open && <ShareButton result={result} small />}
       </div>
       {open && <TradeResultView result={result} league={league} />}
     </article>
