@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from tradesim.engine import MatchupOutlook, PickupSuggestion, SeasonOutlook, StreamOption, TeamOutlook, TradeImpact
+from tradesim.engine import (
+    MatchupOutlook, PickupSuggestion, SeasonOutlook, StreamOption, StreamPlan, TeamOutlook, TradeImpact,
+)
 from tradesim.models import League, Player, ScoringType, Trade
 from tradesim.sports import SportModule
 
@@ -159,9 +161,11 @@ def matchup(m: MatchupOutlook, league: League) -> dict:
                 "mine_now": None if s.mine_now is None else r(s.mine_now),
                 "theirs_now": None if s.theirs_now is None else r(s.theirs_now),
                 "mine_proj": r(s.mine_proj), "theirs_proj": r(s.theirs_proj),
+                "leverage": None if s.leverage is None else r(s.leverage), "punted": s.punted,
             }
             for s in m.stats
         ],
+        "punts": m.punts,
     }
 
 
@@ -173,6 +177,23 @@ def stream(o: StreamOption, sport: SportModule, league: League) -> dict:
         "win_change": r(o.win_change),
         "expected_wins_change": r(o.expected_wins_change, 3),
         "stat_changes": [{"stat": st, "before": r(b), "after": r(a)} for st, b, a in o.stat_changes],
+        "start": o.start.isoformat() if o.start else None,
+        "move_on": o.move_on.isoformat() if o.move_on else None,
+        "drop_games": o.drop_games,
+        "weeks": [{"week": w, "win_change": r(c)} for w, c in o.weeks],
+        "score": r(o.total),
+        "reasons": list(o.reasons),
+    }
+
+
+def stream_plan(p: StreamPlan, sport: SportModule, league: League) -> dict:
+    return {
+        "options": [stream(o, sport, league) for o in p.options],
+        "plan": [stream(o, sport, league) for o in p.plan],
+        "adds_left": p.adds_left,
+        "rules": p.rules,
+        "note": p.note,
+        "replaceable": [player(x, sport, league) for x in p.replaceable],
     }
 
 

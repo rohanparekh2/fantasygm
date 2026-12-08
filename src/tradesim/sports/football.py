@@ -6,7 +6,7 @@ from typing import Protocol
 
 import numpy as np
 
-from tradesim.models import League, Player, ScoringSettings, Sport, StatLine, Team
+from tradesim.models import League, Player, ScoringSettings, Sport, StatLine, Team, WeekProgress
 from tradesim.randomness import RandomSource
 from tradesim.sports import nflsim
 from tradesim.sports.base import Moments, SportModule, win_probability
@@ -38,6 +38,14 @@ def optimal_lineup(candidates: list[tuple[Player, float]], slots: dict[str, int]
     return fill_lineup(candidates, slots)
 
 
+def finished_teams(league: League, progress: WeekProgress) -> set[str]:
+    """NFL teams (platform abbreviations) whose game this week is over: those of the players the
+    platform marked finished. Worked out once per week in progress."""
+    if progress.finished and not progress.finished_teams:
+        progress.finished_teams = {p.pro_team for p in league.all_players if p.id in progress.finished and p.pro_team}
+    return progress.finished_teams
+
+
 class FootballModule(SportModule):
     sport = Sport.FOOTBALL
 
@@ -62,8 +70,33 @@ class FootballModule(SportModule):
     def _week_points(self, player: Player, week: int, league: League) -> float | None:
         if not player.available(week):
             return None
+        progress = league.progress_for(week)
+        if progress is not None and player.id not in progress.finished and player.pro_team \
+                and player.pro_team in finished_teams(league, progress):
+            return None  # his NFL game is over (a Thursday game, say) and he isn't in its points
         stats = self.projections.week(player, week)
         return None if stats is None else fantasy_points(stats, league.scoring)
+
+    def week_points(self, player: Player, week: int, league: League) -> float | None:
+        """Projected points in one week (None: bye, out, or his game is already over)."""
+        return self._week_points(player, week, league)
+
+    def week_lineup(self, team: Team, week: int, league: League) -> list[tuple[Player, float]]:
+        """The best lineup for one specific week, by that week's projections."""
+        candidates = [(p, pts) for p in team.roster if (pts := self._week_points(p, week, league)) is not None]
+        return optimal_lineup(candidates, league.scoring.lineup_slots)
+
+    def moments_for_week(self, team: Team, week: int, league: League) -> tuple[float, float]:
+        """Mean and variance of the team's points in one specific week (teammates correlated)."""
+        return self._lineup_moments(self.week_lineup(team, week, league), week)
+
+    def _lineup_moments(self, lineup: list[tuple[Player, float]], week: int | None) -> tuple[float, float]:
+        mean = sum(pts for _, pts in lineup)
+        sds = [self.spread(p, pts) for p, pts in lineup]
+        loads = [nflsim.loadings(*self._game(p, week)) for p, _ in lineup]
+        var = sum(sds[i] * sds[j] * (1.0 if i == j else nflsim.correlation(loads[i], loads[j]))
+                  for i in range(len(lineup)) for j in range(len(lineup)))
+        return mean, var
 
     # --- Simulation ---
 
@@ -97,11 +130,12 @@ class FootballModule(SportModule):
     # --- Analytic approximations ---
 
     def typical_points(self, player: Player, league: League) -> float:
-        """Projected points in an average remaining regular-season week (byes and injuries count as zero)."""
+        """Projected points in an average remaining week of the regular season, or of the playoffs once
+        they've started (byes and injuries count as zero)."""
         if player.id not in self._typical:
-            weeks = range(league.current_week, league.regular_season_weeks + 1) or range(
-                league.current_week, league.current_week + 1
-            )
+            last = (league.regular_season_weeks if league.current_week <= league.regular_season_weeks
+                    else max(league.playoff_weeks(), default=league.current_week))  # playoffs: the rounds left
+            weeks = range(league.current_week, max(last, league.current_week) + 1)
             pts = [self._week_points(player, w, league) or 0.0 for w in weeks]
             self._typical[player.id] = sum(pts) / len(pts)
         return self._typical[player.id]
@@ -114,13 +148,8 @@ class FootballModule(SportModule):
         return optimal_lineup(candidates, league.scoring.lineup_slots)
 
     def week_moments(self, team: Team, league: League) -> Moments:
-        lineup = self.typical_lineup(team, league)
-        mean = sum(pts for _, pts in lineup)
-        sds = [self.spread(p, pts) for p, pts in lineup]
-        loads = [nflsim.loadings(*self._game(p, None)) for p, _ in lineup]  # teammates only: opponents vary
-        var = sum(sds[i] * sds[j] * (1.0 if i == j else nflsim.correlation(loads[i], loads[j]))
-                  for i in range(len(lineup)) for j in range(len(lineup)))
-        return {"FPTS": (mean, var)}
+        # Teammates only (no week, so no opponents): opponents vary from week to week.
+        return {"FPTS": self._lineup_moments(self.typical_lineup(team, league), None)}
 
     def expected_wins(self, a: Moments, b: Moments, scoring: ScoringSettings) -> float:
         return win_probability(a["FPTS"][0] - b["FPTS"][0], a["FPTS"][1] + b["FPTS"][1])

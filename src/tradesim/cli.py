@@ -19,7 +19,7 @@ import sys
 from tradesim.config import ConfigError
 from tradesim.engine import TradeImpact, evaluate_trade, find_trades, simulate_season
 from tradesim.ids.crosswalk import normalize_name
-from tradesim.models import League, Platform, Player, Sport, Team, Trade
+from tradesim.models import League, Platform, Player, ScoringType, Sport, Team, Trade
 from tradesim.sports import SportModule
 
 
@@ -128,6 +128,35 @@ def cmd_roster(args, league: League, sport: SportModule) -> None:
     for p in sorted(team.roster, key=lambda p: sport.player_value(p, league), reverse=True):
         status = f"  [{p.injury_status}]" if p.injury_status else ""
         print(f"  {sport.player_value(p, league):7.2f}  {p.name:<26} {'/'.join(p.positions):<10} {p.pro_team or ''}{status}")
+
+
+def cmd_streams(args, league: League, sport: SportModule) -> None:
+    """This week's pickups: the plan within the league's limits, then the other options."""
+    from tradesim.engine import matchup_outlook, stream_plan
+
+    me = find_team(league, args.me)
+    m = matchup_outlook(league, sport, me.id, n_sims=args.sims, seed=args.seed)
+    if m is not None and m.stats and m.stats[0].leverage is not None:
+        print("Categories in play this week: your chance to win each, and what a small push in it alone\n"
+              "(about one good game) is worth in chance to win"
+              + (" the week:" if league.scoring.scoring_type is not ScoringType.H2H_CATEGORIES else " it:"))
+        for s in sorted(m.stats, key=lambda s: -(s.leverage or 0)):
+            print(f"  {s.stat:<6} {s.win:4.0%}  {s.leverage * 100:+4.0f} pts{'  (punted)' if s.punted else ''}")
+        print()
+    plan = stream_plan(league, sport, me.id, n_sims=args.sims, seed=args.seed)
+    print(f"Pickups: {plan.rules}" + (f" ({plan.adds_left} left)" if plan.adds_left is not None else ""))
+    print("Streaming spots: " + (", ".join(p.name for p in plan.replaceable) or "none"))
+    if plan.note and not plan.options:
+        print(plan.note)
+        return
+    print("\nThe plan:")
+    for i, o in enumerate(plan.plan, 1):
+        print(f"  {i}. {o.reasons[0]}")
+    print("\nBest pickups:")
+    for o in plan.options:
+        print(f"  {o.add.name} for {o.drop.name}")
+        for line in o.reasons[1:]:
+            print(f"      {line}")
 
 
 def cmd_evaluate(args, league: League, sport: SportModule) -> None:
@@ -289,6 +318,7 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("outlook", parents=[common], help="playoff and title odds for every team")
     roster = sub.add_parser("roster", parents=[common], help="a roster ranked by player value")
     roster.add_argument("team", nargs="?")
+    sub.add_parser("streams", parents=[common], help="this week's pickups: what, for whom and when")
     ev = sub.add_parser("evaluate", parents=[common], help="simulate one trade")
     ev.add_argument("--give", required=True, help="comma-separated players you send")
     ev.add_argument("--get", required=True, help="comma-separated players you receive")
@@ -335,7 +365,8 @@ def main(argv: list[str] | None = None) -> None:
         league, sport = load_league(args)
     except ConfigError as e:
         raise SystemExit(str(e)) from None
-    {"outlook": cmd_outlook, "roster": cmd_roster, "evaluate": cmd_evaluate, "suggest": cmd_suggest}[args.command](
+    {"outlook": cmd_outlook, "roster": cmd_roster, "evaluate": cmd_evaluate, "suggest": cmd_suggest,
+     "streams": cmd_streams}[args.command](
         args, league, sport
     )
 

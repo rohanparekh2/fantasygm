@@ -26,6 +26,7 @@ from tradesim.data.static import StaticFootballProjections
 from tradesim.models import (
     Category,
     League,
+    LeagueRules,
     Matchup,
     Platform,
     Player,
@@ -256,6 +257,34 @@ def parse_eliminated(raw_schedule: list[dict], regular_weeks: int) -> set[str]:
     return out
 
 
+def parse_rules(raw: dict, current_week: int, activity: list[Any] = ()) -> LeagueRules:
+    """Pickup limits from acquisitionSettings (-1 or missing: none), each team's pickups from its
+    transactionCounter, and recent pickups from the league's activity feed. ESPN pickups can play
+    the same day."""
+    acq = (raw.get("settings") or {}).get("acquisitionSettings") or {}
+
+    def limit(key: str) -> int | None:
+        v = acq.get(key)
+        return int(v) if isinstance(v, (int, float)) and v > 0 else None
+
+    rules = LeagueRules(adds_per_week=limit("matchupAcquisitionLimit"), adds_per_season=limit("acquisitionLimit"))
+    for team in raw.get("teams") or []:
+        tid, counter = str(team.get("id")), team.get("transactionCounter") or {}
+        rules.adds_this_week[tid] = int((counter.get("matchupAcquisitionTotals") or {}).get(str(current_week), 0))
+        rules.adds_this_season[tid] = int(counter.get("acquisitions") or 0)
+    for act in activity:
+        when = getattr(act, "date", None)
+        if not when:
+            continue
+        day = datetime.fromtimestamp(int(when) / 1000).date()
+        for team, action, player in getattr(act, "actions", ()):
+            if "ADDED" in str(action) and team is not None and player is not None:
+                pid = getattr(player, "playerId", None)
+                if pid is not None:
+                    rules.recent_adds.setdefault(str(team.team_id), []).append((f"espn:{pid}", day))
+    return rules
+
+
 def _swid_matches(owner: Any, swid: str) -> bool:
     owner_id = owner.get("id") if isinstance(owner, dict) else owner
     return str(owner_id).strip("{}").lower() == swid.strip("{}").lower()
@@ -376,6 +405,12 @@ class ESPNAdapter(PlatformAdapter):
             playoff_teams=int(lg.settings.playoff_team_count), week_dates=week_dates,
             free_agents=free_agents, my_team_id=my_team, scoring_notes=notes,
         )
+        try:
+            activity = lg.recent_activity(size=50, msg_type="FA") if hasattr(lg, "recent_activity") else []
+        except Exception as e:  # recent pickups only mark streaming spots
+            log.warning("Couldn't read ESPN recent activity: %s", e)
+            activity = []
+        league.rules = parse_rules(raw, current_week, activity)
         if current_week > regular_weeks:
             league.playoff_seeds = {
                 str(t.team_id): int(t.standing) for t in lg.teams

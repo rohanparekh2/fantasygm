@@ -30,7 +30,7 @@ The web app opens on a **demo league**: real NBA players drafted into ten teams,
 | View | What it does |
 |---|---|
 | **Odds** | Every team's playoff and title odds, from 2,000 simulations of the rest of the season |
-| **This week** | Your chance to win this week's matchup and each category in it, counting stats already scored, plus the free agents who'd most improve it (with games left this week) |
+| **This week** | Your chance to win this week's matchup and each category in it, counting stats already scored; which categories are in play and which you're punting; and a pickup plan: who to add, who to drop, and on which day, within your league's pickup limit |
 | **Rosters** | Each team's category strengths and weaknesses (basketball) or projected lineup (football), and players' projections |
 | **Waivers** | The best free-agent pickups ranked by how much they raise your title and playoff odds, and an evaluator for any add/drop |
 | **Trade builder** | Pick players on both sides and simulate. Shows both teams' change in title and playoff odds, and why: category win rates or lineup changes. "Copy link" shares the trade; opening the link runs it |
@@ -52,6 +52,7 @@ cp .env.example .env     # fill in credentials and league ids
 .venv/bin/tradesim outlook --sport football --platform sleeper
 .venv/bin/tradesim evaluate --give "Jalen Duren" --get "Dyson Daniels"
 .venv/bin/tradesim roster "Team Name"
+.venv/bin/tradesim streams                                   # this week's pickups: what, for whom, when
 
 # The NFL model
 .venv/bin/tradesim backtest-nfl --seasons 2024 2025          # score it on past weeks
@@ -152,6 +153,18 @@ On 2025–26, held out (context fit on the two seasons before), RMSE against the
 
 Category and points leagues are both supported. Besides the nine standard categories, these work: FGM, FGA, FTM, FTA, 3PA, 3P%, OREB, DREB, double-doubles, triple-doubles, A/TO and minutes. Points leagues score each simulated game, including DD and TD bonuses.
 
+### Streaming
+
+`engine/streaming.py` plans this week's pickups (and, in football, the next few weeks'):
+
+- **Who can go:** only players in streaming spots: your two least valuable players for the rest of the season, anyone at least three free agents are worth as much as (at his position, in football), and anyone you picked up in the last two weeks (from the league's transactions). Core players stay put however good a stream looks.
+- **Basketball:** every free agent with games left is simulated in each streaming spot against this week's opponent, with daily lineup limits, so a pickup only helps on days you have an open slot. The best pairs are also tried starting on each of the pickup's later game days, with the dropped player playing until then. The advice says which day to make the move: "Thu, after X's last game that counts: add Y, drop X. Y plays Thu, Sat (2 games)". Yahoo pickups play from the next day unless the league changes lineups intraday; ESPN pickups can play the same day.
+- **Football:** each free agent is tried over the next three weeks you play, using each week's projections, so bye weeks and matchups count. This week comes from the simulation, which counts points already scored and drops free agents whose game is already over. In the playoffs a later week counts only as much as your chance of still being alive.
+- **Limits:** the league's weekly and season pickup limits and the pickups you've made are read from Yahoo and ESPN. The plan makes moves one at a time, each on the roster the last one leaves, until the pickups run out or nothing helps.
+- **Leverage:** for each category, how much a small push in it alone (about one good game) changes your chance to win the week. Close categories in a close matchup have the most; locked or lost ones have none. Categories you win less than 20% of the time against the league are marked punted.
+
+Each suggestion says what it assumes (the scoring and the dropped player's role) and which categories it helps and costs. "Season impact" on any suggestion simulates the rest of the season with and without the move.
+
 ### Injury news
 
 While the web app is open it reloads your platform leagues every 30 minutes (`TRADESIM_REFRESH_MINUTES`). nflverse's injury report and depth charts refresh on the same schedule. Each reload compares every player's status with the last load. Changes show up as injury news, with your team's first, and the page offers the updated odds.
@@ -197,6 +210,9 @@ src/tradesim/
     simulator.py     Rest-of-season + playoff bracket Monte Carlo
     trades.py        execute_trade (with roster balancing), evaluate_trade
     search.py        find_trades
+    moves.py         Add/drop judged by season odds (find_pickups)
+    week.py          This week's matchup: odds per line, leverage, punts
+    streaming.py     Pickup plans: streaming spots, timing, pickup limits, football lookahead
   web/
     app.py           FastAPI: leagues, odds, rosters, trade evaluation, trade search jobs, Yahoo login
     store.py         Loaded leagues, cached baseline simulations, background jobs

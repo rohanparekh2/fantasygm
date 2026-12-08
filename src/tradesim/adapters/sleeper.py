@@ -12,14 +12,15 @@ from __future__ import annotations
 import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
 from tradesim.adapters.base import PlatformAdapter, out_until_week
 from tradesim.data.static import StaticFootballProjections
 from tradesim.models import (
-    League, Matchup, Platform, Player, Record, ScoringSettings, ScoringType, Sport, Team, WeekProgress,
+    League, LeagueRules, Matchup, Platform, Player, Record, ScoringSettings, ScoringType, Sport, Team,
+    WeekProgress,
 )
 
 log = logging.getLogger(__name__)
@@ -108,6 +109,19 @@ def playoff_seeds(winners: list[dict], records: dict[str, Record], points_for: d
         teams, key=lambda t: (records[t].wins + records[t].ties / 2, points_for.get(t, 0.0)), reverse=True,
     )
     return {t: i + 1 for i, t in enumerate(ranked)}
+
+
+def parse_transactions(transactions: list[dict]) -> LeagueRules:
+    """Recent pickups (free agents and waiver claims that went through). Sleeper has no weekly
+    pickup limit; waivers and budgets aren't modeled."""
+    rules = LeagueRules()
+    for tr in transactions:
+        if tr.get("status") != "complete" or tr.get("type") not in ("free_agent", "waiver"):
+            continue
+        day = datetime.fromtimestamp(int(tr.get("status_updated") or tr.get("created") or 0) / 1000).date()
+        for pid, roster_id in (tr.get("adds") or {}).items():
+            rules.recent_adds.setdefault(str(roster_id), []).append((player_id(pid), day))
+    return rules
 
 
 def week_progress(
@@ -268,6 +282,12 @@ class SleeperAdapter(PlatformAdapter):
             regular_season_weeks=regular_weeks, playoff_teams=int(settings.get("playoff_teams") or 6),
             free_agents=free_agents, my_team_id=my_team, scoring_notes=unmodeled_rules(scoring, slots),
         )
+        try:
+            league.rules = parse_transactions(
+                [tr for w in (current_week - 1, current_week) if w >= 1
+                 for tr in self.get(f"league/{league_id}/transactions/{w}") or []])
+        except Exception as e:  # recent pickups only mark streaming spots
+            log.warning("Couldn't read Sleeper transactions: %s", e)
         if current_week >= playoff_start and winners:
             league.playoff_seeds = playoff_seeds(winners, records, points_for)
             league.eliminated = eliminated

@@ -548,10 +548,41 @@ watching as the 2026 season fills in.
   the simulation's averages shouldn't take. The code stays for retesting with better
   lineman-quality data (pass-block grades, not snap shares).
 
-**M1 (foundation): partly done.** Done: the realistic harness with RMSE, bias and calibration
-bands; projection logging against ESPN with `tradesim compare-projections`; and unmodeled
-scoring rules listed per league. Still open: a general `LeagueRules` type across sports (comes
-with M3) and basketball backtests.
+**M7 (add/drop and streaming): first pass done 2026-12-07** (`engine/streaming.py`, `tradesim
+streams`, the This week view).
+
+- **5.1 Churn:** recent pickups come from Yahoo's and ESPN's transaction feeds and Sleeper's
+  weekly transactions (`LeagueRules.recent_adds`). Streaming spots are those, the team's two
+  least valuable players, and anyone at least three free agents match season-long (by position
+  in football). Nothing else is offered as a drop.
+- **5.2 Category needs:** leverage per category (the change in the chance to win the week, or
+  that category where each counts on its own, from a push of a quarter of the week's spread)
+  and punts (categories won against under 20% of the league in a typical week). Not done: the
+  rest-of-season view against likely playoff opponents.
+- **5.3 Basketball streaming:** partial-week rosters (`Team.windows`) let the simulation count
+  the dropped player until the day before the pickup starts. Every pair is simulated from the
+  first day the pickup can play, then the best twelve from each of his later game days. Pickup
+  limits (`LeagueRules`: weekly and season limits, pickups used, next-day rule) come from Yahoo
+  (`max_weekly_adds`, `max_adds`, `roster_adds`, `number_of_moves`, `weekly_deadline`) and ESPN
+  (`acquisitionSettings`, `transactionCounter`). The plan is greedy: the best move, then the best
+  on the roster it leaves, up to the pickups left (at most three), each worth at least 0.05
+  expected categories or 1 point of win chance.
+- **5.4 Football:** three-week lookahead by each week's projections (byes and matchups included),
+  this week by simulation (points already scored; free agents whose NFL game is over don't
+  count), later playoff weeks discounted by the chance of getting there. Waiver priority and
+  FAAB aren't modeled.
+- **5.5 Points leagues:** the same plans, ranked by chance to win.
+- **5.6 Explanations:** each option states the day to move, games that count, the change in
+  win chance or expected categories, the categories it helps and costs, and the scoring assumed.
+
+Not yet checked against live leagues: the Yahoo and ESPN keys for pickup limits are from their
+API docs and libraries. No backtest of streaming advice yet (it would replay past weeks' free
+agents and score the suggested moves).
+
+**M1 (foundation): done.** The realistic harness with RMSE, bias and calibration bands;
+projection logging against ESPN with `tradesim compare-projections`; unmodeled scoring rules
+listed per league; basketball backtests (M3–M5); and `LeagueRules` (pickup limits and rules,
+added with M7).
 
 ## 7. Risks and open questions
 

@@ -78,6 +78,9 @@ class Team:
     name: str
     roster: list[Player] = field(default_factory=list)
     manager: str | None = None
+    # Players on the roster for only part of the week being simulated (a planned pickup or
+    # drop): player id -> (first day, last day), either end open. Basketball counts only those days.
+    windows: dict[str, tuple[date | None, date | None]] = field(default_factory=dict)
 
 
 @dataclass
@@ -104,6 +107,41 @@ class ScoringSettings:
 
 
 @dataclass
+class LeagueRules:
+    """Roster-move rules, as the platform reports them. None means no limit (or unknown)."""
+
+    adds_per_week: int | None = None  # pickups per matchup week
+    adds_per_season: int | None = None
+    adds_this_week: dict[str, int] = field(default_factory=dict)  # team id -> pickups made this week
+    adds_this_season: dict[str, int] = field(default_factory=dict)
+    # Days from a pickup until the player can be in the lineup: 0 if he can play today (ESPN; Yahoo
+    # "today" leagues), 1 if from tomorrow (Yahoo's default for daily leagues).
+    add_delay_days: int = 0
+    recent_adds: dict[str, list[tuple[str, date]]] = field(default_factory=dict)  # team -> (player id, day)
+
+    def adds_left(self, team_id: str) -> int | None:
+        """Pickups the team can still make this week (None: unlimited)."""
+        left = []
+        if self.adds_per_week is not None:
+            left.append(self.adds_per_week - self.adds_this_week.get(team_id, 0))
+        if self.adds_per_season is not None:
+            left.append(self.adds_per_season - self.adds_this_season.get(team_id, 0))
+        return max(min(left), 0) if left else None
+
+    def describe(self, team_id: str) -> str:
+        parts = []
+        if self.adds_per_week is not None:
+            parts.append(f"{self.adds_this_week.get(team_id, 0)} of {self.adds_per_week} pickups used this week")
+        if self.adds_per_season is not None:
+            parts.append(f"{self.adds_this_season.get(team_id, 0)} of {self.adds_per_season} this season")
+        if not parts:
+            parts.append("no pickup limit")
+        if self.add_delay_days:
+            parts.append("pickups play from the next day")
+        return "; ".join(parts)
+
+
+@dataclass
 class WeekProgress:
     """What has already happened in the week being played, so only the rest is simulated.
 
@@ -119,6 +157,7 @@ class WeekProgress:
     as_of: date | None = None
     finished: set[str] = field(default_factory=set)
     slots_used: dict[str, dict[str, int]] = field(default_factory=dict)
+    finished_teams: set[str] = field(default_factory=set)  # football: pro teams whose game is over
 
 
 @dataclass
@@ -144,6 +183,7 @@ class League:
     eliminated: set[str] = field(default_factory=set)
     # Scoring rules the league uses that the projections leave out, in plain words.
     scoring_notes: list[str] = field(default_factory=list)
+    rules: LeagueRules = field(default_factory=LeagueRules)
 
     def progress_for(self, week: int) -> WeekProgress | None:
         return self.progress if self.progress is not None and self.progress.week == week else None

@@ -294,6 +294,10 @@ button, select, input { font: inherit; color: inherit; }
 .flip { font-size: 0.75rem; padding: 2px 7px; border-radius: 6px; background: var(--surface-2); color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .flip.up strong { color: var(--good); }
 .flip.down strong { color: var(--bad); }
+.stream-rules { margin-bottom: 10px; }
+.stream-plan { background: var(--accent-wash); border-radius: 10px; padding: 10px 14px; margin-bottom: 8px; }
+.stream-plan ol { margin: 6px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
+.reasons { list-style: none; margin: 6px 0 0; padding: 0; font-size: 0.8rem; color: var(--ink-2); display: flex; flex-direction: column; gap: 2px; }
 
 /* --- Waivers --- */
 .search { width: 100%; font-size: 0.9rem; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }

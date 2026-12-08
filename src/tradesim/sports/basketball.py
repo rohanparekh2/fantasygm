@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from typing import Iterable, Protocol
 
 import numpy as np
@@ -152,12 +152,15 @@ class BasketballModule(SportModule):
         if not slots or getattr(self.projections, "game_days", None) is None:
             share = self._remaining_share(week, league)
             share = share if part == "remaining" else 1 - share if part == "played" else 1.0
-            return {p.id: (round(self.projections.games_in_week(p, week) * share), None) for p in healthy}
+            return {p.id: (round(self.projections.games_in_week(p, week) * share
+                                 * self._window_share(team, p.id, week, league)), None) for p in healthy}
 
         progress = league.progress_for(week)
-        key = (week, part, progress.as_of if progress else None, tuple(sorted(p.id for p in healthy)))
+        windows = tuple(sorted((pid, w) for pid, w in team.windows.items()))
+        key = (week, part, progress.as_of if progress else None, tuple(sorted(p.id for p in healthy)), windows)
         if key not in self._games_counted_cache:
-            days = {p.id: self._days(p, week, league, part) or set() for p in healthy}
+            days = {p.id: in_window(self._days(p, week, league, part) or set(), team.windows.get(p.id))
+                    for p in healthy}
             counted: dict[str, list[date]] = {pid: [] for pid in days}
             for day in sorted(set().union(*days.values())):
                 playing = [(p, self.player_value(p, league)) for p in healthy if day in days[p.id]]
@@ -165,6 +168,19 @@ class BasketballModule(SportModule):
                     counted[p.id].append(day)
             self._games_counted_cache[key] = {pid: (len(d), d) for pid, d in counted.items()}
         return self._games_counted_cache[key]
+
+    def _window_share(self, team: Team, pid: str, week: int, league: League) -> float:
+        """Without per-day schedules: the share of the week's days inside the player's window."""
+        window, span = team.windows.get(pid), league.week_dates.get(week)
+        if window is None or not span:
+            return 1.0
+        days = [span[0] + timedelta(days=i) for i in range((span[1] - span[0]).days + 1)]
+        return len(in_window(set(days), window)) / len(days)
+
+    def game_days_left(self, player: Player, league: League) -> list[date] | None:
+        """His remaining game days this week, if the schedule is known."""
+        days = self._days(player, league.current_week, league, "remaining")
+        return None if days is None else sorted(days)
 
     def games_left(self, player: Player, league: League) -> int | None:
         week = league.current_week
@@ -349,6 +365,14 @@ class BasketballModule(SportModule):
             "expected_wins": sum(rates.values()),
             "categories": [{"stat": stat, "win_rate": rate} for stat, rate in rates.items()],
         }
+
+
+def in_window(days: set[date], window: tuple[date | None, date | None] | None) -> set[date]:
+    """The days inside a (first, last) window; either end may be open."""
+    if window is None:
+        return days
+    first, last = window
+    return {d for d in days if (first is None or d >= first) and (last is None or d <= last)}
 
 
 def _pct_moments(m: Moments, cat: Category) -> tuple[float, float]:

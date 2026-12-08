@@ -98,7 +98,11 @@ def test_this_week(client):
     assert all(0 <= s["mine_now"] <= 1 for s in b["stats"][:2])  # percentages so far are real percentages
 
     streams = client.get("/api/leagues/demo-football/streams?team=t0").json()
-    assert streams and all(s["win_change"] > 0 for s in streams)
+    assert streams["options"] and all(s["score"] > 0 and s["reasons"] for s in streams["options"])
+    assert streams["plan"] and streams["rules"]
+    b = client.get("/api/leagues/demo-basketball/streams?team=t0").json()
+    assert b["note"] or b["options"]
+    assert all(s["games_left"] > 0 and s["move_on"] for s in b["options"])
 
 
 def test_add_drop_and_pickups(client):

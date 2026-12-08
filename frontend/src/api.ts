@@ -129,6 +129,8 @@ export interface StatOdds {
   theirs_now: number | null;
   mine_proj: number;
   theirs_proj: number;
+  leverage: number | null;
+  punted: boolean;
 }
 
 export interface Matchup {
@@ -144,6 +146,7 @@ export interface Matchup {
   tie: number;
   expected_wins: number;
   stats: StatOdds[];
+  punts: string[];
 }
 
 export interface StreamOption {
@@ -153,6 +156,21 @@ export interface StreamOption {
   win_change: number;
   expected_wins_change: number;
   stat_changes: { stat: string; before: number; after: number }[];
+  start: string | null;
+  move_on: string | null;
+  drop_games: number;
+  weeks: { week: number; win_change: number }[];
+  score: number;
+  reasons: string[];
+}
+
+export interface StreamPlan {
+  options: StreamOption[];
+  plan: StreamOption[];
+  adds_left: number | null;
+  rules: string;
+  note: string | null;
+  replaceable: Player[];
 }
 
 export interface AddDropResult {
@@ -221,7 +239,7 @@ export const api = {
     post<{ job_id: string }>(`/leagues/${key}/search`, body),
   job: <R,>(id: string) => request<Job<R>>(`/jobs/${id}`),
   matchup: (key: string, team: string) => request<{ matchup: Matchup | null; reason: string | null }>(`/leagues/${key}/matchup?team=${team}`),
-  streams: (key: string, team: string) => request<StreamOption[]>(`/leagues/${key}/streams?team=${team}`),
+  streams: (key: string, team: string) => request<StreamPlan>(`/leagues/${key}/streams?team=${team}`),
   freeAgents: (key: string) => request<Player[]>(`/leagues/${key}/free-agents?limit=100`),
   addDrop: (key: string, body: { me: string; add: string; drop: string | null }) =>
     post<AddDropResult>(`/leagues/${key}/add-drop`, body),

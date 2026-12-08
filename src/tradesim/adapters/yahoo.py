@@ -27,6 +27,7 @@ from tradesim.adapters.base import NeedsLogin, PlatformAdapter, find_key, out_un
 from tradesim.models import (
     Category,
     League,
+    LeagueRules,
     Matchup,
     Platform,
     Player,
@@ -213,6 +214,49 @@ def parse_roster_slots(raw_settings: dict, sport: Sport) -> dict[str, int]:
     return slots
 
 
+def _limit(value: Any) -> int | None:
+    """A Yahoo pickup limit: a positive number, else no limit."""
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return None
+    return n if n > 0 else None
+
+
+def parse_rules(settings: dict, teams: dict[str, dict], current_week: int, sport: Sport,
+                transactions: dict | None = None) -> LeagueRules:
+    """Pickup limits (max_weekly_adds, max_adds), each team's pickups so far (roster_adds for the
+    week, number_of_moves for the season) and recent pickups from the transactions feed.
+    Basketball pickups play from the next day unless the league changes lineups "intraday"."""
+    rules = LeagueRules(
+        adds_per_week=_limit(settings.get("max_weekly_adds")), adds_per_season=_limit(settings.get("max_adds")),
+        add_delay_days=1 if sport is Sport.BASKETBALL and settings.get("weekly_deadline") != "intraday" else 0,
+    )
+    for key, meta in teams.items():
+        adds = meta.get("roster_adds") or {}
+        if str(adds.get("coverage_value", current_week)) == str(current_week):
+            rules.adds_this_week[key] = int(adds.get("value") or 0)
+        if meta.get("number_of_moves") is not None:
+            rules.adds_this_season[key] = int(meta["number_of_moves"] or 0)
+    for tr in find_key(transactions or {}, "transaction"):
+        if not isinstance(tr, list) or not tr:
+            continue
+        info = flatten(tr[0]) if isinstance(tr[0], list) else tr[0]
+        if info.get("status") != "successful" or not info.get("timestamp"):
+            continue
+        day = date.fromtimestamp(int(info["timestamp"]))
+        for player in find_key(tr[1:], "player"):
+            if not isinstance(player, list) or len(player) < 2:
+                continue
+            pinfo = flatten(player[0])
+            data = player[1].get("transaction_data") if isinstance(player[1], dict) else None
+            data = data[0] if isinstance(data, list) and data else data
+            if pinfo.get("player_id") and isinstance(data, dict) and data.get("type") == "add":
+                team = data.get("destination_team_key")
+                rules.recent_adds.setdefault(team, []).append((f"yahoo:{pinfo['player_id']}", day))
+    return rules
+
+
 def parse_players(raw: dict) -> list[dict]:
     """Players from a players collection, as dicts shaped like yahoo_fantasy_api roster entries."""
     out = []
@@ -383,7 +427,8 @@ class YahooAdapter(PlatformAdapter):
             )
 
         teams = []
-        for team_key, meta in lg.teams().items():
+        team_meta = lg.teams()
+        for team_key, meta in team_meta.items():
             roster = [to_player(e, sport, current_week) for e in lg.to_team(team_key).roster()]
             teams.append(Team(id=team_key, name=meta.get("name", team_key), roster=roster))
 
@@ -395,6 +440,13 @@ class YahooAdapter(PlatformAdapter):
                 p for e in parse_players(page)
                 if (p := to_player(e, sport, current_week)).id not in rostered and p.positions
             ]
+
+        try:
+            transactions = yh.get(f"league/{key}/transactions;types=add,add/drop;count=50")
+        except Exception as e:  # recent pickups only mark streaming spots
+            log.warning("Couldn't read Yahoo transactions: %s", e)
+            transactions = None
+        rules = parse_rules(s, team_meta, current_week, sport, transactions)
 
         progress = None
         span = week_dates.get(current_week)
@@ -414,5 +466,5 @@ class YahooAdapter(PlatformAdapter):
             playoff_teams=int(s.get("num_playoff_teams", 1)) if uses_playoff else 1,
             week_dates=week_dates, free_agents=free_agents, my_team_id=lg.team_key(), progress=progress,
             playoff_seeds={k: v for k, v in seeds.items() if uses_playoff and v <= int(s.get("num_playoff_teams", 0))},
-            eliminated=eliminated, scoring_notes=notes,
+            eliminated=eliminated, scoring_notes=notes, rules=rules,
         )

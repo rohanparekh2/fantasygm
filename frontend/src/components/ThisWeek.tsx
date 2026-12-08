@@ -1,4 +1,4 @@
-import { api, type League, type Matchup, type StatOdds, type StreamOption } from "../api";
+import { api, type League, type Matchup, type StatOdds, type StreamOption, type StreamPlan } from "../api";
 import { pct, pts, signed } from "../format";
 import { useAsync } from "../hooks";
 import { Meter } from "./charts";
@@ -48,11 +48,12 @@ export function ThisWeek({ league, me, onSeasonImpact }: Props) {
                 {m.in_progress && <th className="num">Them so far</th>}
                 <th className="num">Them (proj.)</th>
                 <th>Your chance to win it</th>
+                {categories && <th className="num" title="How much a small push in this category alone (about one good game) moves your chance to win the week">In play</th>}
                 <th aria-label="Outlook" />
               </tr>
             </thead>
             <tbody>
-              {m.stats.map((s) => <StatRow key={s.stat} s={s} inProgress={m.in_progress} />)}
+              {m.stats.map((s) => <StatRow key={s.stat} s={s} inProgress={m.in_progress} categories={categories} />)}
             </tbody>
           </table>
         </div>
@@ -61,18 +62,12 @@ export function ThisWeek({ league, me, onSeasonImpact }: Props) {
       <Section
         title="Pickups for this week"
         sub={categories
-          ? "Free agents who'd most improve this week's matchup, each with the best player to drop. Players with more games left this week help most."
-          : "Free agents who'd most raise your chance of winning this week, each with the best player to drop."}>
+          ? "Free agents who'd most improve this week's matchup, the best player to drop for each, and when to make the move. Only players in your streaming spots are offered as drops."
+          : "Free agents who'd most raise your chance of winning this week and the next two, each with the best player to drop from your streaming spots."}>
         {streams.error ? <ErrorCard error={streams.error} retry={streams.reload} /> : !streams.data ? (
           <Loading label="Trying every free agent in your lineup…" />
-        ) : streams.data.length === 0 ? (
-          <div className="empty">No free agent would improve this week's matchup.</div>
         ) : (
-          <ul className="streams">
-            {streams.data.map((o) => (
-              <StreamRow key={o.add.id} o={o} categories={categories} onSeasonImpact={() => onSeasonImpact(o.add.id, o.drop.id)} />
-            ))}
-          </ul>
+          <Streams p={streams.data} categories={categories} onSeasonImpact={onSeasonImpact} />
         )}
       </Section>
     </>
@@ -141,8 +136,10 @@ function fmt(stat: string, v: number | null) {
   return stat === "Points" ? v.toFixed(1) : Math.round(v).toString();
 }
 
-function StatRow({ s, inProgress }: { s: StatOdds; inProgress: boolean }) {
-  const outlook = s.win >= 0.7 ? ["Likely win", "good"] : s.win <= 0.3 ? ["Likely loss", "weak"] : ["Toss-up", "close"];
+function StatRow({ s, inProgress, categories }: { s: StatOdds; inProgress: boolean; categories: boolean }) {
+  const outlook = s.punted
+    ? ["Punted", "weak"]
+    : s.win >= 0.7 ? ["Likely win", "good"] : s.win <= 0.3 ? ["Likely loss", "weak"] : ["Toss-up", "close"];
   return (
     <tr>
       <td className="strong">{s.stat}{!s.higher_is_better && <span className="muted small"> (lower wins)</span>}</td>
@@ -151,18 +148,63 @@ function StatRow({ s, inProgress }: { s: StatOdds; inProgress: boolean }) {
       {inProgress && <td className="num muted">{fmt(s.stat, s.theirs_now)}</td>}
       <td className="num">{fmt(s.stat, s.theirs_proj)}</td>
       <td><Meter value={s.win} label={`Chance to win ${s.stat}`} /></td>
+      {categories && <td className="num">{s.leverage === null ? "—" : signed(s.leverage * 100, 0)}</td>}
       <td><span className={`tag ${outlook[1]}`}>{outlook[0]}</span></td>
     </tr>
   );
 }
 
-function StreamRow({ o, categories, onSeasonImpact }: { o: StreamOption; categories: boolean; onSeasonImpact: () => void }) {
+function Streams({ p, categories, onSeasonImpact }: {
+  p: StreamPlan; categories: boolean; onSeasonImpact: (add: string, drop: string) => void;
+}) {
+  const inPlan = new Set(p.plan.map((o) => o.add.id));
+  return (
+    <>
+      <div className="muted small stream-rules">
+        Pickups: {p.rules}
+        {p.adds_left !== null && <> · <strong>{p.adds_left} left</strong></>}
+        {p.replaceable.length > 0 && <> · Streaming spots: {p.replaceable.map((x) => x.name).join(", ")}</>}
+      </div>
+      {p.note && p.options.length === 0 ? (
+        <div className="empty">{p.note}</div>
+      ) : (
+        <>
+          {p.plan.length > 0 && (
+            <div className="stream-plan">
+              <div className="tile-label">The plan{p.plan.length > 1 ? `: ${p.plan.length} moves` : ""}</div>
+              <ol>
+                {p.plan.map((o) => <li key={o.add.id}>{o.reasons[0]}</li>)}
+              </ol>
+            </div>
+          )}
+          <ul className="streams">
+            {p.options.map((o) => (
+              <StreamRow key={o.add.id} o={o} categories={categories} planned={inPlan.has(o.add.id)}
+                onSeasonImpact={() => onSeasonImpact(o.add.id, o.drop.id)} />
+            ))}
+          </ul>
+        </>
+      )}
+    </>
+  );
+}
+
+function when(o: StreamOption) {
+  if (!o.move_on) return null;
+  return new Date(`${o.move_on}T12:00:00`).toLocaleDateString(undefined, { weekday: "short" });
+}
+
+function StreamRow({ o, categories, planned, onSeasonImpact }: {
+  o: StreamOption; categories: boolean; planned: boolean; onSeasonImpact: () => void;
+}) {
   return (
     <li className="stream">
       <div className="stream-move">
         <div>
           <span className="tag good">Add</span> <PlayerName player={o.add} />
-          {o.games_left !== null && <span className="games">{o.games_left} game{o.games_left === 1 ? "" : "s"} left</span>}
+          {o.games_left !== null && <span className="games">{o.games_left} game{o.games_left === 1 ? "" : "s"} that count</span>}
+          {when(o) && <span className="games">move {when(o)}</span>}
+          {planned && <span className="tag good">In the plan</span>}
         </div>
         <div>
           <span className="tag weak">Drop</span> <PlayerName player={o.drop} />
@@ -172,9 +214,12 @@ function StreamRow({ o, categories, onSeasonImpact }: { o: StreamOption; categor
         {categories ? (
           <div className="mini-value up"><span aria-hidden>▲</span> {signed(o.expected_wins_change, 2)} categories</div>
         ) : (
-          <div className="mini-value up"><span aria-hidden>▲</span> {pts(o.win_change)}</div>
+          <div className="mini-value up"><span aria-hidden>▲</span> {pts(o.weeks.length > 1 ? o.score : o.win_change)}</div>
         )}
-        <div className="mini-label">{categories ? "expected this week" : "chance to win this week"}</div>
+        <div className="mini-label">
+          {categories ? "expected this week" : o.weeks.length > 1
+            ? `chance to win, weeks ${o.weeks[0].week}–${o.weeks[o.weeks.length - 1].week}` : "chance to win this week"}
+        </div>
         {o.stat_changes.length > 0 && categories && (
           <div className="flips">
             {o.stat_changes.slice(0, 3).map((c) => (
@@ -185,6 +230,9 @@ function StreamRow({ o, categories, onSeasonImpact }: { o: StreamOption; categor
             ))}
           </div>
         )}
+        <ul className="reasons">
+          {o.reasons.map((r) => <li key={r}>{r}</li>)}
+        </ul>
       </div>
       <button className="btn ghost small" onClick={onSeasonImpact}>Season impact</button>
     </li>

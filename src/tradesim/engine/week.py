@@ -1,4 +1,4 @@
-"""This week's matchup: odds in every category, and free agents who'd swing it.
+"""This week's matchup: odds in every category, which categories are in play, and punts.
 
 Everything here simulates only the current week, counting what's already been
 scored (League.progress). Like the season simulator, each player's luck comes
@@ -8,7 +8,7 @@ the pickup's effect.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -29,6 +29,10 @@ class StatOdds:
     theirs_now: float | None
     mine_proj: float  # projected final total
     theirs_proj: float
+    # Leverage: the change in the chance to win the matchup from a small push in this line alone
+    # (a quarter of the spread of the week's difference, about one good game). None in points leagues.
+    leverage: float | None = None
+    punted: bool = False  # the team gives up on it all season (rarely wins it against anyone)
 
 
 @dataclass(frozen=True)
@@ -43,20 +47,7 @@ class MatchupOutlook:
     tie: float
     expected_wins: float  # categories won on average (0-1 in points leagues)
     stats: list[StatOdds]
-
-
-@dataclass(frozen=True)
-class StreamOption:
-    add: Player
-    drop: Player
-    games_left: int | None
-    win_change: float
-    expected_wins_change: float
-    stat_changes: list[tuple[str, float, float]]  # (stat, win chance before, after) for lines that move
-
-    @property
-    def score(self) -> float:
-        return self.expected_wins_change if self.expected_wins_change else self.win_change
+    punts: list[str] = field(default_factory=list)
 
 
 def no_matchup_reason(league: League, team_id: str) -> str:
@@ -110,6 +101,9 @@ def matchup_outlook(
     mine, theirs = _sample(sport, me, league, seed, n_sims), _sample(sport, them, league, seed, n_sims)
     result = sport.score_matchup(mine, theirs, league.scoring)
     lines = _line_wins(sport, league, mine, theirs)
+    points_league = league.scoring.scoring_type is ScoringType.H2H_POINTS
+    leverage = {} if points_league else category_leverage(sport, league, mine, theirs)
+    punted = set() if points_league else set(punts(sport, me, league))
 
     started = week_started(league, week)
     so_far_me = sport.week_so_far(me, league) if started else None
@@ -129,14 +123,54 @@ def matchup_outlook(
         stats.append(StatOdds(
             stat, higher, float(won.mean()), float(tied.mean()), now(so_far_me), now(so_far_them),
             float(np.mean(value(mine))), float(np.mean(value(theirs))),
+            leverage.get(stat), stat in punted,
         ))
 
     return MatchupOutlook(
         week=week, team_id=team_id, opponent_id=opponent_id, kind=m.kind, n_sims=n_sims,
         in_progress=started,
         win=float((result.wins > result.losses).mean()), tie=float((result.wins == result.losses).mean()),
-        expected_wins=float(np.mean(result.wins)), stats=stats,
+        expected_wins=float(np.mean(result.wins)), stats=stats, punts=sorted(punted),
     )
+
+
+PUNT_RATE = 0.2  # a category the team wins less often than this, against the league, is punted
+NUDGE = 0.25  # leverage push, in standard deviations of the week's difference
+
+
+def category_leverage(sport: SportModule, league: League, mine, theirs) -> dict[str, float]:
+    """Per category: the change in the chance to win the matchup (more categories than the
+    opponent) from pushing that one category by NUDGE standard deviations. Near a coin flip,
+    with the matchup close, it's large; a category that's locked or lost has none. Where every
+    category counts in the standings on its own, it's the change in the chance to win that one."""
+    each_counts = league.scoring.scoring_type is ScoringType.H2H_CATEGORIES
+    diffs = {}
+    for stat, value, higher in sport.matchup_stats(league):
+        d = np.asarray(value(mine) - value(theirs), dtype=float)
+        diffs[stat] = d if higher else -d
+
+    def win(ds) -> float:
+        if each_counts:
+            return float(sum(np.mean(d > 0) for d in ds.values()))
+        wins = sum((d > 0).astype(int) for d in ds.values())
+        losses = sum((d < 0).astype(int) for d in ds.values())
+        return float(np.mean(wins > losses))
+
+    base = win(diffs)
+    out = {}
+    for stat, d in diffs.items():
+        sd = float(np.std(d))
+        out[stat] = win({**diffs, stat: d + NUDGE * sd}) - base if sd > 0 else 0.0
+    return out
+
+
+def punts(sport: SportModule, team: Team, league: League) -> list[str]:
+    """Categories the team is built to lose: it wins them against fewer than PUNT_RATE of the
+    league's teams in a typical week (a whole-season view, not this week's opponent)."""
+    rates = getattr(sport, "category_rates", None)
+    if rates is None:
+        return []
+    return [stat for stat, r in rates(team, league).items() if r < PUNT_RATE]
 
 
 def drop_candidates(league: League, sport: SportModule, team: Team, k: int = 3) -> list[Player]:
@@ -145,55 +179,3 @@ def drop_candidates(league: League, sport: SportModule, team: Team, k: int = 3) 
     out = [p for p in team.roster if not p.available(week)]
     rest = sorted((p for p in team.roster if p.available(week)), key=lambda p: sport.player_value(p, league))
     return (out + rest)[:k]
-
-
-def stream_options(
-    league: League,
-    sport: SportModule,
-    team_id: str,
-    *,
-    n_sims: int = 2000,
-    seed: int = 0,
-    drops: int = 3,
-    top_k: int = 8,
-    min_change: float = 0.03,
-) -> list[StreamOption]:
-    """Free-agent pickups that most improve this week's matchup."""
-    week = league.current_week
-    opponent_id = league.opponent(team_id, week)
-    if opponent_id is None:
-        return []
-    me = league.team(team_id)
-    theirs = _sample(sport, league.team(opponent_id), league, seed, n_sims)
-
-    def evaluate(team: Team):
-        mine = _sample(sport, team, league, seed, n_sims)
-        r = sport.score_matchup(mine, theirs, league.scoring)
-        lines = {s: float(w.mean()) for s, (w, _) in _line_wins(sport, league, mine, theirs).items()}
-        return float((r.wins > r.losses).mean()), float(np.mean(r.wins)), lines
-
-    base_win, base_exp, base_lines = evaluate(me)
-    category_league = league.scoring.scoring_type is ScoringType.H2H_CATEGORIES
-    options = []
-    for add in league.free_agents:
-        if not add.available(week) or sport.player_value(add, league) < NO_VALUE:
-            continue
-        games = sport.games_left(add, league)
-        if games == 0:
-            continue
-        for drop in drop_candidates(league, sport, me, drops):
-            team = replace(me, roster=[p for p in me.roster if p.id != drop.id] + [add])
-            win, exp, lines = evaluate(team)
-            changes = [(s, base_lines[s], lines[s]) for s in lines if abs(lines[s] - base_lines[s]) >= min_change]
-            changes.sort(key=lambda c: abs(c[2] - c[1]), reverse=True)
-            options.append(StreamOption(
-                add, drop, games, win - base_win, (exp - base_exp) if category_league else 0.0, changes,
-            ))
-
-    # Best drop for each pickup, then the best pickups.
-    best: dict[str, StreamOption] = {}
-    for o in options:
-        if o.add.id not in best or o.score > best[o.add.id].score:
-            best[o.add.id] = o
-    ranked = sorted((o for o in best.values() if o.score > 0), key=lambda o: o.score, reverse=True)
-    return ranked[:top_k]

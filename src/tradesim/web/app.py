@@ -20,7 +20,7 @@ from tradesim.adapters.base import NeedsLogin
 from tradesim.config import ConfigError
 from tradesim.engine import (
     evaluate_add_drop, evaluate_trade, execute_add_drop, execute_trade, find_pickups, find_trades,
-    matchup_outlook, stream_options,
+    matchup_outlook, stream_plan,
 )
 from tradesim.engine.week import no_matchup_reason
 from tradesim.models import Trade
@@ -224,8 +224,7 @@ def create_app(store: Store | None = None) -> FastAPI:
         ll = loaded(key)
         check_team(ll, team)
         with ll.lock:
-            options = stream_options(ll.league, ll.sport, team)
-            return [serialize.stream(o, ll.sport, ll.league) for o in options]
+            return serialize.stream_plan(stream_plan(ll.league, ll.sport, team), ll.sport, ll.league)
 
     # --- Free-agent moves ---
 
