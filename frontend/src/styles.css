@@ -341,3 +341,6 @@ button, select, input { font: inherit; color: inherit; }
 .update-list { margin: 6px 0 0; padding-left: 18px; font-size: 0.88rem; line-height: 1.6; }
 .update-list .strong { font-weight: 600; }
 .update-list .small { font-size: 0.78rem; }
+.lineup-head { display: flex; align-items: flex-end; gap: 18px; flex-wrap: wrap; margin-bottom: 10px; }
+.reasons.changes { margin-bottom: 10px; color: var(--ink); }
+.close-calls { margin-top: 8px; }

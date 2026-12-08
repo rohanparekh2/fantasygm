@@ -5,7 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from fantasygm.engine import (
-    MatchupOutlook, PickupSuggestion, SeasonOutlook, StreamOption, StreamPlan, TeamOutlook, TradeImpact,
+    MatchupOutlook, PickupSuggestion, SeasonOutlook, StartSit, StreamOption, StreamPlan, Swap, TeamOutlook,
+    TradeImpact,
 )
 from fantasygm.models import League, Player, ScoringType, Trade
 from fantasygm.sports import SportModule
@@ -194,6 +195,35 @@ def stream_plan(p: StreamPlan, sport: SportModule, league: League) -> dict:
         "rules": p.rules,
         "note": p.note,
         "replaceable": [player(x, sport, league) for x in p.replaceable],
+    }
+
+
+def _swap(s: Swap, sport: SportModule, league: League) -> dict:
+    return {
+        "start": player(s.start, sport, league), "sit": player(s.sit, sport, league),
+        "change": r(s.change), "points_change": r(s.points_change, 2),
+        "day": s.day.isoformat() if s.day else None, "reason": s.reason,
+    }
+
+
+def start_sit(s: StartSit, sport: SportModule, league: League) -> dict:
+    def pick(x) -> dict:
+        return {"slot": x.slot, "player": player(x.player, sport, league), "projection": r(x.projection, 2)}
+
+    return {
+        "week": s.week,
+        "opponent_name": league.team(s.opponent_id).name if s.opponent_id else None,
+        "objective": s.objective,
+        "best": r(s.best),
+        "by_points": r(s.by_points),
+        "lineup": [pick(x) for x in s.lineup],
+        "bench": [pick(x) for x in s.bench],
+        "days": [{"day": d.isoformat(), "starters": [pick(x) for x in st], "sitting": [pick(x) for x in sit]}
+                 for d, st, sit in s.days],
+        "changes": [_swap(x, sport, league) for x in s.changes],
+        "close_calls": [_swap(x, sport, league) for x in s.close_calls],
+        "locked": [player(p, sport, league) for p in s.locked],
+        "note": s.note,
     }
 
 

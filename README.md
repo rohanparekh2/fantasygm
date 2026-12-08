@@ -53,6 +53,7 @@ cp .env.example .env     # fill in credentials and league ids
 .venv/bin/fantasygm evaluate --give "Jalen Duren" --get "Dyson Daniels"
 .venv/bin/fantasygm roster "Team Name"
 .venv/bin/fantasygm streams                                  # this week's pickups: what, for whom, when
+.venv/bin/fantasygm startsit                                 # this week's lineup, by chance to win
 
 # The NFL model
 .venv/bin/fantasygm backtest-nfl --seasons 2024 2025         # score it on past weeks
@@ -175,6 +176,26 @@ Each suggestion says what it assumes (the scoring and the dropped player's role)
 
 In basketball the plan clearly beats the rule of thumb: timing and the categories in play matter more than raw games. In football a single move ranked by win chance does no better than one ranked by projected points; the plan's edge there comes from making a second move when one helps.
 
+### Start/sit
+
+`engine/startsit.py` picks this week's lineup to maximize your chance of winning the matchup, not your projected points. It starts from the usual lineup (best projections in each slot) and swaps one starter for one bench player at a time while the simulated result improves, with every lineup simulated against the same draws of your opponent's week.
+
+- **Football:** the objective is the chance to win (in points leagues), so variance and correlation count. An underdog gains from a boom-or-bust player, and from one who plays with your other starters; a favorite gains from steady ones, and from one who plays with the opponent's starters, since the two cancel out. Players whose game is already over stay where they are, and their slots are filled. With no opponent this week (a playoff bye), the lineup is judged against an average team, and the page says so.
+- **Basketball:** each day's lineup is set separately, but judged on the week. A player sits only on days when more players have games than can start, so on crowded days the choice is by the categories in play (expected categories won in H2H categories leagues, chance to win in most-categories and points leagues).
+- **Each change** says what it gives up and gets ("X projects 11.2 (± 7.9), Y 12.0 (± 4.1); you're the underdog, so his bigger range is worth more than the points"). Close calls (other swaps within 3 points of win chance of the best lineup; half that in basketball) are listed too.
+
+The usual lineup is now filled exactly (an augmenting-path assignment), where the old greedy filler could leave a slot empty while an eligible player sat; the simulations of every team's week use the fix.
+
+`backtest_nfl_lineups` and `backtest_nba_lineups` in `data/streamcalib.py` replay the same synthetic leagues as the streaming backtest, playing each team's start/sit lineup and its usual one with what actually happened:
+
+| Per team-week | Football (2025 and 2026, 1,440) | Basketball (9-cat, 2024-25 and 2025-26, 460) |
+|---|---|---|
+| Lineup differs from the usual one | 6-7% of weeks | 26-31% of weeks |
+| Gain over the usual lineup | +0.1 ± 0.1 and +0.0 ± 0.2 pts of win chance | +0.009 ± 0.020 and +0.020 ± 0.016 categories |
+| Predicted | +0.02 pts | +0.011 and +0.007 categories |
+
+The edge is small and within noise. In football the usual lineup is almost always right: the start/sit lineup differs about once in 15 weeks, and flipped one result in 92 such weeks. In basketball it differs more often, since crowded days are common, and the gain when it does (+0.05 categories) is in line with its prediction. Use it for close calls, not as a reason to bench a star.
+
 ### Injury news
 
 While the web app is open it reloads your platform leagues every 30 minutes (`FANTASYGM_REFRESH_MINUTES`). nflverse's injury report and depth charts refresh on the same schedule. Each reload compares every player's status with the last load. Changes show up as injury news, with your team's first, and the page offers the updated odds.
@@ -214,7 +235,7 @@ src/fantasygm/
     nbasim.py        Game-by-game box-score simulation, chances of playing, matching analytic moments
     football.py      Weekly lineups, points simulation, explanations
     nflsim.py        Football draws: empirical misses by position (nfl_residuals.json), linked teammates and opponents
-    lineup.py        Slot filling with multi-position slots (FLEX, G, F, UTIL, ...)
+    lineup.py        Exact slot filling with multi-position slots (FLEX, G, F, UTIL, ...)
     scoring.py       Category and points matchup scoring, vectorized over simulations
   engine/
     simulator.py     Rest-of-season + playoff bracket Monte Carlo
@@ -223,6 +244,7 @@ src/fantasygm/
     moves.py         Add/drop judged by season odds (find_pickups)
     week.py          This week's matchup: odds per line, leverage, punts
     streaming.py     Pickup plans: streaming spots, timing, pickup limits, football lookahead
+    startsit.py      This week's lineup, by chance to win
   web/
     app.py           FastAPI: leagues, odds, rosters, trade evaluation, trade search jobs, Yahoo login
     store.py         Loaded leagues, cached baseline simulations, background jobs

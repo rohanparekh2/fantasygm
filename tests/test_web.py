@@ -100,6 +100,10 @@ def test_this_week(client):
     streams = client.get("/api/leagues/demo-football/streams?team=t0").json()
     assert streams["options"] and all(s["score"] > 0 and s["reasons"] for s in streams["options"])
     assert streams["plan"] and streams["rules"]
+    ss = client.get("/api/leagues/demo-football/startsit?team=t0").json()
+    assert ss["objective"] == "chance to win" and (ss["lineup"] or ss["locked"])
+    bs = client.get("/api/leagues/demo-basketball/startsit?team=t0").json()
+    assert bs["days"] and bs["best"] >= bs["by_points"] - 1e-9
     b = client.get("/api/leagues/demo-basketball/streams?team=t0").json()
     assert b["note"] or b["options"]
     assert all(s["games_left"] > 0 and s["move_on"] for s in b["options"])

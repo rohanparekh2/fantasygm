@@ -20,7 +20,7 @@ from fantasygm.adapters.base import NeedsLogin
 from fantasygm.config import ConfigError
 from fantasygm.engine import (
     evaluate_add_drop, evaluate_trade, execute_add_drop, execute_trade, find_pickups, find_trades,
-    matchup_outlook, stream_plan,
+    matchup_outlook, start_sit, stream_plan,
 )
 from fantasygm.engine.week import no_matchup_reason
 from fantasygm.models import Trade
@@ -225,6 +225,13 @@ def create_app(store: Store | None = None) -> FastAPI:
         check_team(ll, team)
         with ll.lock:
             return serialize.stream_plan(stream_plan(ll.league, ll.sport, team), ll.sport, ll.league)
+
+    @app.get("/api/leagues/{key}/startsit")
+    def startsit(key: str, team: str):
+        ll = loaded(key)
+        check_team(ll, team)
+        with ll.lock:
+            return serialize.start_sit(start_sit(ll.league, ll.sport, team), ll.sport, ll.league)
 
     # --- Free-agent moves ---
 

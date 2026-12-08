@@ -5,6 +5,7 @@
   fantasygm evaluate --give A --get B,C    simulate one trade
   fantasygm suggest                        search the league for trades
   fantasygm streams                        this week's pickups: what, for whom and when
+  fantasygm startsit                       this week's lineup with the best chance to win
   fantasygm serve                          the web app, at http://127.0.0.1:8000
 
 Common options: --sport basketball|football, --platform yahoo|espn|sleeper|fake,
@@ -158,6 +159,39 @@ def cmd_streams(args, league: League, sport: SportModule) -> None:
         print(f"  {o.add.name} for {o.drop.name}")
         for line in o.reasons[1:]:
             print(f"      {line}")
+
+
+def cmd_startsit(args, league: League, sport: SportModule) -> None:
+    """The lineup with the best chance to win this week, and where it differs from the usual one."""
+    from fantasygm.engine import start_sit
+
+    me = find_team(league, args.me)
+    s = start_sit(league, sport, me.id, seed=args.seed)
+    if s.note and not (s.lineup or s.days):
+        print(s.note)
+        return
+    pct = s.objective == "chance to win"
+    fmt = (lambda v: f"{v:.1%}") if pct else (lambda v: f"{v:.2f}")
+    print(f"Week {s.week}: {s.objective} {fmt(s.best)} with this lineup, {fmt(s.by_points)} with the usual one"
+          + (" (highest projections)" if s.lineup else " (by season value)"))
+    if s.note:
+        print(s.note)
+    if s.locked:
+        print("Already played: " + ", ".join(p.name for p in s.locked))
+    for x in s.lineup:
+        print(f"  {x.slot:<9} {x.player.name:<26} {x.projection:5.1f}{'  [' + x.player.injury_status + ']' if x.player.injury_status else ''}")
+    for d, starters, sitting in s.days:
+        if sitting:
+            print(f"  {d:%a %b %d}: sit {', '.join(x.player.name for x in sitting)}")
+    print("\nChanges from the usual lineup:" if s.changes else "\nSame as the usual lineup.")
+    for c in s.changes:
+        print(f"  {c.reason}" if c.reason else f"  Start {c.start.name} over {c.sit.name}")
+    if s.close_calls:
+        print("\nClose calls:")
+        for c in s.close_calls[:5]:
+            when = f"{c.day:%a}: " if c.day else ""
+            print(f"  {when}{c.start.name} instead of {c.sit.name}: "
+                  + (f"{c.change * 100:+.1f} pts" if pct else f"{c.change:+.2f} categories"))
 
 
 def cmd_evaluate(args, league: League, sport: SportModule) -> None:
@@ -368,6 +402,7 @@ def main(argv: list[str] | None = None) -> None:
     roster = sub.add_parser("roster", parents=[common], help="a roster ranked by player value")
     roster.add_argument("team", nargs="?")
     sub.add_parser("streams", parents=[common], help="this week's pickups: what, for whom and when")
+    sub.add_parser("startsit", parents=[common], help="this week's lineup with the best chance to win")
     ev = sub.add_parser("evaluate", parents=[common], help="simulate one trade")
     ev.add_argument("--give", required=True, help="comma-separated players you send")
     ev.add_argument("--get", required=True, help="comma-separated players you receive")
@@ -422,7 +457,7 @@ def main(argv: list[str] | None = None) -> None:
     except ConfigError as e:
         raise SystemExit(str(e)) from None
     {"outlook": cmd_outlook, "roster": cmd_roster, "evaluate": cmd_evaluate, "suggest": cmd_suggest,
-     "streams": cmd_streams}[args.command](
+     "streams": cmd_streams, "startsit": cmd_startsit}[args.command](
         args, league, sport
     )
 

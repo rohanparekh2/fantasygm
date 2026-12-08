@@ -618,6 +618,33 @@ projection logging against ESPN with `fantasygm compare-projections`; unmodeled 
 listed per league; basketball backtests (M3–M5); and `LeagueRules` (pickup limits and rules,
 added with M7).
 
+**Start/sit (2026-12-08).** `engine/startsit.py`: the lineup that maximizes the chance to win
+(football, basketball points and most-categories) or expected categories won (H2H categories),
+by best-improvement single swaps from the usual lineup, scored on common random numbers against
+one set of opponent draws. Football keeps players whose game is over in place; basketball sets
+each day's lineup, sitting players only on days when not everyone playing can start. Each change
+and close call carries a reason. Web: a Start/sit section on This week; CLI: `fantasygm startsit`.
+
+Found along the way: the greedy lineup filler in `sports/lineup.py` could leave a slot empty while
+an eligible player sat (a G/F player taking F before a G-only player came up). It is now exact
+(greedy by value with augmenting paths, which is optimal for this matroid), with a regression
+test. Every simulated week uses it.
+
+Backtest (`backtest_nfl_lineups`, `backtest_nba_lineups`; the streaming backtest's synthetic
+leagues, scored on what actually happened):
+
+| | Team-weeks | Lineup differs | Gain over the usual lineup | Predicted |
+|---|---|---|---|---|
+| Football 2025 | 840 | 6% | +0.12 ± 0.12 pts win chance | +0.02 |
+| Football 2026 | 600 | 7% | +0.00 ± 0.24 pts win chance | +0.03 |
+| Basketball 2024-25 | 230 | 31% | +0.009 ± 0.020 categories | +0.011 |
+| Basketball 2025-26 | 230 | 26% | +0.020 ± 0.016 categories | +0.007 |
+
+The edge is small and within noise, which is about what the predictions said. In football the
+usual lineup is nearly always the start/sit lineup (one result flipped in 92 weeks where they
+differed); in basketball, when they differ, the gain is +0.03 ± 0.07 and +0.08 ± 0.06
+categories. Start/sit is for close calls; the projections matter far more than the objective.
+
 ## 7. Risks and open questions
 
 - **nba_api pace:** stats.nba.com throttles requests. Rotation and usage data are about 1,230

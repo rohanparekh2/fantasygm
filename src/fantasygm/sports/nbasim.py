@@ -68,6 +68,7 @@ def sample_week(
     n: int,
     points: Mapping[str, float] | None = None,
     weekly: bool = True,
+    per_game: list | None = None,
 ) -> dict[str, np.ndarray]:
     """Totals over the player's games (one projected box score each, in order), n simulations.
     A game's "P_PLAY" (default 1) is the chance he plays it if he played the game before, and
@@ -75,7 +76,8 @@ def sample_week(
 
     Returns FGM, FGA, FTM, FTA, 3PM, 3PA, PTS, REB, OREB, DREB, AST, STL, BLK, TO, DD, TD, MIN,
     and FPTS when `points` (stat -> points, including DD and TD bonuses) is given. `weekly=False`
-    leaves out the week-long factors (for one game's own spread).
+    leaves out the week-long factors (for one game's own spread). Pass a list as `per_game` to get
+    each game's own simulated line appended to it (same draws as the totals).
     """
     games = [g for g in games if g]
     keys = ("FGM", "FGA", "FTM", "FTA", "3PM", "3PA", "PTS", "REB", "OREB", "DREB", "AST", "STL", "BLK", "TO",
@@ -135,7 +137,11 @@ def sample_week(
         for k in keys:
             out[k] += line[k]
         if points is not None:
-            fpts += sum(pts * line[k] for k, pts in points.items() if k in line)
+            game_pts = sum(pts * line[k] for k, pts in points.items() if k in line)
+            fpts += game_pts
+            line["FPTS"] = game_pts
+        if per_game is not None:
+            per_game.append(line)
     if points is not None:
         out["FPTS"] = fpts
     return out

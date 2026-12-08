@@ -116,13 +116,21 @@ class FootballModule(SportModule):
             if p.id not in finished and (pts := self._week_points(p, week, league)) is not None
         ]
         lineup = optimal_lineup(candidates, slots)
-        # Shared shocks (a team's passing game, a game's scoring) come from streams named for the
-        # NFL team or game, so every fantasy team sees the same NFL week.
-        draws = nflsim.latents(n, {p.id: self._game(p, week) for p, _ in lineup},
-                               lambda name: rand.for_player(name, week))
-        for player, mean in lineup:
-            total += nflsim.points(self._pos(player), mean, draws[player.id])
+        draws = self.player_draws([p for p, _ in lineup], week, league, rand, n)
+        for player, _ in lineup:
+            total += draws[player.id]
         return {"FPTS": total}
+
+    def player_draws(self, players: list[Player], week: int, league: League, rand: RandomSource,
+                     n: int) -> dict[str, np.ndarray]:
+        """Each player's simulated points (those with a projection). Shared shocks (a team's passing
+        game, a game's scoring) come from streams named for the NFL team or game, and each player's
+        own luck from his own stream, so any two calls with the same RandomSource see the same NFL
+        week, whichever players they include."""
+        means = {p.id: pts for p in players if (pts := self._week_points(p, week, league)) is not None}
+        info = {p.id: self._game(p, week) for p in players if p.id in means}
+        lat = nflsim.latents(n, info, lambda name: rand.for_player(name, week))
+        return {p.id: nflsim.points(self._pos(p), means[p.id], lat[p.id]) for p in players if p.id in means}
 
     def score_matchup(self, a, b, scoring: ScoringSettings) -> WeekResult:
         return score_points(a, b)

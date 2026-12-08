@@ -1,4 +1,4 @@
-import { api, type League, type Matchup, type StatOdds, type StreamOption, type StreamPlan } from "../api";
+import { api, type League, type LineupSwap, type Matchup, type StartSit, type StatOdds, type StreamOption, type StreamPlan } from "../api";
 import { pct, pts, signed } from "../format";
 import { useAsync } from "../hooks";
 import { Meter } from "./charts";
@@ -13,6 +13,7 @@ interface Props {
 export function ThisWeek({ league, me, onSeasonImpact }: Props) {
   const matchup = useAsync(() => api.matchup(league.key, me), [league.key, me]);
   const streams = useAsync(() => api.streams(league.key, me), [league.key, me]);
+  const lineup = useAsync(() => api.startSit(league.key, me), [league.key, me]);
 
   if (matchup.error) return <ErrorCard error={matchup.error} retry={matchup.reload} />;
   if (!matchup.data) return <Loading label="Simulating this week's matchup…" />;
@@ -57,6 +58,18 @@ export function ThisWeek({ league, me, onSeasonImpact }: Props) {
             </tbody>
           </table>
         </div>
+      </Section>
+
+      <Section
+        title="Start/sit"
+        sub={categories
+          ? "Who to sit on days more of your players have games than you have spots: chosen to win the most categories this week, not by season value alone."
+          : "The lineup with the best chance to beat your opponent. Usually that's the highest projections; when it isn't, here's why (an underdog wants upside, a favorite wants a steady week)."}>
+        {lineup.error ? <ErrorCard error={lineup.error} retry={lineup.reload} /> : !lineup.data ? (
+          <Loading label="Simulating your lineup options…" />
+        ) : (
+          <Lineup s={lineup.data} categories={categories} />
+        )}
       </Section>
 
       <Section
@@ -152,6 +165,80 @@ function StatRow({ s, inProgress, categories }: { s: StatOdds; inProgress: boole
       <td><span className={`tag ${outlook[1]}`}>{outlook[0]}</span></td>
     </tr>
   );
+}
+
+function Lineup({ s, categories }: { s: StartSit; categories: boolean }) {
+  const pctObjective = s.objective === "chance to win";
+  const show = (v: number) => (pctObjective ? pct(v, 1) : v.toFixed(2));
+  const gain = s.best - s.by_points;
+  if (s.note && s.lineup.length === 0 && s.days.length === 0) return <div className="empty">{s.note}</div>;
+  return (
+    <>
+      <div className="lineup-head">
+        <div>
+          <div className="tile-label">{pctObjective ? "Chance to win with this lineup" : "Categories expected with this lineup"}</div>
+          <div className="tile-value">{show(s.best)}</div>
+        </div>
+        <div className="muted small">
+          {Math.abs(gain) < (pctObjective ? 0.001 : 0.005)
+            ? `Same as the usual lineup (${categories ? "starters by season value" : "highest projections"}).`
+            : `${pctObjective ? signed(gain * 100, 1) + " pts" : signed(gain, 2) + " categories"} over the usual lineup (${show(s.by_points)}).`}
+          {s.note && <> {s.note}</>}
+        </div>
+      </div>
+      {s.changes.length > 0 && (
+        <ul className="reasons changes">
+          {s.changes.map((c) => <li key={c.start.id + (c.day ?? "")}><SwapLine c={c} /></li>)}
+        </ul>
+      )}
+      {s.lineup.length > 0 && (
+        <div className="table-wrap">
+          <table className="table">
+            <thead><tr><th>Slot</th><th>Player</th><th className="num">Projected</th></tr></thead>
+            <tbody>
+              {s.lineup.map((x) => (
+                <tr key={x.player.id}>
+                  <td className="muted">{x.slot}</td>
+                  <td><PlayerName player={x.player} />{s.changes.some((c) => c.start.id === x.player.id) && <span className="tag good">Start</span>}</td>
+                  <td className="num">{x.projection.toFixed(1)}</td>
+                </tr>
+              ))}
+              {s.bench.map((x) => (
+                <tr key={x.player.id} className="muted">
+                  <td>BN</td>
+                  <td><PlayerName player={x.player} />{s.changes.some((c) => c.sit.id === x.player.id) && <span className="tag weak">Sit</span>}</td>
+                  <td className="num">{x.projection.toFixed(1)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {s.days.length > 0 && (
+        <ul className="reasons">
+          {s.days.filter((d) => d.sitting.length > 0).map((d) => (
+            <li key={d.day}>
+              <strong>{new Date(`${d.day}T12:00:00`).toLocaleDateString(undefined, { weekday: "short" })}</strong>: sit{" "}
+              {d.sitting.map((x) => x.player.name).join(", ")}
+            </li>
+          ))}
+          {s.days.every((d) => d.sitting.length === 0) && <li>Everyone with a game can start every day.</li>}
+        </ul>
+      )}
+      {s.locked.length > 0 && <div className="muted small">Already played: {s.locked.map((p) => p.name).join(", ")}</div>}
+      {s.close_calls.length > 0 && (
+        <div className="muted small close-calls">
+          Close calls: {s.close_calls.slice(0, 4).map((c) => (
+            `${c.day ? new Date(`${c.day}T12:00:00`).toLocaleDateString(undefined, { weekday: "short" }) + " " : ""}${c.start.name} for ${c.sit.name} (${pctObjective ? signed(c.change * 100, 1) + " pts" : signed(c.change, 2)})`
+          )).join("; ")}
+        </div>
+      )}
+    </>
+  );
+}
+
+function SwapLine({ c }: { c: LineupSwap }) {
+  return <>{c.reason || `Start ${c.start.name} over ${c.sit.name}`}</>;
 }
 
 function Streams({ p, categories, onSeasonImpact }: {

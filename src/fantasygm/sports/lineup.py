@@ -34,31 +34,44 @@ def starting_slots(slots: dict[str, int]) -> int:
 def assign_lineup(
     candidates: Sequence[tuple[Player, float]], slots: dict[str, int]
 ) -> list[tuple[str, Player, float]]:
-    """Choose starters from (player, value) pairs, highest value first: (slot, player, value) for each.
+    """Choose starters from (player, value) pairs: (slot, player, value) for each.
 
-    Fills single-position slots first, then multi-position slots from most to
-    least restrictive. That greedy order is optimal for the usual roster
-    setups, where each flexible slot accepts a superset of the positions
-    before it.
+    Players are taken in order of value, each kept if everyone chosen can still be placed (found
+    by augmenting paths, which may shuffle earlier players between slots). Sets of players who can
+    start together form a transversal matroid, so this greedy pick is the most valuable lineup
+    possible. A slot-by-slot fill can't promise that: it can strand a player when an earlier pick
+    took the one slot he fits.
     """
     pool = sorted(candidates, key=lambda c: c[1], reverse=True)
-    order = [s for s in slots if s not in NON_STARTING]
-    order.sort(key=lambda s: len(SLOT_ELIGIBILITY.get(s, (s,))))
+    open_slots = [s for s, n in slots.items() if s not in NON_STARTING for _ in range(n)]
+    players: list[Player] = []
+    values: list[float] = []
+    holder: dict[int, int] = {}
+    for player, value in pool:
+        if len(players) == len(open_slots):
+            break
+        players.append(player)
+        if _place(len(players) - 1, players, open_slots, holder, set()):
+            values.append(value)
+        else:
+            players.pop()
+    return [(open_slots[j], players[i], values[i]) for j, i in sorted(holder.items())]
 
-    used: set[str] = set()
-    lineup: list[tuple[str, Player, float]] = []
-    for slot in order:
-        eligible = SLOT_ELIGIBILITY.get(slot, frozenset({slot}))
-        for _ in range(slots[slot]):
-            pick = next(
-                (c for c in pool if c[0].id not in used and eligible.intersection(c[0].positions)),
-                None,
-            )
-            if pick is None:
-                break
-            used.add(pick[0].id)
-            lineup.append((slot, pick[0], pick[1]))
-    return lineup
+
+def _eligible(p: Player, slot: str) -> bool:
+    return bool(SLOT_ELIGIBILITY.get(slot, frozenset({slot})).intersection(p.positions))
+
+
+def _place(i: int, players: Sequence[Player], open_slots: list[str], holder: dict[int, int], seen: set[int]) -> bool:
+    """Find player i a slot, moving placed players along an augmenting path if needed."""
+    for j, slot in enumerate(open_slots):
+        if j in seen or not _eligible(players[i], slot):
+            continue
+        seen.add(j)
+        if j not in holder or _place(holder[j], players, open_slots, holder, seen):
+            holder[j] = i
+            return True
+    return False
 
 
 def fill_lineup(candidates: Sequence[tuple[Player, float]], slots: dict[str, int]) -> list[tuple[Player, float]]:
@@ -71,3 +84,15 @@ def remaining_slots(slots: dict[str, int], used: dict[str, int] | None) -> dict[
     if not used:
         return slots
     return {s: max(n - used.get(s, 0), 0) for s, n in slots.items()}
+
+
+def assign_exact(players: Sequence[Player], slots: dict[str, int]) -> list[tuple[str, Player]] | None:
+    """Put every one of `players` in a starting slot, or None if they can't all start together."""
+    open_slots = [s for s, n in slots.items() if s not in NON_STARTING for _ in range(n)]
+    if len(players) > len(open_slots):
+        return None
+    holder: dict[int, int] = {}
+    for i in range(len(players)):
+        if not _place(i, players, open_slots, holder, set()):
+            return None
+    return [(open_slots[j], players[i]) for j, i in sorted(holder.items())]

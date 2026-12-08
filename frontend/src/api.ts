@@ -173,6 +173,36 @@ export interface StreamPlan {
   replaceable: Player[];
 }
 
+export interface LineupPick {
+  slot: string;
+  player: Player;
+  projection: number;
+}
+
+export interface LineupSwap {
+  start: Player;
+  sit: Player;
+  change: number;
+  points_change: number;
+  day: string | null;
+  reason: string;
+}
+
+export interface StartSit {
+  week: number;
+  opponent_name: string | null;
+  objective: string;
+  best: number;
+  by_points: number;
+  lineup: LineupPick[];
+  bench: LineupPick[];
+  days: { day: string; starters: LineupPick[]; sitting: LineupPick[] }[];
+  changes: LineupSwap[];
+  close_calls: LineupSwap[];
+  locked: Player[];
+  note: string | null;
+}
+
 export interface AddDropResult {
   add: Player;
   drop: Player | null;
@@ -240,6 +270,7 @@ export const api = {
   job: <R,>(id: string) => request<Job<R>>(`/jobs/${id}`),
   matchup: (key: string, team: string) => request<{ matchup: Matchup | null; reason: string | null }>(`/leagues/${key}/matchup?team=${team}`),
   streams: (key: string, team: string) => request<StreamPlan>(`/leagues/${key}/streams?team=${team}`),
+  startSit: (key: string, team: string) => request<StartSit>(`/leagues/${key}/startsit?team=${team}`),
   freeAgents: (key: string) => request<Player[]>(`/leagues/${key}/free-agents?limit=100`),
   addDrop: (key: string, body: { me: string; add: string; drop: string | null }) =>
     post<AddDropResult>(`/leagues/${key}/add-drop`, body),

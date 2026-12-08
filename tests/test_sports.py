@@ -83,3 +83,18 @@ def test_football_week_in_progress_uses_only_open_slots():
     assert pts.mean() > 30.0  # the QB's 30 points, plus the rest of the lineup still to play
     league.progress.slots_used[team.id] = dict(lineup_slots)  # every slot already played
     assert (sport.sample_team_week(team, week, league, RandomSource(0), 10)["FPTS"] == 30.0).all()
+
+
+def test_lineup_never_strands_a_player_who_fits():
+    from fantasygm.sports.lineup import assign_exact, fill_lineup
+    slots = {"PG": 1, "SG": 1, "G": 1, "SF": 1, "PF": 1, "F": 1, "C": 2, "UTIL": 2, "BN": 3}
+    pos = [("C",), ("PG", "SG"), ("SF", "PF"), ("PG", "SG"), ("SF", "PF"), ("PG", "SG"), ("SG", "SF"),
+           ("PG", "SG"), ("PG", "SG")]
+    players = [Player(f"p{i}", f"p{i}", Sport.BASKETBALL, ps) for i, ps in enumerate(pos)]
+    # Values that made the old slot-by-slot fill put the SG/SF wing at SG and leave F empty.
+    values = [9, 8, 7, 3, 6, 4, 5, 2, 1]
+    lineup = fill_lineup(list(zip(players, values)), slots)
+    assert len(lineup) == 9  # all nine fit (the wing at F), so all nine start
+    assert assign_exact(players, slots) is not None
+    assert assign_exact(players + [Player("x", "x", Sport.BASKETBALL, ("C",)), Player("y", "y", Sport.BASKETBALL, ("C",))],
+                        slots) is None  # three centers can't all start with nine others
