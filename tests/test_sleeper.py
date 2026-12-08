@@ -4,6 +4,7 @@ import pytest
 
 from tradesim.adapters.sleeper import SleeperAdapter, parse_brackets, parse_slots, playoff_seeds, to_player
 from tradesim.data import nfl as nfl_data
+from tradesim.data.nflavail import AvailabilityModel, platform_status
 from tradesim.data.nfl import (
     PLAYER_COLUMNS, TEAM_COLUMNS, NflProjections, defense_game_points, player_game_points, points_allowed_points,
     weighted_projection,
@@ -64,6 +65,12 @@ def test_recent_games_count_more_and_last_season_is_a_prior():
 
 def fake_nfl() -> NflProjections:
     n = NflProjections(SEASON)
+    # Learned chances of playing (normally fit on past seasons' reports): Questionable ~ half, healthy role 1.
+    n._availability = AvailabilityModel({
+        ("*", "*", "*"): [700, 1000, 900, 1000],
+        ("Questionable", "*", "*"): [500, 1000, 800, 1000],
+        ("", "*", "*"): [1000, 1000, 1000, 1000],
+    })
     opp = {"KC": "BUF", "BUF": "KC", "SF": "LA", "LA": "SF"}
 
     def row(gsis, pos, team, w, **stats):
@@ -127,9 +134,34 @@ def test_teammates_absorb_an_injured_players_volume():
     assert after > before * 1.3
     assert ("sleeper:201", 4) not in injured.overrides
     # The official injury report rules a player out this week too.
-    n.injuries[(4, "g-wr1")] = "Out"
+    n.injuries[(SEASON, 4, "g-wr1")] = {"status": "Out", "practice": "", "team": "KC", "position": "WR"}
     reported = n.build([wr1, wr4], "sleeper", {"rec": 1.0}, current_week=4)
     assert reported.overrides[("sleeper:204", 4)]["FPTS"] == pytest.approx(after)
+
+
+def test_questionable_players_blend_the_games_with_and_without_them():
+    n = fake_nfl()
+    wr1 = Player("sleeper:201", "WR One", Sport.FOOTBALL, ("WR",), "KC")
+    wr4 = Player("sleeper:204", "WR Four", Sport.FOOTBALL, ("WR",), "KC")
+    healthy = n.build([wr1, wr4], "sleeper", {"rec": 1.0}, current_week=4)
+    out = n.build([Player("sleeper:201", "WR One", Sport.FOOTBALL, ("WR",), "KC", out_until_week=5), wr4],
+                  "sleeper", {"rec": 1.0}, current_week=4)
+    # A platform tag counts until the official report is out; the report wins once it is.
+    tagged = Player("sleeper:201", "WR One", Sport.FOOTBALL, ("WR",), "KC", injury_status="Questionable")
+    q = n.build([tagged, wr4], "sleeper", {"rec": 1.0}, current_week=4)
+    wr1_q, wr1_h = q.overrides[("sleeper:201", 4)]["FPTS"], healthy.overrides[("sleeper:201", 4)]["FPTS"]
+    assert 0.3 * wr1_h < wr1_q < 0.65 * wr1_h  # ~half a chance to play, a smaller role if he does
+    wr4_q = q.overrides[("sleeper:204", 4)]["FPTS"]
+    assert healthy.overrides[("sleeper:204", 4)]["FPTS"] < wr4_q < out.overrides[("sleeper:204", 4)]["FPTS"]
+    n.injuries[(SEASON, 4, "g-wr1")] = {"status": "", "practice": "Full", "team": "KC", "position": "WR"}
+    cleared = n.build([tagged, wr4], "sleeper", {"rec": 1.0}, current_week=4)
+    assert cleared.overrides[("sleeper:201", 4)]["FPTS"] > 0.9 * wr1_h
+
+
+def test_platform_statuses():
+    assert platform_status("QUESTIONABLE") == "Questionable" and platform_status("Doubtful") == "Doubtful"
+    assert platform_status("INJURY_RESERVE") == "Out" and platform_status("IR") == "Out"
+    assert platform_status("ACTIVE") is None and platform_status(None) is None
 
 
 # --- A 4-team Sleeper league in week 4, the first playoff week (2 teams make it) ---
@@ -261,3 +293,17 @@ def test_sleeper_parsers():
                            "fantasy_positions": ["DEF"], "team": "SF"}, 10)
     assert dst.positions == ("DST",) and dst.name == "San Francisco 49ers D/ST"
     assert to_player("1", {"full_name": "A", "position": "RB", "injury_status": "Sus"}, 10).out_until_week == 11
+
+
+def test_unmodeled_scoring_rules_are_listed():
+    from tradesim.data.nfl import unmodeled_rules
+
+    scoring = {"rec": 1.0, "pass_yd": 0.04, "bonus_rec_yd_100": 3, "bonus_rush_yd_200": 0, "rush_fd": 0.5,
+               "idp_tkl": 1, "yds_allow_0_100": 5, "pts_allow_0": 10, "pass_sack": -0.5}
+    notes = unmodeled_rules(scoring, ["QB", "RB", "FLEX"])
+    assert any("bonus_rec_yd_100" in n for n in notes) and not any("bonus_rush_yd_200" in n for n in notes)
+    assert any("first downs" in n for n in notes) and any("yards-allowed" in n for n in notes)
+    assert any("sacks taken" in n for n in notes)
+    assert not any("IDP" in n for n in notes)  # no defensive-player slots in this league
+    assert any("IDP" in n for n in unmodeled_rules(scoring, ["QB", "DL", "LB"]))
+    assert unmodeled_rules({"rec": 0.5, "pass_td": 4, "fgm_50p": 5, "pts_allow_7_13": 4}) == []

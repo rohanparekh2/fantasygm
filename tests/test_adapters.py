@@ -201,3 +201,15 @@ def test_model_and_espn_projections_blend():
     assert out.overrides[("a", 5)] == {"FPTS": 14.0}  # both weekly numbers
     assert out.overrides[("a", 6)] == {"FPTS": 8.0}  # model's week 6 with ESPN's average
     assert out.byes == {"KC": {10}}
+
+
+def test_espn_scoring_notes():
+    from tradesim.adapters.espn import espn_scoring_notes
+
+    fmt = [{"id": 53, "points": 1.0}, {"id": 42, "points": 0.1}, {"id": 56, "points": 3.0},  # 100-yard games
+           {"id": 64, "points": -1.0}, {"id": 89, "points": 5.0}, {"id": 37, "points": 0.0}]
+    notes = espn_scoring_notes(fmt, ["QB", "RB"])
+    assert any("sacks taken" in n for n in notes)
+    assert any("receiving100" in n.replace(" ", "") for n in notes)
+    assert not any("rushing100" in n.replace(" ", "") for n in notes)  # scored 0
+    assert espn_scoring_notes([{"id": 53, "points": 0.5}, {"id": 43, "points": 6}]) == []

@@ -37,6 +37,8 @@ export interface League {
   progress: { week: number; as_of: string | null } | null;
   loaded_at: string | null;
   updates: PlayerUpdate[];
+  /** Scoring rules the league uses that the projections leave out. */
+  scoring_notes: string[];
 }
 
 /** A player's injury status or pro team changed between two loads of the league. */

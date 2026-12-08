@@ -178,7 +178,7 @@ class SleeperAdapter(PlatformAdapter):
     def load_league(self, league_id: str, sport: Sport, season: int | None = None) -> League:
         if sport is not Sport.FOOTBALL:
             raise NotImplementedError("Sleeper basketball leagues are points leagues, which aren't supported")
-        from tradesim.data.nfl import NflProjections
+        from tradesim.data.nfl import NflProjections, unmodeled_rules
 
         raw = self.get(f"league/{league_id}")
         if raw is None:
@@ -266,7 +266,7 @@ class SleeperAdapter(PlatformAdapter):
             scoring=ScoringSettings(ScoringType.H2H_POINTS, points=scoring, lineup_slots=slots),
             schedule=schedule, records=records, current_week=current_week,
             regular_season_weeks=regular_weeks, playoff_teams=int(settings.get("playoff_teams") or 6),
-            free_agents=free_agents, my_team_id=my_team,
+            free_agents=free_agents, my_team_id=my_team, scoring_notes=unmodeled_rules(scoring, slots),
         )
         if current_week >= playoff_start and winners:
             league.playoff_seeds = playoff_seeds(winners, records, points_for)

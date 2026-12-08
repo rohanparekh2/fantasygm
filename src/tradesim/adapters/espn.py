@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 from collections import defaultdict
 from datetime import date, datetime
+from pathlib import Path
 from typing import Any
 
 from tradesim.adapters.base import PlatformAdapter, out_until_week
@@ -51,6 +52,7 @@ NBA_CATEGORIES: dict[str, Category] = {c.stat: c for c in NINE_CAT}
 FREE_AGENTS = 50
 ACTUAL_WEIGHT = 0.5  # football: weight of season-to-date average vs. ESPN's projected average
 MODEL_WEIGHT = 0.5  # football, "blend": weight of our nflverse model vs. ESPN's projection
+PROJECTION_LOG_DIR = Path(".cache/projlog")  # ours vs ESPN's, per league (tradesim compare-projections)
 
 # ESPN football scoring stat id -> [(our scoring key, multiplier)]. "Every N yards" rules become
 # per-yard points; field goals under 40 yards cover three of our distance keys.
@@ -64,7 +66,8 @@ ESPN_FOOTBALL_SCORING: dict[int, list[tuple[str, float]]] = {
     41: [("rec", 1)], 42: [("rec_yd", 1)], 43: [("rec_td", 1)], 44: [("rec_2pt", 1)],
     47: [("rec_yd", 1 / 5)], 48: [("rec_yd", 1 / 10)], 49: [("rec_yd", 1 / 20)], 50: [("rec_yd", 1 / 25)],
     51: [("rec_yd", 1 / 50)], 52: [("rec_yd", 1 / 100)], 53: [("rec", 1)], 58: [("rec_tgt", 1)],
-    72: [("fum_lost", 1)],
+    72: [("fum_lost", 1)], 73: [("pass_int", 1), ("fum_lost", 1)], 64: [("pass_sack", 1)],
+    76: [("fgmiss", 1)], 79: [("fgmiss", 1)], 82: [("fgmiss", 1)],
     74: [("fgm_50p", 1)], 77: [("fgm_40_49", 1)], 80: [("fgm_0_19", 1), ("fgm_20_29", 1), ("fgm_30_39", 1)],
     83: [("fgm_0_19", 1), ("fgm_20_29", 1), ("fgm_30_39", 1), ("fgm_40_49", 1), ("fgm_50p", 1)],
     85: [("fgmiss", 1)], 86: [("xpm", 1)], 88: [("xpmiss", 1)],
@@ -86,6 +89,27 @@ def espn_football_scoring(scoring_format: list[dict]) -> dict[str, float]:
     for key in ("pass_yd", "rush_yd", "rec_yd", "rec", "pass_td", "rush_td", "rec_td"):
         out.setdefault(key, 0.0)  # a league that doesn't score something shouldn't get the default
     return out
+
+
+def espn_scoring_notes(scoring_format: list[dict], slots: Any = ()) -> list[str]:
+    """Rules in an ESPN league's scoring that the projections leave out, in plain words."""
+    import re
+
+    from tradesim.data.nfl import unmodeled_rules
+    try:
+        from espn_api.football.constant import PLAYER_STATS_MAP
+    except ImportError:
+        PLAYER_STATS_MAP = {}
+    unmapped = []
+    for item in scoring_format:
+        sid = int(item.get("id", -1))
+        if item.get("points") and sid not in ESPN_FOOTBALL_SCORING and not 89 <= sid <= 92 and not 121 <= sid <= 125:
+            name = str(PLAYER_STATS_MAP.get(sid, f"stat {sid}"))
+            unmapped.append(re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", name).lower())
+    notes = unmodeled_rules(espn_football_scoring(scoring_format), slots)
+    if unmapped:
+        notes.append(", ".join(unmapped))
+    return notes
 
 
 def blend_projections(
@@ -203,6 +227,31 @@ def _swid_matches(owner: Any, swid: str) -> bool:
     return str(owner_id).strip("{}").lower() == swid.strip("{}").lower()
 
 
+def log_projections(
+    path: Path, players: list[Any], week: int, espn: StaticFootballProjections, model: StaticFootballProjections,
+) -> None:
+    """Write down ESPN's and our projections for `week` before kickoff, and final scores for
+    earlier weeks, so `tradesim compare-projections` can score both (tradesim.data.projlog)."""
+    from tradesim.data.projlog import Projection, ProjectionLog
+
+    try:
+        plog = ProjectionLog(path)
+        rows, actuals = [], {}
+        for p in players:
+            pid = f"espn:{p.playerId}"
+            game = p.schedule.get(week) or p.schedule.get(str(week)) or {}
+            ours = model.overrides.get((pid, week), {}).get("FPTS")
+            theirs = espn.overrides.get((pid, week), {}).get("FPTS")
+            rows.append(Projection(pid, p.name, p.position, game.get("date"), theirs, ours))
+            for w, s in p.stats.items():
+                if isinstance(w, int) and 0 < w < week and s.get("points") is not None:
+                    actuals[(pid, w)] = s["points"]
+        plog.record(week, rows)
+        plog.record_actuals(actuals)
+    except Exception as e:  # bookkeeping; never worth failing a league load over
+        log.warning("Couldn't log projections: %s", e)
+
+
 class ESPNAdapter(PlatformAdapter):
     platform = Platform.ESPN
 
@@ -211,6 +260,7 @@ class ESPNAdapter(PlatformAdapter):
         self.swid = swid
         self.projection_source = football_projections  # "blend", "model" or "espn"
         self._football: StaticFootballProjections | None = None
+        self._model: StaticFootballProjections | None = None  # our model alone, before blending
 
     def load_league(self, league_id: str, sport: Sport, season: int | None = None) -> League:
         if sport is Sport.FOOTBALL:
@@ -289,10 +339,18 @@ class ESPNAdapter(PlatformAdapter):
             }
             league.eliminated = parse_eliminated(raw.get("schedule", []), regular_weeks)
         if sport is Sport.FOOTBALL:
+            try:
+                league.scoring_notes = espn_scoring_notes(lg.settings.scoring_format, slots)
+            except Exception as e:  # informational only
+                log.warning("Couldn't read the league's scoring rules: %s", e)
             players = [p for t in lg.teams for p in t.roster] + list(espn_free_agents)
             self._football = self._football_projections(players, current_week, int(lg.finalScoringPeriod))
             if self.projection_source != "espn":
+                espn_only = self._football
                 self._football = self._with_model(self._football, league, lg)
+                if self._model is not None:
+                    log_projections(PROJECTION_LOG_DIR / f"espn-{league_id}-{league.season}.jsonl",
+                                    players, current_week, espn_only, self._model)
         try:  # box scores exist for playoff weeks too
             league.progress = (
                 football_progress(lg.box_scores(week=current_week), current_week)
@@ -346,7 +404,9 @@ class ESPNAdapter(PlatformAdapter):
             model = nfl.build(league.all_players, "espn", scoring, league.current_week)
         except Exception as e:  # the model is an extra; ESPN's own projections still work
             log.warning("Couldn't build nflverse projections, using ESPN's: %s", e)
+            self._model = None
             return espn
+        self._model = model
         if self.projection_source == "model":
             return StaticFootballProjections(
                 {**espn.weekly_stats, **model.weekly_stats}, espn.byes or model.byes, model.overrides,

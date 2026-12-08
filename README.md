@@ -52,6 +52,10 @@ cp .env.example .env     # fill in credentials and league ids
 .venv/bin/tradesim outlook --sport football --platform sleeper
 .venv/bin/tradesim evaluate --give "Jalen Duren" --get "Dyson Daniels"
 .venv/bin/tradesim roster "Team Name"
+
+# The NFL model
+.venv/bin/tradesim backtest-nfl --seasons 2024 2025          # score it on past weeks
+.venv/bin/tradesim compare-projections                       # ours vs ESPN's, this season so far
 ```
 
 Common options: `--sport basketball|football`, `--platform yahoo|espn|sleeper|fake`, `--league ID`, `--me TEAM`, `--sims N`, `--refresh` (league data is cached for 6 hours, NBA stats for a day).
@@ -77,11 +81,27 @@ Uneven trades are balanced automatically. A team left with too many players drop
 `data/nflmodel.py` projects every player for every remaining week from nflverse box scores:
 
 - **Opportunity:** team volume (targets, carries, pass attempts per game) times the player's share of it. Shares come from a usage model fitted across games: each player's share of a game is his usage strength over the total strength of the teammates who played in it. Players who filled in for an injured starter don't keep inflated shares when he returns, and a returning star gets his role back.
-- **Injuries:** players ruled out (by the platform's status or the official injury report) are dropped, and their volume goes to the teammates who are playing, mostly at the same position. The starting QB comes from the latest depth chart.
+- **Injuries:** players ruled out (by the platform's status or the official injury report) are dropped, and their volume goes to the teammates who are playing, mostly at the same position. Questionable and Doubtful players get a learned chance of playing, by game status, last practice and position, fit on six seasons of injury reports joined with snap counts (`data/nflavail.py`). A Questionable player who was limited in practice plays about 70% of the time, one who didn't practice about 45%, and Doubtful players almost never play. If they do play, their role is about 10% smaller than usual. Their projection, and every teammate's, blends the game with them and the game without them by that chance. The starting QB comes from the latest depth chart.
 - **Efficiency:** catch rate, yards and touchdowns per opportunity, shrunk toward the position average when the sample is small.
 - **Matchup:** yardage is scaled by how the opponent defends that position. Touchdowns are scaled by the team's implied points from the betting line when there is one, otherwise from offense and defense ratings. Kickers scale with implied points. Team defenses come from their sack and turnover rates, the opponent's tendencies, and points-allowed tiers scored over the opponent's whole points distribution.
 
-`tradesim backtest-nfl --seasons 2025 2026 --ppr 1` projects past weeks using only earlier data and compares the model with each player's recency-weighted average. Over 2025 and 2026 (weeks 4+, full PPR, 6,563 player-games), mean absolute error falls 3.9% (5.06 vs 5.27 points) and the correlation with actual points rises from 0.51 to 0.56. QBs improve most (−7.7%), then defenses (−5.5%) and RBs (−4.7%). Both methods are told who played each week, as if injury news were known before kickoff.
+`tradesim backtest-nfl` projects past weeks with only what was known before kickoff, including that week's injury report but not who actually played. A player projected who then sat out counts as zero. It compares the model with each player's recency-weighted average, given the same knowledge: the chance of playing, the starting QB and one kicker per team.
+
+| 2024–25, weeks 4+, half PPR (7,571 player-games) | Model | Average |
+|---|---|---|
+| Mean absolute error | 5.02 | 5.35 (model 6.1% better) |
+| Root mean squared error | 6.51 | 6.80 (model 4.2% better) |
+| Correlation with actual points | 0.535 | 0.479 |
+| Teammates of an injured top target or rusher | 5.25 | 5.56 |
+| Bias | +0.02 pts | |
+
+By position the model is 7.9% better for RBs, 7.8% for WRs, 5.8% for TEs and 1.5% for QBs. It is calibrated: players it projects for 15–20 points average 16.9, and those it projects for 20+ average 21.1. It runs about half a point low on players averaging 15+, so it regresses stars slightly too much.
+
+Things tried and left out because they didn't help in the backtest: shifting snaps to backups from snap-count data, and treating Questionable players as fully in or out. `--known-actives` runs the older, easier test where both methods are told who played.
+
+ESPN leagues blend the model 50/50 with ESPN's own projections. Each time the league loads, both projections are logged before kickoff (`.cache/projlog/`), and `tradesim compare-projections` scores them once games are final. It reports each one's error and the blend weight that would have done best.
+
+Scoring rules the model doesn't project, such as yardage bonuses, first downs or yards-allowed tiers, are read from the league and listed in the web app, so they aren't silently ignored.
 
 ### Injury news
 
@@ -107,6 +127,8 @@ src/tradesim/
   data/nba.py        NBA projections + schedule from nba_api, cached daily
   data/nfl.py        nflverse data, scoring rules, per-week projections for any platform's players
   data/nflmodel.py   NFL projection model (usage, efficiency, matchup, injuries) and its backtest
+  data/nflavail.py   Chance an injury-report player plays, and his role if he does
+  data/projlog.py    Our projections vs the platform's, logged before kickoff and scored after
   data/static.py     In-memory projections (tests, fake leagues, ESPN football)
   sports/
     base.py          The SportModule interface the engine uses
@@ -132,7 +154,7 @@ src/tradesim/
 
 - **Not yet run against live Yahoo or ESPN leagues.** The adapters are written against the libraries' source and tested on payloads shaped like their responses, but the first run on a real league may need fixes. The Sleeper adapter has run against Sleeper's public sample league, which is from a finished season.
 - Yahoo football has no projection source yet. The nflverse projections Sleeper uses would cover it, given a map from Yahoo's scoring stat ids.
-- The NFL model has no projection for players with no NFL games yet (rookies before their debut), and scoring rules it doesn't model (yardage bonuses, yards allowed) are left out. Its backtest knows who played each week, so live projections, where injury news can be wrong, will do somewhat worse.
+- The NFL model has no projection for players with no NFL games yet (rookies before their debut). Scoring rules it doesn't model (yardage bonuses, yards allowed) are left out; the web app lists them per league.
 - The week in progress counts stats already scored (Yahoo and ESPN basketball, ESPN and Sleeper football) and simulates the rest. ESPN basketball reports only FG% and FT% so far, not makes and attempts, so the attempts are estimated from the games played.
 - Simulations include game-to-game randomness but not uncertainty in the projections themselves, so the odds are probably overconfident: small roster changes can move them more than they should. Backtesting against past seasons would calibrate this.
 - Injured players are assumed out for a fixed number of weeks by status (ESPN basketball uses real return dates).

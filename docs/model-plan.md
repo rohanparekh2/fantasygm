@@ -1,0 +1,417 @@
+# Projection model plan: basketball and football
+
+Status: plan, not yet built. Football v1 (`data/nflmodel.py`) exists and is the starting point for
+football. Basketball still uses the simple per-game blend in `data/nba.py`.
+
+## Principles
+
+1. **Project stats, not fantasy points.** Each sport has one projection engine that outputs, for
+   every player and every game, a distribution of box-score stats (minutes, FGA, FGM, rebounds;
+   targets, carries, yards, TDs). League scoring is applied afterward. The same projections then
+   serve 9-cat, most-categories, other category sets, and points leagues in basketball, and
+   standard, half PPR, full PPR and any custom scoring in football.
+2. **Built from raw data, not platform projections.** Box scores and schedules come from nba_api
+   and nflverse. Platforms supply only rosters, scoring settings, injury statuses and transactions.
+   Platform projections are kept only as a benchmark to beat.
+3. **Game by game.** A player's week is the sum of his individual games, each with its own
+   opponent, rest, venue and injury situation. Weekly totals and category odds come from simulating
+   those games.
+4. **Uncertainty is part of the model.** Projections carry calibrated spreads (game-to-game luck
+   plus projection error), which also fixes today's overconfident playoff odds.
+5. **Every component has to earn its place in a backtest.** It's added only if it improves accuracy
+   on seasons it wasn't tuned on, and an ablation shows what it contributes. The results are kept
+   in a generated report (`docs/model-report.md`).
+6. **Read the league's scoring before saying anything.** Every suggestion is computed under the
+   league's actual rules. Rules the model doesn't cover are shown to the user, not silently ignored.
+
+## 1. Shared foundation (build first)
+
+### 1.1 Data layer
+- A cache of raw game-level tables (`.cache/<sport>/*.parquet`) with incremental daily updates.
+- Basketball: 2021-22 through the current season. Football: 2019 through now.
+- Every row carries the time it became known, so a backtest can ask what was known before a game.
+
+### 1.2 Point-in-time backtests
+Projections for a past game use only data available before it started. That includes the injury
+report as it stood before the game, not who actually played. Football v1's backtest is told who
+played, which flatters it a little; v2 removes that.
+
+### 1.3 Metrics
+- **Per stat, per game:** mean absolute error (MAE), root mean squared error (RMSE), bias, and
+  minutes error.
+- **Fantasy level:** points error under standard, half PPR and full PPR (and the league's own
+  scoring). For category leagues, weekly category-total error, weighted by how much each category
+  swings matchups.
+- **Calibration:** do 80% intervals contain the result 80% of the time? Probability integral
+  transform (PIT) histograms check the full distribution.
+- **Matchup level:** Brier score and a reliability curve for weekly win probabilities, using
+  synthetic head-to-head weeks built from real player-weeks. This is the number that matters most
+  for the app.
+
+### 1.4 Baselines to beat
+- Season average.
+- The current production model (basketball blend, football v1).
+- Platform projections. Their history isn't available, so from now on we log ours next to ESPN's
+  and Yahoo's every week and compare after the games. Over the rest of this season that gives a
+  head-to-head record.
+
+### 1.5 Tuning protocol
+Tune on older seasons, validate on the last full season, and use the current season only as a
+final check. Settings are chosen on validation and never on test.
+
+### 1.6 League scoring reader
+One normalized `LeagueRules` per league, read from each platform:
+- Categories, including which are ratios (FG%, FT%, A/TO) and their components.
+- Points per stat, including receptions: full, half or none is always read, never assumed.
+- Bonuses: double-doubles, triple-doubles, 100-yard and 300-yard games.
+- TE premium, first downs, ESPN's "every N yards" rules.
+- Defense tiers for points and yards allowed.
+- Lineup slots.
+- Weekly acquisition limits and games-played limits.
+- Playoff weeks.
+
+Unsupported rules are listed in the UI (for example: "This league scores 40+ yard TDs; projections
+ignore that bonus"), and suggestions mention them.
+
+## 2. Injuries: the player, his team, his backups, and the opponent
+
+An injury changes four things, and the model handles each of them:
+
+1. whether the player plays;
+2. how good his team is without him;
+3. who absorbs his minutes, snaps and touches, and how well they use them;
+4. how the opponent's injuries change the matchup.
+
+The guiding rule: **team totals come first, players second.** When Jokic is out, his teammates'
+shares of the team's shots, rebounds and assists go up. But the team scores less and plays
+differently, so the pie they're sharing is smaller. Every player projection is reconciled so that
+teammates add up to the team's projection.
+
+### 2.1 Whether he plays
+- **Probabilities, not yes/no.** Each player gets P(plays this game), plus P(limited role) if he
+  plays.
+- **Sources:** the platform's status, the official injury report (NFL: Out, Doubtful and
+  Questionable plus Wed/Thu/Fri practice participation; NBA: Out, Doubtful, Questionable and
+  Probable), ESPN return dates, and how long he's been out.
+- **Learned from history:** for example, how often an NFL "Questionable, limited Friday" WR played,
+  or an NBA "Probable" or "Questionable" player.
+- **The simulation draws availability.** A 60% player is sometimes out, and in exactly those draws
+  his teammates get his share. That's what makes a questionable star's matchup odds honest.
+
+### 2.2 The team without him
+How much a player matters to his team is estimated per player:
+- **NBA:** on/off ratings from rotation data (team offense, defense and pace with and without him
+  on the court), shrunk toward a box-score impact estimate, since on/off splits are noisy.
+- **NFL:** for QBs, the drop from starter to backup in expected points per play. For skill players
+  and linemen, a smaller team-level effect estimated from games they missed, shrunk heavily.
+
+With that, his absence lowers the team's offensive (and defensive) rating and can change its pace,
+and that flows into every teammate's projection and into the opponent's.
+
+**Betting lines vs. our adjustment.** Lines already move when injury news breaks. A line posted
+after the news is used as is. If the news came after the line, or there's no line yet (future
+weeks), our team-level adjustment applies instead, so injuries are never counted twice.
+
+### 2.3 Who absorbs his role
+**NBA:**
+- **Minutes first:** his minutes go to the players who historically play more when he sits. That's
+  learned from rotation data (who checks in for him) and from games he missed, with same-position
+  depth as the fallback.
+- **Then usage:** his shots, free throws, assists and rebounds go to the players on the floor in
+  proportion to their usage strength, mostly at his position (from football v1). Rebounds go mostly
+  to bigs, assists to ball handlers.
+- **Some teammates get worse.** Players who depend on his passing lose easy shots. Gordon and Murray
+  without Jokic shoot worse, and their assist totals change. Assisted-shot data (who assisted whom)
+  plus with/without splits measure this per pair, shrunk toward the general usage–efficiency
+  trade-off.
+
+**NFL:**
+- **Snaps first:** the next player on the depth chart takes most of the starter's snaps. Snap-share
+  history in games the starter missed says how much (an RB2 often splits work, a WR3 usually takes
+  WR1 snaps).
+- **Then touches:** the backup's targets and carries come from the snaps he inherits and his own
+  per-route and per-carry rates, not the starter's. Volume he can't absorb spreads to the other
+  receivers, using the v1 position-group logic.
+- **QB changes** also change the receivers' efficiency and the team's pass rate and scoring.
+- **Offensive line:** missing linemen raise sack and pressure rates and lower rushing efficiency.
+  Those effects are smaller and shrunk hard, kept only if the backtest supports them.
+
+### 2.4 Opponent injuries
+Opponent factors (section 3.2(d) and section 4.4) are computed from the defense that will actually
+be on the field, not the season-long one.
+
+**NBA:**
+- **Who guards whom:** `boxscorematchupsv3` records each defender's matchups and partial
+  possessions. That gives each defender's share of time on each position and his effect on their
+  shooting, scoring and turnovers.
+- **When a defender is out:** the positions he usually guards get the team's defense without him.
+  That's estimated from minutes he sat, shrunk toward the full-team rating. So if the defense
+  shifts and covers for him, the data shows a smaller drop, which handles the "unless the defense
+  shifts" case automatically.
+- **Rim protectors** also affect opposing FG% at the rim, opposing bigs' rebounding, and blocks.
+
+**NFL:**
+- **Pass rushers:** a top edge rusher out lowers the defense's pressure and sack rates, from each
+  rusher's pressures per snap (`load_pfr_advstats`, play-by-play). That raises the opposing QB's
+  efficiency and lowers that defense's fantasy points (sacks).
+- **Cornerbacks:** a CB1 out raises the opposing WR1's expected efficiency, more if he usually
+  shadows. Coverage data comes from `load_pfr_advstats` and participation where available.
+- **Linebackers and safeties:** they affect TE and RB receiving. These effects are smaller and
+  shrunk hard.
+- The opponent's injuries also feed the opponent's own implied points, which moves our defense
+  projections and game script.
+
+### 2.5 Validation focused on injuries
+The backtest reports a separate "injury games" slice. These are games where a top player at a
+position (by usage, snaps or on/off impact) was out on either team, checked three ways:
+- his teammates' projections;
+- the team totals;
+- the opposing players' projections.
+
+Each injury component (team adjustment, minutes and snaps redistribution, opponent defenders) is
+kept only if it improves that slice without hurting the rest. Pairs we expect to matter, like
+Denver without Jokic or a team losing its top pass rusher, are spot-checked by hand.
+
+## 3. Basketball model
+
+### 3.1 Data
+| Source | What it gives | Cost |
+|---|---|---|
+| `leaguegamelog` / `playergamelogs` | Every player's box score for every game: MIN, FGM/A, 3PM/A, FTM/A, OREB/DREB, AST, STL, BLK, TOV, PF, PTS | One call per season |
+| `teamgamelogs`, `boxscoreadvancedv3` | Team possessions and pace, offensive and defensive ratings | One call per season, or computed from box scores |
+| `scheduleleaguev2` | Dates, home/away, back-to-backs, rest days | Already used |
+| `gamerotation` | Every substitution, so who was on the court together | One call per game (about 1,230 a season), cached once |
+| `boxscoreusagev3` | Each player's share of team FGA, FTA, AST and REB while on the court | One call per game, cached |
+| Platform injury statuses | Out, GTD, DTD and IL (ESPN adds return dates) | Already loaded |
+| Official NBA injury report | Out, Doubtful, Questionable and Probable per game, published several times a day | PDF parsing (see risks) |
+| Betting lines (optional) | Spread and total, which drive pace and blowout minutes | No free official source; ESPN's public scoreboard has them, undocumented. Use only if the backtest shows a gain |
+
+### 3.2 Structure
+For player *i* in game *g*:
+
+```
+stat(i, g) = minutes(i, g) × rate(i, stat) × usage adjustment(i, g) × matchup(i, g, stat)
+```
+
+**(a) Minutes model.** Minutes drive everything, especially volume categories.
+- **Baseline:** recency-weighted minutes in games he finished. Games he left injured are dropped,
+  detected by an early exit followed by missed games.
+- **Teammates out:** their minutes go to the players who historically absorb them. That's learned
+  from rotation data where possible, otherwise from same-position depth. This uses the same
+  multinomial usage-strength fit as football, applied to minutes.
+- **Rest:** fewer minutes on the second night of a back-to-back, and a chance of a rest day off
+  for veterans and high-minute players. Both are learned from history by age, minutes load and
+  schedule.
+- **Blowouts:** a large expected margin cuts starters' minutes (from lines, or from rating
+  differences).
+- **Returning from injury:** a ramp of reduced minutes for the first few games back after a
+  multi-game absence, fit from history.
+- **Role changes:** a moved-into-the-starting-lineup flag, and a trend term on recent minutes.
+- **Output:** a minutes distribution, including the chance he doesn't play.
+
+**(b) Per-minute rates.**
+- Each stat has its own recency weighting and shrinkage toward a prior (career, then
+  position/archetype). Each stat stabilizes at a different speed: rebounds and blocks within a few
+  games, 3P% and FT% only after hundreds of attempts. So shooting percentages are shrunk hard and
+  counting stats lightly.
+- Shooting is modeled as attempts per minute and make percentage separately. FG% and FT% depend on
+  volume, which matters a lot in 9-cat.
+
+**(c) Teammate injuries and usage redistribution** (full design in section 2).
+- When a high-usage teammate is out, the players still playing absorb his shots, free throws,
+  assists and turnovers. Each player has a usage strength for each component, fitted across games
+  with whoever was on the floor (the multinomial model from football v1). His share in a game is
+  his strength over the total of the players who are playing.
+- Assists go mostly to the other ball handlers and rebounds mostly to the bigs: the position-group
+  pull from football v1.
+- Efficiency drops a little as usage rises. That trade-off is fit from data so a backup's
+  percentages don't stay inflated.
+- Specific with/without splits ("player X without player Y") are learned where the sample allows,
+  pulled toward the generic redistribution model.
+
+**(d) Opponent and pace.**
+- **Expected possessions** come from both teams' pace, with home/away effects. Counting stats scale
+  with possessions.
+- **Opponent factors by stat and position:** rebounding rate allowed, 3PA allowed, opponent
+  turnover rate (steals), opponent rim attempt rate (blocks), and assists allowed. They're adjusted
+  for the quality of offenses each defense has faced and shrunk by sample size.
+
+**(e) Schedule context.** Back-to-backs, three games in four nights, and rest advantages. Small
+effects, kept only if they survive the backtest.
+
+### 3.3 Distributions and simulation
+- **Each game:** minutes are drawn first, which correlates all of a player's stats. Counting stats
+  are drawn around minutes × rate with dispersion fit from residuals (negative binomial). Makes are
+  drawn as binomial given attempts, with uncertainty in the make rate.
+- **Projection error:** a spread estimated from backtest residuals is added. This is the main fix
+  for overconfident odds.
+- **Correlations:** within a game, pace and overtime raise both teams' counting stats. Teammates
+  compete for usage, which pulls their stats slightly apart.
+- **The week:** simulated game day by game day. Daily lineup limits (existing), weekly games-played
+  limits and stats already scored (existing) all apply naturally.
+
+### 3.4 Rest of the week
+For the current fantasy week, each remaining game is projected individually: opponent, rest, the
+injury report for that date, and teammates' statuses for that date. Simulated together with stats
+already scored, that gives per-category win probabilities that move as the week plays out.
+
+### 3.5 League types (same projections, different scoring)
+- **9-cat and other category sets** (8-cat, 3PM vs 3P%, A/TO, DD): each category comes from
+  simulated components, so ratios are volume-weighted correctly. Head-to-head each-category and
+  most-categories formats are both handled.
+- **Points leagues:** the league's points per stat, plus double-double and triple-double bonuses
+  using each game's joint distribution. This adds points-league support for basketball, which the
+  app doesn't have today.
+- **Roto:** possible later, using the same season-total distributions.
+
+### 3.6 Validation
+- **Test set:** 2024-25 per game. Baselines are the season average and the current blend.
+- **Ablations:** minutes model alone, + rate shrinkage, + teammate injuries, + opponent and pace,
+  + rest, + lines.
+- **Weekly level:** category-total error, interval calibration, and Brier score on synthetic
+  head-to-head weeks.
+- **Gates:** beat the current blend on every category's weekly total, and keep calibration within
+  ±5 points at every probability level.
+
+## 4. Football model v2 (from v1)
+
+**v1 today:** team volume × usage share × efficiency × matchup, with injury redistribution and
+betting lines. Backtest over 2025-26 (full PPR): 3.9% lower mean absolute error than the
+recency-weighted average and correlation 0.56 vs 0.51. Upgrades in expected order of value:
+
+**4.1 Availability as a probability** (full injury design in section 2).
+- Learn P(plays | report status, Wed/Thu/Fri practice pattern, position, injury type) from
+  2019-onward injury reports joined with who actually played. Questionable players play most of the
+  time, which yes/no handling ignores.
+- Also estimate a reduced role for players who play through an injury.
+- Make the backtest realistic by using the Friday/Saturday report, not who played.
+
+**4.2 Opportunity detail.**
+- **Snaps and routes:** snap share (`load_snap_counts`), and route participation where
+  `load_participation` covers the season.
+- **High-value touches:** red-zone and goal-line shares, and air yards (`load_pbp`).
+- **Team volume:** plays from neutral-situation pace, and pass rate over expectation.
+- **Game script:** spread-dependent pass/run mix, since trailing teams throw more.
+
+**4.3 Efficiency from expected fantasy points.**
+- `load_ff_opportunity` gives expected yards and TDs for every opportunity, based on depth and
+  field position.
+- Shrink each player's efficiency toward his expected value rather than a position average.
+- TDs especially follow red-zone usage rather than past TD luck.
+
+**4.4 Matchups.**
+- Defense-vs-position adjusted for the offenses each defense has faced, solved iteratively.
+- Pass-funnel and run-funnel defenses.
+- When a QB changes, receivers' efficiency scales with the new QB's quality.
+
+**4.5 Weather and kickers.**
+- Wind, temperature and roof are in the schedule data; they affect passing and kicking.
+- Kickers: field-goal attempts from a drive-stall model (implied points, red-zone efficiency)
+  times a distance distribution, so distance-tier scoring is exact.
+
+**4.6 Distributions.**
+- Position-specific, skewed (TD-driven) distributions fit from residuals.
+- Correlations for matchup simulation: QB with his receivers, and both sides of a shootout.
+- Projection uncertainty added on top.
+
+**4.7 Scoring.**
+- Because the model outputs stats, every rule is computable: standard, half or full PPR (always
+  read from the league), TE premium, points per first down (nflverse has first-down columns), and
+  yardage bonuses (probability from the distribution).
+- ESPN's "every N yards" flooring.
+- Defense tiers for yards allowed, using team yards allowed.
+
+**4.8 Validation.**
+- Tune on 2019–2023, validate on 2024, test on 2025–26, with realistic availability.
+- Report per scoring format (standard, half, full).
+- Weekly matchup Brier score, plus logged comparisons against ESPN's projections from now on.
+
+## 5. Add/drop and streaming (after the models; differs by league type)
+
+**5.1 Roster churn from transactions.** Read the user's adds and drops (Yahoo league transactions,
+ESPN recent activity, Sleeper weekly transactions) to find their streaming slots: roster spots
+that turn over. Separate those from the core roster, which suggestions leave alone unless the gain
+is large.
+
+**5.2 Category needs (category leagues).**
+- This week: each category's win probability and its leverage, meaning how much a little more of
+  that stat moves the chance of winning the matchup. Categories near a coin flip have the most
+  leverage; locked or lost ones have none.
+- Punts are detected from the roster and season results, and ignored.
+- Rest of season: category strength against the likely playoff opponents.
+
+**5.3 Basketball streaming.**
+- Score each churn slot against the free agents: change in this week's win probability (games
+  left, days with open lineup spots, the categories it moves) plus change in season odds.
+- **Timing:** drop a streamer after his last useful game this week, or as soon as a free agent with
+  more remaining games is worth more.
+- **Acquisition limits:** read the league's weekly add limit and plan adds across the remaining
+  days so they aren't spent early.
+
+**5.4 Football.** Matchup streaming at DST, K, QB and TE with a two- to three-week lookahead, bye
+coverage, and drop candidates by rest-of-season value. Waiver priority and FAAB come later.
+
+**5.5 Points leagues.** Same machinery, aimed at expected points and win probability.
+
+**5.6 Explanations.** Every suggestion states the scoring it assumed and the categories it helps,
+for example: "+11 pts chance to win this week: 3 more games, helps 3PM and PTS, costs FT%."
+
+## 6. Milestones
+
+Each milestone ends with a backtest report. A milestone doesn't count as done until it beats the
+one before it.
+
+| # | Milestone | Done when |
+|---|---|---|
+| M1 | Foundation: data layer, `LeagueRules`, backtest harness v2 (both sports), projection logging vs platforms | Both current models reproduced in the new harness; ESPN/Yahoo comparison logging live |
+| M2 | Football v2, part 1: availability probabilities, team-level injury adjustment, backups' snap share, realistic backtest, game script | Beats v1 on the realistic backtest; calibrated play probabilities |
+| M3 | Basketball core: game logs, minutes model, per-minute rates with shrinkage, per-game projection | Beats the current blend per game and per week on held-out 2024-25 |
+| M4 | Basketball context: team-level injury adjustment (on/off), minutes and usage redistribution, teammate efficiency effects, opponent and pace with injured defenders, rest, return-from-injury ramp | Each component improves the held-out backtest (ablation table) |
+| M5 | Basketball distributions and simulation: per-game sampling, calibration, rest of week, points leagues, other category sets | Calibration within ±5 pts; Brier score better than current |
+| M6 | Football v2, part 2: expected-fantasy-points efficiency, snaps and red zone, opponent-adjusted defense with injured defenders (pass rush, coverage), offensive line, weather and kickers, correlated distributions | Beats M2 on the test seasons |
+| M7 | Add/drop and streaming using transaction history, category leverage and acquisition limits | Suggestions explained and checked against league rules |
+
+Order: M2 comes before basketball because your fantasy football playoffs are now, and it's the
+biggest live improvement (questionable players). Basketball runs to April, so M3–M5 follow
+immediately.
+
+## Progress log
+
+**M2 (football v2, part 1): done, 2026-12-07.** Realistic backtest, 2024–25, weeks 4+, half PPR:
+MAE 5.02 vs 5.35 for the recency-weighted average (6.1% better), RMSE 6.51 vs 6.80, bias +0.02.
+Findings:
+
+- **Availability probabilities** (`data/nflavail.py`) beat in/out rules: injury-game slice 5.25
+  vs 5.31, bias +0.02 vs +0.09. Fitting only on regulars matters (a healthy backup QB on the
+  report never takes a snap, which read as "didn't play"). Learned rates: Questionable/Limited
+  plays 69%, Questionable/DNP 44%, Questionable/Full 81%, Doubtful 1%. Role if he plays: about
+  0.87 of normal. Held-out 2025 Questionable/DNP players played more than predicted (62% vs 46%),
+  so recent seasons may deserve more weight.
+- **Snap-share redistribution to backups hurt** (5.08 at full strength, 5.04 at a quarter vs
+  5.03 off). The usage model's shares already capture next-man-up. It's left off
+  (`SNAP_POWER = 0`).
+- **Game script, the QB-change receiver effect and the QB-based team adjustment** each help a
+  little (about 0.01 MAE each).
+- **Calibration** by projected band is within about 0.3 points. Players averaging 15+ are
+  projected about 0.6 low, a mild over-regression to revisit in M6.
+
+**M1 (foundation): partly done.** Done: the realistic harness with RMSE, bias and calibration
+bands; projection logging against ESPN with `tradesim compare-projections`; and unmodeled
+scoring rules listed per league. Still open: a general `LeagueRules` type across sports (comes
+with M3) and basketball backtests.
+
+## 7. Risks and open questions
+
+- **nba_api pace:** stats.nba.com throttles requests. Rotation and usage data are about 1,230
+  calls a season; at a polite rate that's 30–60 minutes per season once, then cached. Three
+  seasons means a few hours of first-time download, run in the background.
+- **The official NBA injury report** is a PDF. Parsing it is doable but fragile, so platform
+  statuses remain the fallback.
+- **NBA betting lines** have no free official source. ESPN's scoreboard API works but is
+  undocumented. Lines stay optional and are used only if they help in the backtest.
+- **`load_participation` (routes)** may lag or not cover the current season. Snap counts are the
+  fallback.
+- **Simulation cost:** game-level basketball simulation is about 3–4 games × 13 players × 10 teams
+  × several thousand simulations a week. That's fine vectorized, but trade search runs many
+  simulations, so trade screening keeps the fast analytic estimate and only finalists get the full
+  model.

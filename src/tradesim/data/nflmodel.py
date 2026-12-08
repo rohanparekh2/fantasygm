@@ -46,6 +46,18 @@ MIN_PRESENCE = 0.15
 REGULAR_TOUCHES = 4.0  # targets + carries a game
 SCORE_SD = 9.5  # spread of a team's points around its implied total
 HOME_EDGE = 0.9  # points, each way, when there's no line
+SNAP_SHRINK_GAMES = 2.0  # pulls a team's snap capacity at a position toward the league's
+QB_EPA_PRIOR = -0.05  # a QB with few dropbacks looks like a backup (EPA per attempt)
+QB_EPA_SHRINK = 150.0  # in (weighted) attempts
+QB_RECEIVER_EFFECT = 0.7  # receivers' catch rate and yards per target move this much with the QB (log scale)
+UNCERTAIN = 0.97  # players less likely than this to play get with/without scenarios
+SNAP_GROUPS = ("RB", "WR", "TE")
+RECENT_SNAP_GAMES = 3
+# How strongly a change in snaps moves a player's share of targets and carries. Off: in the 2024-25
+# realistic backtest, snap-share redistribution on top of the usage model made projections worse
+# (the usage model's position-group pull already hands a starter's volume to his backups).
+SNAP_POWER = 0.0
+ROLE_POWER = 1.0  # how much a questionable player's expected snap share (if he plays) cuts his volume
 
 # Shrinkage strength toward the position average, in (recency-weighted) opportunities.
 SHRINK = {
@@ -68,6 +80,10 @@ def tgt_group(pos: str) -> str:
 
 def car_group(pos: str) -> str:
     return {"QB": "QB", "RB": "RB", "FB": "RB"}.get(pos, "OTH")
+
+
+def snap_group(pos: str | None) -> str | None:
+    return {"RB": "RB", "FB": "RB", "HB": "RB", "WR": "WR", "TE": "TE"}.get((pos or "").upper())
 
 
 def tindex(season: int, week: int) -> int:
@@ -111,7 +127,10 @@ class NflModel:
     """Box-score history, ready to produce projections as of any week."""
 
     def __init__(self, player_games: Iterable[dict], team_games: Iterable[dict], games: Iterable[dict],
-                 scoring: dict[str, float] | None = None):
+                 scoring: dict[str, float] | None = None, snaps: Iterable[dict] = (),
+                 fit_seasons: Iterable[int] | None = None):
+        """`snaps`: offensive snap shares (tradesim.data.nfl.load_nflverse). `fit_seasons`: seasons
+        for the few league-wide coefficients (game script); keep backtest seasons out of it."""
         self.scoring = league_scoring(scoring)
         self.rows = sorted((_clean(r) for r in player_games if r.get("player_id") and r.get("team")),
                            key=lambda r: (r["season"], r["week"]))
@@ -152,6 +171,48 @@ class NflModel:
             id(r): sum(self.scoring.get(k, 0.0) * float(PLAYER_STATS[k](r)) for k in KICKER_KEYS if k in PLAYER_STATS)
             for r in self.rows if r["position"] == "K"
         }
+        # Snap shares: per player-game, per team-game by position group, and each group's ceiling.
+        self.snap_rows = sorted(
+            (r for r in snaps if r["offense_pct"] > 0 and snap_group(r["position"])),
+            key=lambda r: (r["season"], r["week"]),
+        )
+        self.team_snaps: dict[tuple[int, int, str], dict[str, float]] = defaultdict(lambda: defaultdict(float))
+        by_group: dict[str, list[float]] = defaultdict(list)
+        for r in self.snap_rows:
+            g = snap_group(r["position"])
+            self.team_snaps[(r["season"], r["week"], r["team"])][g] += r["offense_pct"]
+            by_group[g].append(r["offense_pct"])
+        self.snap_cap = {g: float(np.percentile(v, 90)) if v else 1.0 for g, v in by_group.items()}
+        self.script = self._fit_game_script(set(fit_seasons) if fit_seasons is not None else None)
+
+    def _fit_game_script(self, seasons: set[int] | None) -> dict[str, float]:
+        """How team pass attempts and carries move with the expected margin (from the line):
+        the slope of (game volume / team's season average - 1) on expected margin."""
+        season_avg: dict[tuple[int, str], dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
+        for (s, w, tm), tw in self.team_week.items():
+            for k in ("att", "car"):
+                season_avg[(s, tm)][k].append(tw[k])
+        xs, ys = [], {"att": [], "car": []}
+        for g in self.games:
+            if g.get("spread_line") is None or g.get("total_line") is None:
+                continue
+            if seasons is not None and g["season"] not in seasons:
+                continue
+            for home in (True, False):
+                team = g["home_team"] if home else g["away_team"]
+                tw = self.team_week.get((g["season"], g["week"], team))
+                avg = season_avg.get((g["season"], team))
+                if not tw or not avg:
+                    continue
+                margin = g["spread_line"] if home else -g["spread_line"]
+                xs.append(margin)
+                for k in ("att", "car"):
+                    mean = sum(avg[k]) / len(avg[k])
+                    ys[k].append(tw[k] / mean - 1 if mean else 0.0)
+        if len(xs) < 50:
+            return {"att": 0.0, "car": 0.0}
+        x = np.array(xs)
+        return {k: float(np.dot(x - x.mean(), np.array(v)) / np.dot(x - x.mean(), x - x.mean())) for k, v in ys.items()}
 
     def game_points(self, row: dict) -> float:
         return player_game_points(row, self.scoring)
@@ -199,7 +260,8 @@ class ModelState:
                            ("rec_td", "receiving_tds"), ("car", "carries"), ("rush_yd", "rushing_yards"),
                            ("rush_td", "rushing_tds"), ("att", "attempts"), ("cmp", "completions"),
                            ("pass_yd", "passing_yards"), ("pass_td", "passing_tds"),
-                           ("int", "passing_interceptions"), ("pass_2pt", "passing_2pt_conversions"),
+                           ("int", "passing_interceptions"), ("epa", "passing_epa"),
+                           ("pass_2pt", "passing_2pt_conversions"),
                            ("rush_2pt", "rushing_2pt_conversions"), ("rec_2pt", "receiving_2pt_conversions")):
                 _sum(st, k, r[col], wt)
             fum = r["sack_fumbles_lost"] + r["rushing_fumbles_lost"] + r["receiving_fumbles_lost"]
@@ -283,7 +345,38 @@ class ModelState:
         self.pos_sums, self.team, self.allowed, self.league = pos_sums, team, allowed, league
         self.avg_pts = league.get("pf", 0.0) / league["games"] if league.get("games") else 22.0
         self.scoring = sc
+
+        # Snap shares: each player's (in games he played) and each team's total by position group.
+        self.snap: dict[str, list[float]] = {}  # pid -> [weighted pct sum, weight]
+        self.snap_games: dict[str, set[int]] = defaultdict(set)  # pid -> times he took snaps
+        self.team_games_t: dict[str, list[int]] = defaultdict(list)  # team -> its game times, in order
+        team_snap: dict[str, dict[str, float]] = defaultdict(dict)
+        league_snap: dict[str, float] = {}
+        seen = set()
+        for r in model.snap_rows:
+            s, w = r["season"], r["week"]
+            if tindex(s, w) >= self.t:
+                break
+            wt = weight(s, w)
+            if wt == 0.0:
+                continue
+            acc = self.snap.setdefault(r["player_id"], [0.0, 0.0])
+            acc[0] += wt * r["offense_pct"]
+            acc[1] += wt
+            self.snap_games[r["player_id"]].add(tindex(s, w))
+            key = (s, w, r["team"])
+            if key not in seen:
+                seen.add(key)
+                self.team_games_t[r["team"]].append(tindex(s, w))
+                ts = team_snap[r["team"]]
+                _sum(ts, "n", 1.0, wt)
+                _sum(league_snap, "n", 1.0, wt)
+                for g, v in model.team_snaps[key].items():
+                    _sum(ts, g, v, wt)
+                    _sum(league_snap, g, v, wt)
+        self.team_snap, self.league_snap = team_snap, league_snap
         self._rosters: dict[int, dict[str, list[str]]] = {}
+        self._team_of: dict[str, str] | None = None
         self._usage: dict[str, dict[str, float]] = {}
 
     def usage(self, kind: str) -> dict[str, float]:
@@ -377,27 +470,120 @@ class ModelState:
         team_of: dict[str, str] | None = None,
         starting_qb: str | None = None,
         presence: bool = True,
+        chances: dict[str, tuple[float, float]] | None = None,
     ) -> dict[str, float]:
         """Expected fantasy points for `team`'s players (by gsis id) and its defense ("DST:<team>").
 
-        With `presence`, each available player is weighted by how often he plays when healthy
-        (not everyone on the roster suits up). Turn it off when `available` already says
-        exactly who plays, as in backtests."""
+        `available` says who's ruled out (False), surely in (True) or unknown (None: in if he played
+        recently). `chances` gives players who might not play a (P(plays), role) pair: the game is
+        projected with each of them in (at `role` times his usual snaps) and out, and the results are
+        weighted by the chance. With `presence`, players are weighted by how often they play when
+        healthy; turn it off when `available` already says exactly who plays, as in backtests."""
+        line = implied is not None
+        self._team_of = team_of
         implied = implied if implied is not None else self.implied(team, opp, home)
         implied_opp = implied_opp if implied_opp is not None else self.implied(opp, team, not home)
         available = available or (lambda pid: None)
-        sc = self.scoring
+        chances = chances or {}
 
         active = []
         for pid in self.roster(team, team_of):
             a = available(pid)
             p = self.players[pid]
-            if a is False:
+            if a is False or chances.get(pid, (1.0, 1.0))[0] <= 0.0:
                 continue
-            if a is None and self.t - p.last_t > RECENT_WEEKS:
+            if a is None and self.t - p.last_t > RECENT_WEEKS and pid not in chances:
                 continue
             active.append(pid)
 
+        uncertain = [pid for pid in active if chances.get(pid, (1.0, 1.0))[0] < UNCERTAIN]
+        roles = {pid: chances[pid][1] for pid in active if pid in chances}
+        base = self._project_scenario(team, opp, home, implied, implied_opp, line, active, roles,
+                                      starting_qb, presence)
+        out = dict(base)
+        for j in uncertain:
+            p_j = chances[j][0]
+            without = self._project_scenario(team, opp, home, implied, implied_opp, line,
+                                             [pid for pid in active if pid != j], roles, starting_qb, presence)
+            for pid in set(base) | set(without):
+                if pid == j:
+                    continue
+                out[pid] = out.get(pid, 0.0) + (1 - p_j) * (without.get(pid, 0.0) - base.get(pid, 0.0))
+            out[j] = out.get(j, 0.0) - (1 - p_j) * base.get(j, 0.0)
+        return out
+
+    def usual_qb(self, team: str) -> str | None:
+        """The QB who's thrown the most for `team` lately."""
+        qbs = [pid for pid in self.roster(team, None) if self.players[pid].pos == "QB"]
+        recent = [q for q in qbs if self.t - self.players[q].last_t <= 3] or qbs
+        return max(recent, key=lambda q: self.players[q].get("att"), default=None)
+
+    def qb_epa(self, pid: str | None) -> float:
+        p = self.players.get(pid) if pid else None
+        if p is None:
+            return QB_EPA_PRIOR
+        return (p.get("epa") + QB_EPA_SHRINK * QB_EPA_PRIOR) / (p.get("att") + QB_EPA_SHRINK)
+
+    def recent_presence(self, pid: str, team: str) -> float:
+        """Share of the team's last RECENT_SNAP_GAMES games in which he took snaps."""
+        recent = self.team_games_t.get(team, [])[-RECENT_SNAP_GAMES:]
+        if not recent:
+            return 0.0
+        mine = self.snap_games.get(pid, set())
+        return sum(1 for t in recent if t in mine) / len(recent)
+
+    def snap_roles(self, team: str, active: list[str], roles: dict[str, float],
+                   team_of: dict[str, str] | None = None) -> dict[str, float]:
+        """How each active player's snaps compare with his usual share, per position group.
+
+        Snaps are freed up by regulars of the recent rotation who are out now (in proportion to
+        how many recent games they played, since longer absences are already reflected in their
+        backups' usual shares) and by players whose role is limited. Those go to the next men up,
+        in order of usual share, each up to the position's ceiling. A regular coming back after
+        missing recent games takes snaps back from the players who filled in."""
+        out: dict[str, float] = {}
+        active_set = set(active)
+        for g in SNAP_GROUPS:
+            group = [pid for pid in self.roster(team, team_of)
+                     if snap_group(self.players[pid].pos) == g and self.snap.get(pid, [0, 0])[1] > 0]
+            usual = {pid: self.snap[pid][0] / self.snap[pid][1] for pid in group}
+            presence = {pid: self.recent_presence(pid, team) for pid in group}
+            playing = sorted((pid for pid in group if pid in active_set), key=lambda pid: usual[pid], reverse=True)
+            if not playing:
+                continue
+            freed = sum(usual[pid] * presence[pid] for pid in group if pid not in active_set)
+            freed += sum(usual[pid] * (1 - roles.get(pid, 1.0)) for pid in playing)
+            returning = sum(usual[pid] * (1 - presence[pid]) for pid in playing if roles.get(pid, 1.0) >= 1.0)
+            alloc = {pid: usual[pid] * roles.get(pid, 1.0) for pid in playing}
+            # Returning regulars take snaps back from those who filled in (most recent, least usual first).
+            take = returning
+            for pid in reversed(playing):
+                if take <= 1e-9:
+                    break
+                if presence[pid] >= 1.0 and usual[pid] < max(usual.values()):
+                    cut = min(take, alloc[pid] * 0.5)
+                    alloc[pid] -= cut
+                    take -= cut
+            # Freed snaps go to the next men up.
+            left = freed
+            cap = min(self.model.snap_cap.get(g, 1.0), 1.0)
+            for pid in playing:
+                if left <= 1e-9:
+                    break
+                if roles.get(pid, 1.0) < 1.0:
+                    continue
+                extra = min(max(cap - alloc[pid], 0.0), left)
+                alloc[pid] += extra
+                left -= extra
+            for pid in playing:
+                out[pid] = alloc[pid] / usual[pid] if usual[pid] > 0 else 1.0
+        return out
+
+    def _project_scenario(
+        self, team: str, opp: str, home: bool, implied: float, implied_opp: float, line: bool,
+        active: list[str], roles: dict[str, float], starting_qb: str | None, presence: bool,
+    ) -> dict[str, float]:
+        sc = self.scoring
         # One starting QB: the given one, else whoever threw the most recently.
         qbs = [pid for pid in active if self.players[pid].pos == "QB"]
         if starting_qb not in qbs:
@@ -407,10 +593,30 @@ class ModelState:
         kicker = max(kickers, key=lambda k: (self.players[k].last_t, self.players[k].get("n")), default=None)
         skill = [pid for pid in active if self.players[pid].pos not in ("K",)]
 
-        weight = {pid: self.presence(pid) for pid in skill} if presence else None
+        # A different QB than usual: the team scores differently (when the line doesn't already
+        # say so) and his receivers catch and gain at his rates rather than the usual QB's.
+        usual = self.usual_qb(team)
+        qb_catch = qb_yards = 1.0
+        if starting_qb and usual and starting_qb != usual:
+            if not line:
+                implied = max(implied + (self.qb_epa(starting_qb) - self.qb_epa(usual)) * self.team_rate(team, "att"), 6.0)
+            new, old = self.players[starting_qb], self.players[usual]
+            qb_catch = (self.rate(new, "cmp", "att", "cmppa", "QB") / self.rate(old, "cmp", "att", "cmppa", "QB")) ** QB_RECEIVER_EFFECT
+            qb_yards = (self.rate(new, "pass_yd", "att", "ypa", "QB") / self.rate(old, "pass_yd", "att", "ypa", "QB")) ** QB_RECEIVER_EFFECT
+
+        weight = {pid: self.presence(pid) for pid in skill} if presence else {pid: 1.0 for pid in skill}
+        if SNAP_POWER > 0:
+            for pid, r in self.snap_roles(team, skill, roles, self._team_of).items():
+                weight[pid] *= r ** SNAP_POWER
+        for pid in skill:
+            if pid in roles and (SNAP_POWER == 0 or pid not in self.snap):  # limited role, applied directly
+                weight[pid] *= roles[pid] ** ROLE_POWER
         tgt_share = self._shares(team, skill, "tgt", tgt_group, weight)
         car_share = self._shares(team, skill, "car", car_group, weight)
-        team_tgt, team_car, team_att = (self.team_rate(team, k) for k in ("tgt", "car", "att"))
+        margin = implied - implied_opp
+        team_att = self.team_rate(team, "att") * (1 + self.model.script["att"] * margin)
+        team_tgt = self.team_rate(team, "tgt") * (1 + self.model.script["att"] * margin)
+        team_car = self.team_rate(team, "car") * (1 + self.model.script["car"] * margin)
         td_scale = implied / max(self.points_for(team), 1.0)
 
         out: dict[str, float] = {}
@@ -422,8 +628,9 @@ class ModelState:
             car = car_share.get(pid, 0.0) * team_car
             if tgt:
                 e["rec_tgt"] = tgt
-                e["rec"] = tgt * self.rate(p, "rec", "tgt", "catch", pos)
-                e["rec_yd"] = tgt * self.rate(p, "rec_yd", "tgt", "ypt", pos) * self.defense_factor(opp, "rec", tgt_group(pos))
+                e["rec"] = tgt * min(self.rate(p, "rec", "tgt", "catch", pos) * qb_catch, 1.0)
+                e["rec_yd"] = (tgt * self.rate(p, "rec_yd", "tgt", "ypt", pos) * qb_yards
+                               * self.defense_factor(opp, "rec", tgt_group(pos)))
                 e["rec_td"] = tgt * self.rate(p, "rec_td", "tgt", "tdpt", pos) * td_scale
             if car:
                 e["rush_att"] = car
@@ -554,6 +761,7 @@ def project_week(
     team_of: dict[str, str] | None = None,
     starters: dict[str, str] | None = None,
     presence: bool = True,
+    chances: dict[str, tuple[float, float]] | None = None,
 ) -> dict[str, float]:
     """Expected fantasy points for every player and defense playing in the given games."""
     out: dict[str, float] = {}
@@ -563,7 +771,7 @@ def project_week(
             imp = implied_from_line(g.get("spread_line"), g.get("total_line"), home)
             imp_opp = implied_from_line(g.get("spread_line"), g.get("total_line"), not home)
             out.update(state.project_game(
-                team, opp, home, imp, imp_opp, available, team_of, (starters or {}).get(team), presence,
+                team, opp, home, imp, imp_opp, available, team_of, (starters or {}).get(team), presence, chances,
             ))
     return out
 
@@ -578,16 +786,32 @@ class BacktestResult:
     model_corr: float
     baseline_corr: float
     by_position: dict[str, tuple[int, float, float]]  # position -> (n, model MAE, baseline MAE)
+    slices: dict[str, tuple[int, float, float]] = field(default_factory=dict)  # e.g. "injury games"
+    bias: float = 0.0  # mean (model - actual)
+    model_rmse: float = 0.0  # root mean squared error: rewards right averages (what simulations need)
+    baseline_rmse: float = 0.0
+    # Calibration: band label -> (n, mean actual, mean model, mean baseline). Bands by the model's
+    # projection (is a 15-point projection worth 15?) and by recent average (too much regression?).
+    calibration: dict[str, tuple[int, float, float, float]] = field(default_factory=dict)
 
     def summary(self) -> str:
         lines = [
             f"{self.n} player-games",
             f"  mean abs error   model {self.model_mae:.2f}   baseline {self.baseline_mae:.2f}  "
             f"({(1 - self.model_mae / self.baseline_mae) * 100:+.1f}% better)",
+            f"  RMS error        model {self.model_rmse:.2f}   baseline {self.baseline_rmse:.2f}  "
+            f"({(1 - self.model_rmse / self.baseline_rmse) * 100:+.1f}% better)",
             f"  correlation      model {self.model_corr:.3f}  baseline {self.baseline_corr:.3f}",
+            f"  model bias       {self.bias:+.2f} pts",
         ]
         for pos, (n, m, b) in sorted(self.by_position.items()):
             lines.append(f"  {pos:<4} n={n:<5} model {m:.2f}  baseline {b:.2f}  ({(1 - m / b) * 100:+.1f}%)")
+        for name, (n, m, b) in self.slices.items():
+            lines.append(f"  {name}: n={n}  model {m:.2f}  baseline {b:.2f}  ({(1 - m / b) * 100:+.1f}%)")
+        if self.calibration:
+            lines.append("  calibration (mean actual / model / baseline):")
+            for name, (n, a, m, b) in self.calibration.items():
+                lines.append(f"    {name:<22} n={n:<5} actual {a:5.2f}  model {m:5.2f}  baseline {b:5.2f}")
         return "\n".join(lines)
 
 
@@ -601,18 +825,33 @@ def _corr(xs: list[float], ys: list[float]) -> float:
 
 
 def backtest(
-    model: NflModel, weeks: Iterable[tuple[int, int]], min_points: float = 5.0,
+    model: NflModel,
+    weeks: Iterable[tuple[int, int]],
+    min_points: float = 5.0,
+    realistic: bool = False,
+    injuries: dict | None = None,
+    snaps: Iterable[dict] = (),
+    probabilistic: bool = True,
 ) -> BacktestResult:
     """Project past weeks with only earlier data; compare to what happened.
 
-    Both the model and the baseline (each player's recency-weighted average,
-    with last season as a prior: the simple projection) are told who played
-    that week, as if injury news were known before kickoff. The model is also
-    told the starting QB. Scored on players either method projects at
-    `min_points` or more.
+    The baseline is each player's recency-weighted average (last season as a prior).
+
+    Default mode: both are told who played that week, as if all injury news were certain
+    before kickoff. With `realistic`, they only get that week's official injury report:
+    players ruled Out are out; Doubtful and Questionable players get their learned chance of
+    playing (fit on earlier seasons only), the model with with/without scenarios for teammates
+    and the baseline as chance x average. Players projected who then didn't play count as zero.
+    Both modes tell the model the starting QB, which is almost always known before kickoff.
+    Scored on players either method projects at `min_points` or more. The "injury games" slice
+    is teammates of a top-two target or carry getter who was ruled out or doubtful.
     """
+    from tradesim.data.nflavail import fit_availability
+
+    injuries = injuries or {}
+    snaps = list(snaps)
     sc = model.scoring
-    pairs: list[tuple[str, float, float, float]] = []  # (position, actual, model, baseline)
+    pairs: list[tuple[str, float, float, float, bool]] = []  # (position, actual, model, baseline, injury slice)
     history: dict[str, list[tuple[int, int, float]]] = defaultdict(list)  # pid -> (season, week, pts)
     for r in model.rows:
         history[r["player_id"]].append((r["season"], r["week"], model.game_points(r)))
@@ -625,6 +864,7 @@ def backtest(
     for r in model.team_rows:
         pa = allowed.get((r["season"], r["week"], r["team"]))
         dst_history[r["team"]].append((r["season"], r["week"], defense_game_points(r, pa, sc)))
+    avail_models = {}
 
     def baseline(hist: list[tuple[int, int, float]], season: int, week: int) -> float | None:
         this = [(w, p) for s, w, p in hist if s == season and w < week]
@@ -637,43 +877,104 @@ def backtest(
             continue
         state = model.as_of(season, week)
         games = week_games(model.games, season, week)
-        active = {r["player_id"] for r in played}
-        team_of = {r["player_id"]: r["team"] for r in played}
+        teams = {g["home_team"] for g in games} | {g["away_team"] for g in games}
+        actual = {r["player_id"]: model.game_points(r) for r in played}
         starters = {}
         for g in games:
             for side in ("home", "away"):
                 if g.get(f"{side}_qb_id"):
                     starters[g[f"{side}_team"]] = g[f"{side}_qb_id"]
-        proj = project_week(state, games, lambda pid: pid in active, team_of, starters, presence=False)
-        for r in played:
-            pos = r["position"]
+        report = {pid: e for (s, w, pid), e in injuries.items() if s == season and w == week}
+
+        if realistic:
+            if season not in avail_models:
+                avail_models[season] = fit_availability(injuries, snaps, range(season - 6, season))
+            am = avail_models[season]
+            chances = {}
+            for pid, e in report.items():
+                if e["status"] == "Out" or (not probabilistic and e["status"] == "Doubtful"):
+                    chances[pid] = (0.0, 0.0)
+                elif not probabilistic:
+                    chances[pid] = (1.0, 1.0)
+                else:
+                    chances[pid] = am.chance(e["status"], e["practice"], e["position"])
+            proj = project_week(state, games, None, None, starters, presence=True, chances=chances)
+            candidates = {pid for t in teams for pid in state.roster(t, None)
+                          if state.t - state.players[pid].last_t <= RECENT_WEEKS or pid in chances}
+        else:
+            active = set(actual)
+            team_of = {r["player_id"]: r["team"] for r in played}
+            proj = project_week(state, games, lambda pid: pid in active, team_of, starters, presence=False)
+            chances = {}
+            candidates = active
+
+        kicker_of = {}
+        for t in teams:
+            ks = [pid for pid in state.roster(t, None) if state.players[pid].pos == "K"]
+            kicker_of[t] = max(ks, key=lambda k: (state.players[k].last_t, state.players[k].get("n")), default=None)
+
+        # Teams missing a top-two target or carry getter (ruled out or doubtful).
+        hurt_teams = set()
+        for t in teams:
+            for kind in ("tgt", "car"):
+                u = state.usage(kind)
+                top = sorted((pid for pid in state.roster(t, None) if state.t - state.players[pid].last_t <= 3),
+                             key=lambda pid: u.get(pid, 0.0), reverse=True)[:2]
+                if any(report.get(pid, {}).get("status") in ("Out", "Doubtful") for pid in top):
+                    hurt_teams.add(t)
+
+        for pid in candidates:
+            p = state.players.get(pid)
+            pos = p.pos if p else None
             if pos not in ("QB", "RB", "WR", "TE", "K"):
                 continue
-            m = proj.get(r["player_id"])
-            b = baseline(history[r["player_id"]], season, week)
-            if m is None or b is None or max(m, b) < min_points:
+            m = proj.get(pid, 0.0 if realistic else None)
+            b = baseline(history[pid], season, week)
+            if m is None or b is None:
                 continue
-            pairs.append((pos, model.game_points(r), m, b))
+            if realistic:
+                b *= chances.get(pid, (1.0, 1.0))[0]
+                # Same knowledge as the model: the starting QB, and one kicker per team.
+                if pos == "QB" and starters.get(p.team) not in (None, pid):
+                    b = 0.0
+                if pos == "K" and kicker_of.get(p.team) != pid:
+                    b = 0.0
+            if max(m, b) < min_points:
+                continue
+            team = p.team
+            pairs.append((pos, actual.get(pid, 0.0), m, b, team in hurt_teams and report.get(pid, {}).get("status") not in ("Out", "Doubtful")))
         for g in games:
             for tm in (g["home_team"], g["away_team"]):
-                actual = next((p for s, w, p in dst_history[tm] if s == season and w == week), None)
+                act = next((p for s, w, p in dst_history[tm] if s == season and w == week), None)
                 m, b = proj.get("DST:" + tm), baseline(dst_history[tm], season, week)
-                if actual is not None and m is not None and b is not None:
-                    pairs.append(("DST", actual, m, b))
+                if act is not None and m is not None and b is not None:
+                    pairs.append(("DST", act, m, b, False))
 
-    by_pos: dict[str, list[tuple[float, float, float]]] = defaultdict(list)
-    for pos, a, m, b in pairs:
-        by_pos[pos].append((a, m, b))
-    actual = [a for _, a, _, _ in pairs]
+    def mae(rows, i):
+        return sum(abs(r[1] - r[i]) for r in rows) / len(rows) if rows else float("nan")
+
+    by_pos: dict[str, list] = defaultdict(list)
+    for row in pairs:
+        by_pos[row[0]].append(row)
+    hurt = [r for r in pairs if r[4]]
+    calibration = {}
+    bands = ((5, 10), (10, 15), (15, 20), (20, math.inf))
+    for i, label in ((2, "model"), (3, "average")):
+        for lo, hi in bands:
+            rows = [r for r in pairs if r[0] != "DST" and lo <= r[i] < hi]
+            if rows:
+                calibration[f"{label} {lo}-{hi if hi < math.inf else ''}"] = (
+                    len(rows), *(sum(r[j] for r in rows) / len(rows) for j in (1, 2, 3)))
     return BacktestResult(
         n=len(pairs),
-        model_mae=sum(abs(a - m) for _, a, m, _ in pairs) / len(pairs),
-        baseline_mae=sum(abs(a - b) for _, a, _, b in pairs) / len(pairs),
-        model_corr=_corr(actual, [m for _, _, m, _ in pairs]),
-        baseline_corr=_corr(actual, [b for _, _, _, b in pairs]),
-        by_position={
-            pos: (len(v), sum(abs(a - m) for a, m, _ in v) / len(v), sum(abs(a - b) for a, _, b in v) / len(v))
-            for pos, v in by_pos.items()
-        },
+        model_mae=mae(pairs, 2),
+        baseline_mae=mae(pairs, 3),
+        model_corr=_corr([r[1] for r in pairs], [r[2] for r in pairs]),
+        baseline_corr=_corr([r[1] for r in pairs], [r[3] for r in pairs]),
+        by_position={pos: (len(v), mae(v, 2), mae(v, 3)) for pos, v in by_pos.items()},
+        slices={"injury games (teammates)": (len(hurt), mae(hurt, 2), mae(hurt, 3))} if hurt else {},
+        bias=sum(r[2] - r[1] for r in pairs) / len(pairs) if pairs else 0.0,
+        model_rmse=math.sqrt(sum((r[1] - r[2]) ** 2 for r in pairs) / len(pairs)) if pairs else 0.0,
+        baseline_rmse=math.sqrt(sum((r[1] - r[3]) ** 2 for r in pairs) / len(pairs)) if pairs else 0.0,
+        calibration=calibration,
     )
-

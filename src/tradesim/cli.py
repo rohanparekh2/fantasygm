@@ -185,19 +185,44 @@ def cmd_serve(args) -> None:
 def cmd_backtest_nfl(args) -> None:
     """Score the NFL projection model against the simple average on past weeks."""
     try:
-        from tradesim.data.nfl import load_nflverse
+        from tradesim.data.nfl import AVAILABILITY_SEASONS, load_nflverse, load_reports
         from tradesim.data.nflmodel import NflModel, backtest
     except ImportError:
         raise SystemExit("The NFL model needs: pip install -e '.[nfl]'") from None
-    seasons = args.seasons
+    seasons = sorted(args.seasons)
+    realistic = not args.known_actives
     print(f"Loading nflverse {seasons[0] - 1}-{seasons[-1]}...")
     data = load_nflverse([seasons[0] - 1, *seasons])
-    scoring = {"rec": args.ppr}
-    model = NflModel(data["player_games"], data["team_games"], data["games"], scoring)
+    injuries, snaps = data["injuries"], data["snaps"]
+    if realistic:  # each injury designation's chance of playing is fit on earlier seasons
+        older = range(seasons[0] - AVAILABILITY_SEASONS, seasons[0] - 1)
+        print(f"Loading injury reports {older.start}-{older.stop - 1}...")
+        reports = load_reports(older)
+        injuries = {**reports["injuries"], **injuries}
+        snaps = reports["snaps"] + snaps
+    # League-wide coefficients (game script) from the season before the first one tested.
+    model = NflModel(data["player_games"], data["team_games"], data["games"], {"rec": args.ppr},
+                     data["snaps"], fit_seasons=[seasons[0] - 1])
     weeks = [(s, w) for s in seasons for w in range(args.first_week, 19)]
     print(f"Projecting weeks {args.first_week}+ of {', '.join(map(str, seasons))} with only earlier data "
-          f"({args.ppr:g} PPR)...")
-    print(backtest(model, weeks).summary())
+          f"({args.ppr:g} PPR, {'injury reports only' if realistic else 'told who played'})...")
+    print(backtest(model, weeks, realistic=realistic, injuries=injuries, snaps=snaps).summary())
+
+
+def cmd_compare_projections(args) -> None:
+    """Score our logged football projections against ESPN's, once the games are final."""
+    from tradesim.adapters.espn import PROJECTION_LOG_DIR
+    from tradesim.data.projlog import ProjectionLog, compare
+
+    files = sorted(PROJECTION_LOG_DIR.glob("*.jsonl"))
+    if args.league:
+        files = [f for f in files if f"-{args.league}-" in f.name]
+    if not files:
+        raise SystemExit(f"No projection logs in {PROJECTION_LOG_DIR}/ yet. They're written each time an ESPN "
+                         "football league loads with FOOTBALL_PROJECTIONS=blend or model.")
+    for f in files:
+        print(f"{f.stem}:")
+        print(compare(ProjectionLog(f).scored()).summary("ESPN"))
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -233,8 +258,15 @@ def main(argv: list[str] | None = None) -> None:
     bt.add_argument("--seasons", type=int, nargs="+", default=[2025], help="seasons to test (default 2025)")
     bt.add_argument("--ppr", type=float, default=0.5, help="points per reception (default 0.5)")
     bt.add_argument("--first-week", type=int, default=4, help="first week projected (default 4)")
+    bt.add_argument("--known-actives", action="store_true",
+                    help="tell both methods who played, instead of only that week's injury report")
+
+    cp = sub.add_parser("compare-projections", help="score our football projections against ESPN's so far")
+    cp.add_argument("--league", help="only this league id")
 
     args = parser.parse_args(argv)
+    if args.command == "compare-projections":
+        return cmd_compare_projections(args)
     if args.command == "backtest-nfl":
         return cmd_backtest_nfl(args)
     if args.command == "serve":

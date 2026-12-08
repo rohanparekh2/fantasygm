@@ -33,6 +33,7 @@ HALF_LIFE_WEEKS = 4.0  # a game this many weeks ago counts half as much as the l
 PRIOR_GAMES = 3.0  # weight of last season's average, in games
 REGULAR_WEEKS = 18
 CACHE_MINUTES = 30  # scores in the schedule mark which games are over
+AVAILABILITY_SEASONS = 6  # past seasons of injury reports behind each status's chance of playing
 
 # Half-PPR defaults, used for any key a league doesn't set.
 DEFAULT_SCORING: dict[str, float] = {
@@ -56,6 +57,7 @@ PLAYER_STATS: dict[str, Callable[[dict], float]] = {
     "pass_cmp": lambda r: r["completions"],
     "pass_inc": lambda r: r["attempts"] - r["completions"],
     "pass_att": lambda r: r["attempts"],
+    "pass_sack": lambda r: r["sacks_suffered"],
     "rush_yd": lambda r: r["rushing_yards"],
     "rush_td": lambda r: r["rushing_tds"],
     "rush_2pt": lambda r: r["rushing_2pt_conversions"],
@@ -82,9 +84,50 @@ PLAYER_STATS: dict[str, Callable[[dict], float]] = {
     "xpmiss": lambda r: r["pat_missed"],
 }
 
+# Scoring keys the projection model covers (tradesim.data.nflmodel); others are listed to the user.
+MODELED_KEYS = {
+    "pass_yd", "pass_td", "pass_int", "pass_2pt", "pass_cmp", "pass_inc", "pass_att",
+    "rush_yd", "rush_td", "rush_2pt", "rush_att", "rec", "rec_yd", "rec_td", "rec_2pt", "rec_tgt",
+    "bonus_rec_te", "bonus_rec_wr", "bonus_rec_rb", "fum_lost",
+    "fgm_0_19", "fgm_20_29", "fgm_30_39", "fgm_40_49", "fgm_50p", "fgm_50_59", "fgm_60p", "fgmiss", "xpm", "xpmiss",
+    "sack", "int", "fum_rec", "def_td", "safe", "blk_kick", "def_st_td",
+}
+IDP_SLOTS = {"DL", "LB", "DB", "DE", "DT", "CB", "S", "IDP_FLEX"}
+RULE_GROUPS = [  # (key test, how to describe it)
+    (lambda k: k.startswith("bonus_"), "yardage and long-play bonuses"),
+    (lambda k: k.startswith("yds_allow_"), "defense yards-allowed tiers"),
+    (lambda k: k.endswith("_fd"), "first downs"),
+    (lambda k: k.startswith(("pr_", "kr_", "st_", "def_st_", "def_pr_", "def_kr_")) or k == "fum_rec_td",
+     "kick and punt returns, special-teams plays"),
+    (lambda k: k == "pass_sack", "sacks taken by quarterbacks"),
+    (lambda k: k in ("fum", "def_forced_fum", "ff"), "fumbles and forced fumbles"),
+]
+
+
+def unmodeled_rules(scoring: dict[str, float], slots: Iterable[str] = ()) -> list[str]:
+    """Plain-language notes for scoring rules a league uses that the projections leave out."""
+    idp = bool(IDP_SLOTS & set(slots))
+    groups: dict[str, list[str]] = {}
+    for key, pts in sorted(scoring.items()):
+        if not pts or key in MODELED_KEYS or key.startswith("pts_allow_"):
+            continue
+        if key.startswith("idp_"):
+            if idp:
+                groups.setdefault("individual defensive players (IDP)", []).append(key)
+            continue
+        label = next((label for test, label in RULE_GROUPS if test(key)), "other")
+        groups.setdefault(label, []).append(key)
+    notes = []
+    for label, keys in groups.items():
+        shown = ", ".join(keys[:4]) + (f" and {len(keys) - 4} more" if len(keys) > 4 else "")
+        notes.append(f"{label} ({shown})" if label != "other" else shown)
+    return notes
+
+
 PLAYER_COLUMNS = [
     "player_id", "player_display_name", "position", "team", "opponent_team", "season", "week", "season_type",
     "passing_yards", "passing_tds", "passing_interceptions", "passing_2pt_conversions", "completions", "attempts",
+    "passing_epa",
     "rushing_yards", "rushing_tds", "rushing_2pt_conversions", "carries",
     "receptions", "receiving_yards", "receiving_tds", "receiving_2pt_conversions", "targets",
     "sacks_suffered", "sack_fumbles_lost", "rushing_fumbles_lost", "receiving_fumbles_lost", "special_teams_tds",
@@ -116,9 +159,14 @@ def league_scoring(scoring: dict[str, float] | None) -> dict[str, float]:
     return {**defaults, **scoring}
 
 
+PRACTICE = {"Did Not Participate In Practice": "DNP", "Limited Participation in Practice": "Limited",
+            "Full Participation in Practice": "Full"}
+
+
 def load_nflverse(seasons: list[int], current: int | None = None) -> dict:
-    """Regular-season rows from nflverse for `seasons`; for the `current` season also
-    the latest depth charts (starting QBs, who's on each team) and the injury report."""
+    """Regular-season rows from nflverse for `seasons`: player and team box scores, schedules,
+    offensive snap shares, and injury reports (final game status and practice participation).
+    For the `current` season also the latest depth charts (starting QBs, who's on each team)."""
     import nflreadpy as nfl
     import polars as pl
 
@@ -129,8 +177,9 @@ def load_nflverse(seasons: list[int], current: int | None = None) -> dict:
         "player_games": [r for r in players.to_dicts() if r["season_type"] == "REG"],
         "team_games": [r for r in teams.to_dicts() if r["season_type"] == "REG"],
         "games": [g for g in games.to_dicts() if g["game_type"] == "REG"],
-        "starting_qbs": {}, "team_of": {}, "injuries": {},
+        "starting_qbs": {}, "team_of": {},
     }
+    out.update(load_reports(seasons))
     if current is None:
         return out
     try:
@@ -142,12 +191,43 @@ def load_nflverse(seasons: list[int], current: int | None = None) -> dict:
                 out["starting_qbs"][r["team"]] = r["gsis_id"]
     except Exception as e:  # depth charts sharpen QB picks; the model works without them
         log.warning("Couldn't load nflverse depth charts: %s", e)
+    return out
+
+
+def load_reports(seasons: Iterable[int]) -> dict:
+    """Regular-season offensive snap shares ("snaps") and injury reports ("injuries") for `seasons`."""
+    import nflreadpy as nfl
+    import polars as pl
+
+    seasons = list(seasons)
+    out: dict = {"injuries": {}, "snaps": []}
     try:
-        inj = nfl.load_injuries([current]).filter(pl.col("game_type") == "REG")
-        for r in inj.select(["week", "gsis_id", "report_status", "practice_status"]).to_dicts():
-            out["injuries"][(r["week"], r["gsis_id"])] = r["report_status"] or ""
+        pfr = {r["pfr_id"]: r["gsis_id"] for r in nfl.load_players().select(["pfr_id", "gsis_id"]).to_dicts()
+               if r["pfr_id"] and r["gsis_id"]}
+        snaps = nfl.load_snap_counts(seasons).filter(pl.col("game_type") == "REG").select(
+            ["season", "week", "pfr_player_id", "team", "position", "offense_snaps", "offense_pct",
+             "defense_snaps", "st_snaps"])
+        for r in snaps.to_dicts():
+            gsis = pfr.get(r["pfr_player_id"])
+            if gsis:
+                out["snaps"].append({
+                    "season": r["season"], "week": r["week"], "player_id": gsis, "team": r["team"],
+                    "position": r["position"], "offense_pct": r["offense_pct"] or 0.0,
+                    "played": bool((r["offense_snaps"] or 0) + (r["defense_snaps"] or 0) + (r["st_snaps"] or 0)),
+                })
+    except Exception as e:  # snap shares sharpen backup projections; the model works without them
+        log.warning("Couldn't load nflverse snap counts: %s", e)
+    try:
+        inj = nfl.load_injuries(seasons).filter(pl.col("game_type") == "REG")
+        for r in inj.select(["season", "week", "gsis_id", "team", "position", "report_status",
+                             "practice_status"]).to_dicts():
+            if r["gsis_id"]:
+                out["injuries"][(r["season"], r["week"], r["gsis_id"])] = {
+                    "status": r["report_status"] or "", "practice": PRACTICE.get(r["practice_status"] or "", ""),
+                    "team": r["team"], "position": r["position"],
+                }
     except Exception as e:
-        log.warning("Couldn't load the nflverse injury report: %s", e)
+        log.warning("Couldn't load the nflverse injury reports: %s", e)
     return out
 
 
@@ -221,7 +301,7 @@ def weighted_projection(games: list[tuple[int, float]], current_week: int, prior
     return total / weight if weight else None
 
 
-CACHED = ("player_games", "team_games", "games", "ids", "starting_qbs", "team_of", "injuries")
+CACHED = ("player_games", "team_games", "games", "ids", "starting_qbs", "team_of", "injuries", "snaps")
 
 
 class NflProjections:
@@ -237,7 +317,9 @@ class NflProjections:
         self.ids: dict[str, dict[str, str]] = {}  # platform ("sleeper", "espn", "yahoo") -> platform id -> gsis id
         self.starting_qbs: dict[str, str] = {}  # team -> gsis id of its QB1 on the latest depth chart
         self.team_of: dict[str, str] = {}  # gsis id -> team, from the latest depth charts
-        self.injuries: dict[tuple[int, str], str] = {}  # (week, gsis id) -> official report status
+        self.injuries: dict[tuple[int, int, str], dict] = {}  # (season, week, gsis id) -> report entry
+        self.snaps: list[dict] = []  # offensive snap shares by player-game
+        self._availability = None
 
     def load(self) -> "NflProjections":
         path = self.cache_dir / f"nflverse-{self.season}.pkl"
@@ -260,6 +342,35 @@ class NflProjections:
         with path.open("wb") as f:
             pickle.dump({k: getattr(self, k) for k in CACHED}, f)
         return self
+
+    def availability(self):
+        """Each injury designation's chance of playing, fit on the previous AVAILABILITY_SEASONS
+        seasons (cached for good: past seasons don't change) plus this season's earlier weeks.
+        None if the reports can't be loaded; injured players are then simply in or out."""
+        from tradesim.data.nflavail import fit_availability
+
+        if self._availability is not None:
+            return self._availability or None
+        past = range(self.season - AVAILABILITY_SEASONS, self.season)
+        path = self.cache_dir / f"availability-{past.start}-{past.stop - 1}.pkl"
+        try:
+            if path.exists():
+                with path.open("rb") as f:
+                    reports = pickle.load(f)
+            else:
+                reports = load_reports(past)
+                if not reports["injuries"]:
+                    raise ValueError("no injury reports")
+                self.cache_dir.mkdir(parents=True, exist_ok=True)
+                with path.open("wb") as f:
+                    pickle.dump(reports, f)
+            injuries = {**reports["injuries"], **self.injuries}
+            snaps = reports["snaps"] + [r for r in self.snaps if r["season"] == self.season]
+            self._availability = fit_availability(injuries, snaps, [*past, self.season])
+        except Exception as e:
+            log.warning("Couldn't fit injury-report availability: %s", e)
+            self._availability = False
+        return self._availability or None
 
     # --- Schedule ---
 
@@ -321,10 +432,13 @@ class NflProjections:
         """Week-by-week projections for `players` (ids like "sleeper:4046"; team defenses have position DST)
         for the rest of the NFL regular season, from the matchup model (tradesim.data.nflmodel).
 
-        Who plays each week: platform injury statuses (out_until_week), this week's official
-        injury report (Out or Doubtful), and the latest depth charts for who's on each team.
+        Who plays each week: platform injury statuses (out_until_week), and the latest depth
+        charts for who's on each team. This week, a player on the official injury report (or with
+        a Questionable/Doubtful platform tag before it's out) gets his designation's learned chance
+        of playing; his projection and his teammates' blend the games with and without him.
         A player out for a week has his share spread to his teammates that week.
         """
+        from tradesim.data.nflavail import platform_status
         from tradesim.data.nflmodel import NflModel, project_week, week_games
 
         players = list(players)
@@ -337,17 +451,32 @@ class NflProjections:
         team_of = dict(self.team_of)
         team_of.update({g: nflverse_team(p.pro_team) or "FA" for g, p in known.items()})
 
+        report = {g: e for (s, w, g), e in self.injuries.items() if s == self.season and w == week}
+        for g, p in known.items():  # platform tags fill in before the official report is out
+            status = platform_status(p.injury_status)
+            if g not in report and status and p.available(week):
+                report[g] = {"status": status, "practice": "", "position": (p.positions or ("",))[0]}
+        am = self.availability()
+        chances = {}
+        for g, e in report.items():
+            if e["status"] == "Out":
+                chances[g] = (0.0, 0.0)
+            elif am is not None and e["status"]:
+                chances[g] = am.chance(e["status"], e["practice"], e["position"])
+            elif e["status"] == "Doubtful":
+                chances[g] = (0.0, 0.0)
+
         def available(w: int) -> Callable[[str], bool | None]:
             """Platform status for players it reports on (depth charts still list injured
             players); for the rest, the official injury report, else whether they've played lately."""
             def check(gsis: str) -> bool | None:
-                if w == week and self.injuries.get((w, gsis)) in ("Out", "Doubtful"):
+                if w == week and chances.get(gsis, (1.0,))[0] == 0.0:
                     return False
                 p = known.get(gsis)
                 return p.available(w) if p is not None else None
             return check
 
-        model = NflModel(self.player_games, self.team_games, self.games, rules)
+        model = NflModel(self.player_games, self.team_games, self.games, rules, self.snaps)
         now = model.as_of(self.season, week)  # before this week's games
         later = model.as_of(self.season, week + 1)  # including this week's finished games
         last_week = max((g["week"] for g in self.games if g["season"] == self.season), default=REGULAR_WEEKS)
@@ -357,6 +486,7 @@ class NflProjections:
             by_week[w] = project_week(
                 state, week_games(self.games, self.season, w), available(w), team_of,
                 self.starting_qbs if w <= week + 1 else None,
+                chances={g: c for g, c in chances.items() if c[0] > 0} if w == week else None,
             )
 
         weekly: dict[str, StatLine] = {}

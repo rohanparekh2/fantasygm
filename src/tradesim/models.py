@@ -142,6 +142,8 @@ class League:
     # Once the regular season is over: each playoff team's seed, and teams knocked out so far.
     playoff_seeds: dict[str, int] = field(default_factory=dict)
     eliminated: set[str] = field(default_factory=set)
+    # Scoring rules the league uses that the projections leave out, in plain words.
+    scoring_notes: list[str] = field(default_factory=list)
 
     def progress_for(self, week: int) -> WeekProgress | None:
         return self.progress if self.progress is not None and self.progress.week == week else None

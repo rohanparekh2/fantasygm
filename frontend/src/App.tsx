@@ -141,6 +141,7 @@ export default function App() {
               <NewDataNotice since={league.data} newer={newer} me={me} onShow={league.reload} />
             )}
             <InjuryNews league={league.data} me={me} />
+            <ScoringNotes notes={league.data.scoring_notes ?? []} />
             <div key={league.data.loaded_at ?? ""} className="view">
             {url.tab === "standings" && (
               <Standings league={league.data} me={me} onTeam={(id) => setUrl({ tab: "team", team: id })} />
@@ -247,6 +248,23 @@ function InjuryNews({ league, me }: { league: League; me: string }) {
       </summary>
       <ul className="update-list">
         {recent.map((u) => <UpdateLine key={updateKey(u)} u={u} league={league} me={me} />)}
+      </ul>
+    </details>
+  );
+}
+
+function ScoringNotes({ notes }: { notes: string[] }) {
+  if (notes.length === 0) return null;
+  return (
+    <details className="news">
+      <summary>
+        Projections leave out {notes.length} of this league's scoring {notes.length === 1 ? "rule" : "rules"}
+      </summary>
+      <p className="muted small">
+        Players who earn these points are a little underrated, and odds lean slightly toward teams without them.
+      </p>
+      <ul className="update-list">
+        {notes.map((n) => <li key={n}>{n}</li>)}
       </ul>
     </details>
   );
