@@ -6,14 +6,14 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from tradesim.adapters.espn import parse_rules as espn_rules
-from tradesim.adapters.sleeper import parse_transactions
-from tradesim.adapters.yahoo import parse_rules as yahoo_rules
-from tradesim.engine import replaceable_players, stream_plan
-from tradesim.engine.week import category_leverage
-from tradesim.fake import fake_basketball_league, fake_football_league
-from tradesim.models import LeagueRules, Player, ScoringType, Sport, WeekProgress
-from tradesim.sports import BasketballModule, FootballModule
+from fantasygm.adapters.espn import parse_rules as espn_rules
+from fantasygm.adapters.sleeper import parse_transactions
+from fantasygm.adapters.yahoo import parse_rules as yahoo_rules
+from fantasygm.engine import replaceable_players, stream_plan
+from fantasygm.engine.week import category_leverage
+from fantasygm.fake import fake_basketball_league, fake_football_league
+from fantasygm.models import LeagueRules, Player, ScoringType, Sport, WeekProgress
+from fantasygm.sports import BasketballModule, FootballModule
 
 
 def test_pickup_limits():
@@ -46,7 +46,7 @@ def _bball(slots=None):
 def test_partial_week_windows_count_only_their_days():
     league, sport, drop, fa = _bball()
     me = league.team("t0")
-    from tradesim.engine.streaming import _with_move
+    from fantasygm.engine.streaming import _with_move
     later = _with_move(me, fa, drop, MON + timedelta(days=3))
     counted = sport.counted_games(later, 1, league)
     assert counted[drop.id][0] == 2 and counted[fa.id][0] == 2  # Mon+Tue, then Thu+Sat
@@ -200,7 +200,7 @@ def test_describe_mentions_next_day_rule(delay):
 # --- The streaming backtest ---
 
 def _nfl_records(noise: float):
-    from tradesim.data.streamcalib import NFL_FREE_AGENTS, NFL_ROSTER
+    from fantasygm.data.streamcalib import NFL_FREE_AGENTS, NFL_ROSTER
     rng = np.random.default_rng(1)
     teams = [f"T{i:02d}" for i in range(32)]
     records, opponents = [], {}
@@ -221,7 +221,7 @@ def _nfl_records(noise: float):
 
 
 def test_streaming_backtest_football_runs_and_helps_when_projections_are_right():
-    from tradesim.data.streamcalib import backtest_nfl
+    from fantasygm.data.streamcalib import backtest_nfl
     records, opponents = _nfl_records(noise=0.0)
     r = backtest_nfl(records, opponents, [2030], n_sims=300, first_week=4)
     assert len(r.outcomes) == 5 * 10
@@ -231,7 +231,7 @@ def test_streaming_backtest_football_runs_and_helps_when_projections_are_right()
 
 
 def test_nba_week_projections_give_play_chances_by_game():
-    from tradesim.data.streamcalib import NbaWeek, NbaWeekProjections
+    from fantasygm.data.streamcalib import NbaWeek, NbaWeekProjections
     mon = date(2030, 1, 7)
     w = NbaWeek({"PTS": 20.0, "MIN": 30.0}, [(mon, {}, False), (mon + timedelta(days=1), {}, True)])
     proj = NbaWeekProjections({7: w})

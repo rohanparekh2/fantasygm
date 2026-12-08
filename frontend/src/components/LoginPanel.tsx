@@ -25,7 +25,7 @@ export function LoginPanel({ login, onDone }: { login: { platform: string; url: 
   return (
     <section className="card login">
       <h2>Connect your Yahoo account</h2>
-      <p className="muted">tradesim needs read access to your Yahoo fantasy leagues. You only do this once; the login is saved on this computer.</p>
+      <p className="muted">fantasygm needs read access to your Yahoo fantasy leagues. You only do this once; the login is saved on this computer.</p>
       <ol className="steps">
         <li>
           <a className="btn primary" href={login.url} target="_blank" rel="noreferrer">Open Yahoo login</a>

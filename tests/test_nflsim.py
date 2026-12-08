@@ -1,11 +1,11 @@
 import numpy as np
 import pytest
 
-from tradesim.data.static import StaticFootballProjections
-from tradesim.fake import fake_football_league
-from tradesim.models import Player, Sport, Team
-from tradesim.randomness import RandomSource
-from tradesim.sports import FootballModule, nflsim
+from fantasygm.data.static import StaticFootballProjections
+from fantasygm.fake import fake_football_league
+from fantasygm.models import Player, Sport, Team
+from fantasygm.randomness import RandomSource
+from fantasygm.sports import FootballModule, nflsim
 
 
 def test_draws_keep_the_projection_and_are_skewed():

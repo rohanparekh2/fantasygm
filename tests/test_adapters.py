@@ -5,12 +5,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from tradesim.adapters.base import out_until_week
-from tradesim.adapters.espn import ESPNAdapter, parse_schedule, scoring_type
-from tradesim.adapters.yahoo import parse_game_weeks, parse_matchups, parse_players, parse_roster_slots, to_player
-from tradesim.data.nba import NbaProjections, blend_projection, nba_tricode, season_string
-from tradesim.loader import current_season
-from tradesim.models import Player, ScoringType, Sport
+from fantasygm.adapters.base import out_until_week
+from fantasygm.adapters.espn import ESPNAdapter, parse_schedule, scoring_type
+from fantasygm.adapters.yahoo import parse_game_weeks, parse_matchups, parse_players, parse_roster_slots, to_player
+from fantasygm.data.nba import NbaProjections, blend_projection, nba_tricode, season_string
+from fantasygm.loader import current_season
+from fantasygm.models import Player, ScoringType, Sport
 
 YAHOO_SCOREBOARD = {"fantasy_content": {"league": [
     {"league_key": "466.l.1"},
@@ -121,7 +121,7 @@ def test_current_season():
 
 
 def test_yahoo_week_stats():
-    from tradesim.adapters.yahoo import parse_stat_names, parse_week_stats
+    from fantasygm.adapters.yahoo import parse_stat_names, parse_week_stats
 
     settings = {"fantasy_content": {"league": [{}, {"settings": [{"stat_categories": {"stats": [
         {"stat": {"stat_id": 9004003, "display_name": "FGM/A", "is_only_display_stat": "1"}},
@@ -144,7 +144,7 @@ def test_yahoo_week_stats():
 
 
 def test_espn_football_progress():
-    from tradesim.adapters.espn import football_progress
+    from fantasygm.adapters.espn import football_progress
 
     def bp(pid, slot, pts, played):
         return SimpleNamespace(playerId=pid, slot_position=slot, points=pts, game_played=played)
@@ -161,7 +161,7 @@ def test_espn_football_progress():
 
 
 def test_espn_playoff_schedule():
-    from tradesim.adapters.espn import parse_eliminated
+    from fantasygm.adapters.espn import parse_eliminated
 
     raw = [
         {"matchupPeriodId": 14, "home": {"teamId": 1}, "away": {"teamId": 2}},
@@ -177,7 +177,7 @@ def test_espn_playoff_schedule():
 
 
 def test_espn_scoring_maps_to_model_keys():
-    from tradesim.adapters.espn import espn_football_scoring
+    from fantasygm.adapters.espn import espn_football_scoring
 
     fmt = [{"id": 3, "points": 0.04}, {"id": 4, "points": 4}, {"id": 53, "points": 1}, {"id": 42, "points": 0.1},
            {"id": 80, "points": 3}, {"id": 92, "points": 1}, {"id": 121, "points": 0}, {"id": 999, "points": 7},
@@ -190,8 +190,8 @@ def test_espn_scoring_maps_to_model_keys():
 
 
 def test_model_and_espn_projections_blend():
-    from tradesim.adapters.espn import blend_projections
-    from tradesim.data.static import StaticFootballProjections
+    from fantasygm.adapters.espn import blend_projections
+    from fantasygm.data.static import StaticFootballProjections
 
     espn = StaticFootballProjections({"a": {"FPTS": 10.0}, "b": {"FPTS": 8.0}}, {"KC": {10}}, {("a", 5): {"FPTS": 12.0}})
     model = StaticFootballProjections({"a": {"FPTS": 14.0}, "c": {"FPTS": 5.0}}, {}, {("a", 5): {"FPTS": 16.0},
@@ -204,7 +204,7 @@ def test_model_and_espn_projections_blend():
 
 
 def test_espn_scoring_notes():
-    from tradesim.adapters.espn import espn_scoring_notes
+    from fantasygm.adapters.espn import espn_scoring_notes
 
     fmt = [{"id": 53, "points": 1.0}, {"id": 42, "points": 0.1}, {"id": 56, "points": 3.0},  # 100-yard games
            {"id": 64, "points": -1.0}, {"id": 89, "points": 5.0}, {"id": 37, "points": 0.0}]
@@ -216,7 +216,7 @@ def test_espn_scoring_notes():
 
 
 def test_yahoo_nba_points_and_directions():
-    from tradesim.adapters.yahoo import parse_nba_points, parse_sort_orders, parse_week_points
+    from fantasygm.adapters.yahoo import parse_nba_points, parse_sort_orders, parse_week_points
 
     raw = {"settings": [{
         "stat_categories": {"stats": [
@@ -238,7 +238,7 @@ def test_yahoo_nba_points_and_directions():
 
 
 def test_espn_nba_points_expand_misses():
-    from tradesim.adapters.espn import nba_points
+    from fantasygm.adapters.espn import nba_points
 
     names = {"13": "FGM", "23": "FGMI", "11": "TO", "9": "PF", "37": "DD"}
     items = [{"statId": 13, "points": 2}, {"statId": 23, "points": -1}, {"statId": 11, "points": -2},

@@ -1,11 +1,11 @@
-# tradesim
+# fantasygm
 
-A fantasy trade simulator for **9-category basketball** and **football** that judges a trade by one question: *how much does it change my chance of winning the league?*
+A fantasy GM for **football** and **9-category basketball** that judges every move by one question: *how much does it change my chance of winning the league?*
 
-It simulates the rest of the season and the playoffs thousands of times, with the trade and without it, and reports each team's change in title odds, playoff odds and expected wins. It also searches your league for trades that help you without hurting the other team, so they have a real chance of being accepted.
+It simulates the rest of the season and the playoffs thousands of times, with a move and without it, and reports the change in title odds, playoff odds and expected wins. It evaluates and searches for trades (ones that help you without hurting the other team, so they have a real chance of being accepted), ranks waiver pickups and drops, and plans this week's streaming: who to add, who to drop, and on which day, within your league's pickup limits.
 
 ```
-$ tradesim suggest
+$ fantasygm suggest
 1. You give Jalen Duren, Moussa Diabaté  |  You get Dyson Daniels, Ayo Dosunmu  (from Team 4)
   Your Team
     title odds      4.1% ->  10.9%  (+6.8 pts)
@@ -22,7 +22,7 @@ $ tradesim suggest
 python3 -m venv .venv
 .venv/bin/pip install -e '.[all,dev]'
 (cd frontend && npm install && npm run build)
-.venv/bin/tradesim serve          # open http://127.0.0.1:8000
+.venv/bin/fantasygm serve          # open http://127.0.0.1:8000
 ```
 
 The web app opens on a **demo league**: real NBA players drafted into ten teams, mid-season, so everything works without logging in. Your own leagues show up in the league picker once they're in `.env`.
@@ -42,21 +42,21 @@ The web app opens on a **demo league**: real NBA players drafted into ten teams,
 .venv/bin/pytest
 
 # Try it on a synthetic league, no accounts needed
-.venv/bin/tradesim outlook --platform fake
-.venv/bin/tradesim suggest --platform fake --sport football
+.venv/bin/fantasygm outlook --platform fake
+.venv/bin/fantasygm suggest --platform fake --sport football
 
 # Your own leagues
 cp .env.example .env     # fill in credentials and league ids
-.venv/bin/tradesim outlook                                   # Yahoo basketball (default)
-.venv/bin/tradesim suggest --sport football                  # ESPN football (default)
-.venv/bin/tradesim outlook --sport football --platform sleeper
-.venv/bin/tradesim evaluate --give "Jalen Duren" --get "Dyson Daniels"
-.venv/bin/tradesim roster "Team Name"
-.venv/bin/tradesim streams                                   # this week's pickups: what, for whom, when
+.venv/bin/fantasygm outlook                                  # Yahoo basketball (default)
+.venv/bin/fantasygm suggest --sport football                 # ESPN football (default)
+.venv/bin/fantasygm outlook --sport football --platform sleeper
+.venv/bin/fantasygm evaluate --give "Jalen Duren" --get "Dyson Daniels"
+.venv/bin/fantasygm roster "Team Name"
+.venv/bin/fantasygm streams                                  # this week's pickups: what, for whom, when
 
 # The NFL model
-.venv/bin/tradesim backtest-nfl --seasons 2024 2025          # score it on past weeks
-.venv/bin/tradesim compare-projections                       # ours vs ESPN's, this season so far
+.venv/bin/fantasygm backtest-nfl --seasons 2024 2025         # score it on past weeks
+.venv/bin/fantasygm compare-projections                      # ours vs ESPN's, this season so far
 ```
 
 Common options: `--sport basketball|football`, `--platform yahoo|espn|sleeper|fake`, `--league ID`, `--me TEAM`, `--sims N`, `--refresh` (league data is cached for 6 hours, NBA stats for a day).
@@ -65,12 +65,12 @@ Common options: `--sport basketball|football`, `--platform yahoo|espn|sleeper|fa
 
 - **Yahoo:** create an app at <https://developer.yahoo.com/apps/> (redirect URI `oob`, Fantasy Sports read access) and put its key and secret in `.env`. The first time you open the league, the web app (or the CLI) links to Yahoo; approve access and paste the code back. Tokens are saved to `.yahoo_oauth.json` (git-ignored).
 - **ESPN:** public leagues need only the league id. Private leagues also need the `espn_s2` and `SWID` cookies from your browser while logged in to ESPN. `SWID` also tells the app which team is yours.
-- **Sleeper** (football): no login; set `SLEEPER_NFL_LEAGUE_ID` (the number in the league's URL) and `SLEEPER_USERNAME` (so the app knows your team). Sleeper's API has no projections, so they come from tradesim's own NFL model (below).
+- **Sleeper** (football): no login; set `SLEEPER_NFL_LEAGUE_ID` (the number in the league's URL) and `SLEEPER_USERNAME` (so the app knows your team). Sleeper's API has no projections, so they come from fantasygm's own NFL model (below).
 
 ## How it works
 
 1. **Load** the league through a platform adapter into one shared model (`models.py`): rosters, schedule, standings, scoring and lineup slots, free agents. Nothing past this point knows which platform the league came from.
-2. **Project** players. Basketball uses tradesim's NBA model (below), built from every game of the last three seasons via `nba_api`. Football uses tradesim's NFL model (next section), in your league's scoring. For ESPN leagues it's averaged with ESPN's own projections by default (`FOOTBALL_PROJECTIONS=blend`, or `model` / `espn`).
+2. **Project** players. Basketball uses fantasygm's NBA model (below), built from every game of the last three seasons via `nba_api`. Football uses fantasygm's NFL model (next section), in your league's scoring. For ESPN leagues it's averaged with ESPN's own projections by default (`FOOTBALL_PROJECTIONS=blend`, or `model` / `espn`).
 3. **Simulate** each remaining week, starting from what's already been scored in the current one. Every player's performance is drawn at random around their projection. In basketball, FG% and FT% come from simulated makes and attempts, and **daily lineup limits** are applied using the real NBA schedule, so a bench player only counts on days a starter has no game. In football, the best lineup is picked each week around bye weeks. Then the playoff bracket is played out.
 4. **Compare** with and without the trade, using the *same random draws for every player* in both runs (common random numbers). The difference comes from the trade, not from simulation noise.
 5. **Search** (`engine/search.py`) runs in three stages. It enumerates deals up to N-for-N, skips ones the other manager would see as lopsided by player value, and screens the rest with a fast analytic estimate of weekly strength. It then fully simulates a shortlist, keeps trades where the partner doesn't get worse, and drops trades padded with players that add nothing.
@@ -88,7 +88,7 @@ Uneven trades are balanced automatically. A team left with too many players drop
 - **Weather:** wind above 10 mph at an open-air stadium cuts passing yards (1.5% per mph), rushing yards (1.1%) and kicking (3.9%), fit on 2022–2025 games. Upcoming games use Open-Meteo's free hourly forecast for the stadium, averaged over the three hours from kickoff (only stadium coordinates are sent).
 - **Kickers:** field goals and extra points are projected separately. Each is his own rate per attempt, shrunk toward the league's, times his team's attempts, which follow its implied points (field goals less than one for one).
 
-`tradesim backtest-nfl` projects past weeks with only what was known before kickoff, including that week's injury report but not who actually played. A player projected who then sat out counts as zero. It compares the model with each player's recency-weighted average, given the same knowledge: the chance of playing, the starting QB and one kicker per team.
+`fantasygm backtest-nfl` projects past weeks with only what was known before kickoff, including that week's injury report but not who actually played. A player projected who then sat out counts as zero. It compares the model with each player's recency-weighted average, given the same knowledge: the chance of playing, the starting QB and one kicker per team.
 
 | 2025 and 2026 so far, weeks 4+, half PPR (6,276 player-games) | Model | Average |
 |---|---|---|
@@ -109,7 +109,7 @@ Things tried and left out because they didn't help in the backtest: shifting sna
 | Previous simulation (normal, guessed spreads) | 0.2240 | 8.6 points (its 92% favorites won 84%) |
 | Current simulation | 0.2233 | 4.1 points (its 84% favorites won 80%) |
 
-ESPN leagues blend the model 50/50 with ESPN's own projections. Each time the league loads, both projections are logged before kickoff (`.cache/projlog/`), and `tradesim compare-projections` scores them once games are final. It reports each one's error and the blend weight that would have done best.
+ESPN leagues blend the model 50/50 with ESPN's own projections. Each time the league loads, both projections are logged before kickoff (`.cache/projlog/`), and `fantasygm compare-projections` scores them once games are final. It reports each one's error and the blend weight that would have done best.
 
 Scoring rules the model doesn't project, such as yardage bonuses, first downs or yards-allowed tiers, are read from the league and listed in the web app, so they aren't silently ignored.
 
@@ -120,7 +120,7 @@ Scoring rules the model doesn't project, such as yardage bonuses, first downs or
 - **Minutes:** a fast recency-weighted average (half-life of two games) mixed 50/50 with a slower one (20 games). Roles change quickly, but single games are noisy. A game he left early and then missed the next games for counts as an injury exit, not a smaller role.
 - **Rates:** each stat per minute, recency-weighted and shrunk toward his position group (guard, forward, center) by its own amount. Shooting is split into attempts per minute and make percentage. Recent makes are shrunk toward his career percentage, which is shrunk toward his position's. Points come from makes (2 × FGM + 3PM + FTM), so they stay consistent with the shooting categories.
 
-`tradesim backtest-nba --seasons 2025` replays every game of a season in order and projects each one with only earlier games. Settings were tuned on 2023–24 and 2024–25, and 2025–26 was held out. The core model (usual minutes × rates, before game context) against the previous production blend:
+`fantasygm backtest-nba --seasons 2025` replays every game of a season in order and projects each one with only earlier games. Settings were tuned on 2023–24 and 2024–25, and 2025–26 was held out. The core model (usual minutes × rates, before game context) against the previous production blend:
 
 | 2025–26, held out | 9-cat error | Points-league error | Minutes error |
 |---|---|---|---|
@@ -144,7 +144,7 @@ On 2025–26, held out (context fit on the two seasons before), RMSE against the
 
 **The simulation** (`sports/nbasim.py`) plays each game box score by box score: minutes first (they miss by about 6 a game), then Poisson counts at the projected per-minute rates, then makes from attempts. A small weekly factor is shared by a player's games. Each game also has a chance he sits it: a healthy regular plays his next game about 95% of the time (90% on a back-to-back), and absences cluster, since injuries last. All of this was measured on past game logs.
 
-`tradesim backtest-nba` checks the resulting win probabilities. It builds synthetic weeks between random 10-player teams of real players and decides every category by what actually happened, seen from the week's start:
+`fantasygm backtest-nba` checks the resulting win probabilities. It builds synthetic weeks between random 10-player teams of real players and decides every category by what actually happened, seen from the week's start:
 
 | 2025–26 | Brier score | Worst calibration bin |
 |---|---|---|
@@ -165,7 +165,7 @@ Category and points leagues are both supported. Besides the nine standard catego
 
 Each suggestion says what it assumes (the scoring and the dropped player's role) and which categories it helps and costs. "Season impact" on any suggestion simulates the rest of the season with and without the move.
 
-`tradesim backtest-streams --sport basketball|football --seasons ...` replays past weeks: ten teams drafted from what was known at the week's start, the next best players as free agents, and each team's actual result with no moves, with the plan, and with a rule of thumb, against an opponent who stands pat.
+`fantasygm backtest-streams --sport basketball|football --seasons ...` replays past weeks: ten teams drafted from what was known at the week's start, the next best players as free agents, and each team's actual result with no moves, with the plan, and with a rule of thumb, against an opponent who stands pat.
 
 | Gain over standing pat, per team-week | Basketball (9-cat, 2024-25 and 2025-26, 460) | Football (2025 and 2026, 1,440) |
 |---|---|---|
@@ -177,22 +177,22 @@ In basketball the plan clearly beats the rule of thumb: timing and the categorie
 
 ### Injury news
 
-While the web app is open it reloads your platform leagues every 30 minutes (`TRADESIM_REFRESH_MINUTES`). nflverse's injury report and depth charts refresh on the same schedule. Each reload compares every player's status with the last load. Changes show up as injury news, with your team's first, and the page offers the updated odds.
+While the web app is open it reloads your platform leagues every 30 minutes (`FANTASYGM_REFRESH_MINUTES`). nflverse's injury report and depth charts refresh on the same schedule. Each reload compares every player's status with the last load. Changes show up as injury news, with your team's first, and the page offers the updated odds.
 
 ## Frontend development
 
 ```bash
-.venv/bin/tradesim serve --reload        # API on :8000, restarts on Python changes
+.venv/bin/fantasygm serve --reload        # API on :8000, restarts on Python changes
 cd frontend && npm run dev               # app on :5173 with hot reload, /api proxied to :8000
 ```
 
-The frontend is React + TypeScript (Vite) with no UI or chart libraries; charts are plain HTML/CSS. `npm run build` writes into `src/tradesim/web/static/`, which `tradesim serve` serves.
+The frontend is React + TypeScript (Vite) with no UI or chart libraries; charts are plain HTML/CSS. `npm run build` writes into `src/fantasygm/web/static/`, which `fantasygm serve` serves.
 
 ## Layout
 
 ```
 frontend/            React + TypeScript app (Vite)
-src/tradesim/
+src/fantasygm/
   models.py          Shared data model (League, Team, Player, Trade, ...)
   randomness.py      Per-player random streams (common random numbers)
   adapters/          yahoo.py, espn.py (both sports), sleeper.py (football): platform -> shared model
@@ -228,7 +228,7 @@ src/tradesim/
     store.py         Loaded leagues, cached baseline simulations, background jobs
     serialize.py     Engine objects -> JSON
   loader.py          Adapter + projections + sport module wiring, league cache
-  cli.py             The `tradesim` command (`tradesim serve` runs the web app)
+  cli.py             The `fantasygm` command (`fantasygm serve` runs the web app)
   demo.py            Demo leagues (real NBA players; synthetic football)
   fake.py            Synthetic leagues for tests
 ```

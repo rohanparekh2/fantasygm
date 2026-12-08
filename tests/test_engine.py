@@ -1,10 +1,10 @@
 import pytest
 
-from tradesim.engine import apply_trade, evaluate_trade, simulate_season
-from tradesim.engine.simulator import bracket_order
-from tradesim.fake import fake_basketball_league, fake_football_league
-from tradesim.models import Trade
-from tradesim.sports import BasketballModule, FootballModule, category_zscores
+from fantasygm.engine import apply_trade, evaluate_trade, simulate_season
+from fantasygm.engine.simulator import bracket_order
+from fantasygm.fake import fake_basketball_league, fake_football_league
+from fantasygm.models import Trade
+from fantasygm.sports import BasketballModule, FootballModule, category_zscores
 
 N = 300
 
@@ -72,10 +72,10 @@ def test_lopsided_trade_helps_the_receiving_team(nba):
 
 
 def test_playoffs_in_progress_use_real_seeds_and_results():
-    from tradesim.engine.week import matchup_outlook, no_matchup_reason
-    from tradesim.fake import fake_football_league
-    from tradesim.models import Matchup, Record
-    from tradesim.sports import FootballModule
+    from fantasygm.engine.week import matchup_outlook, no_matchup_reason
+    from fantasygm.fake import fake_football_league
+    from fantasygm.models import Matchup, Record
+    from fantasygm.sports import FootballModule
 
     league, proj = fake_football_league(seed=4)
     sport = FootballModule(proj)

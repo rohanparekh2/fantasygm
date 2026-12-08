@@ -2,17 +2,17 @@
 
 import pytest
 
-from tradesim.adapters.sleeper import SleeperAdapter, parse_brackets, parse_slots, playoff_seeds, to_player
-from tradesim.data import nfl as nfl_data
-from tradesim.data.nflavail import AvailabilityModel, platform_status
-from tradesim.data.nfl import (
+from fantasygm.adapters.sleeper import SleeperAdapter, parse_brackets, parse_slots, playoff_seeds, to_player
+from fantasygm.data import nfl as nfl_data
+from fantasygm.data.nflavail import AvailabilityModel, platform_status
+from fantasygm.data.nfl import (
     PLAYER_COLUMNS, TEAM_COLUMNS, NflProjections, defense_game_points, player_game_points, points_allowed_points,
     weighted_projection,
 )
-from tradesim.engine import simulate_season
-from tradesim.engine.week import matchup_outlook
-from tradesim.models import Player, Record, Sport
-from tradesim.sports import FootballModule
+from fantasygm.engine import simulate_season
+from fantasygm.engine.week import matchup_outlook
+from fantasygm.models import Player, Record, Sport
+from fantasygm.sports import FootballModule
 
 SEASON = 2026
 
@@ -296,7 +296,7 @@ def test_sleeper_parsers():
 
 
 def test_unmodeled_scoring_rules_are_listed():
-    from tradesim.data.nfl import unmodeled_rules
+    from fantasygm.data.nfl import unmodeled_rules
 
     scoring = {"rec": 1.0, "pass_yd": 0.04, "bonus_rec_yd_100": 3, "bonus_rush_yd_200": 0, "rush_fd": 0.5,
                "idp_tkl": 1, "yds_allow_0_100": 5, "pts_allow_0": 10, "pass_sack": -0.5}

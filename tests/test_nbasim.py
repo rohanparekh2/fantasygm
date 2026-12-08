@@ -4,12 +4,12 @@ from datetime import date, timedelta
 import numpy as np
 import pytest
 
-from tradesim.fake import fake_basketball_league
-from tradesim.models import ScoringType
-from tradesim.randomness import RandomSource
-from tradesim.sports import BasketballModule
-from tradesim.sports.basketball import EXTRA_CATEGORIES, NINE_CAT, category_zscores
-from tradesim.sports.nbasim import game_moments, play_chances, play_marginals, sample_week, week_moments
+from fantasygm.fake import fake_basketball_league
+from fantasygm.models import ScoringType
+from fantasygm.randomness import RandomSource
+from fantasygm.sports import BasketballModule
+from fantasygm.sports.basketball import EXTRA_CATEGORIES, NINE_CAT, category_zscores
+from fantasygm.sports.nbasim import game_moments, play_chances, play_marginals, sample_week, week_moments
 
 STAR = {"MIN": 34.0, "FGM": 8.5, "FGA": 18.0, "3PM": 2.5, "3PA": 7.0, "FTM": 5.0, "FTA": 6.0, "PTS": 24.5,
         "REB": 7.0, "OREB": 1.5, "DREB": 5.5, "AST": 6.5, "STL": 1.2, "BLK": 0.6, "TO": 3.0}
@@ -93,8 +93,8 @@ def test_extra_categories_simulate():
 
 
 def test_listed_out_days_drop_from_the_schedule():
-    from tradesim.data.nba import NbaProjections
-    from tradesim.models import Player, Sport
+    from fantasygm.data.nba import NbaProjections
+    from fantasygm.models import Player, Sport
 
     today = date(2026, 12, 7)
     proj = NbaProjections(2026, {10: (today, today + timedelta(days=6))})

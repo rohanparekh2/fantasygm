@@ -6,11 +6,11 @@ from dataclasses import replace
 import pytest
 from fastapi.testclient import TestClient
 
-from tradesim.config import Settings
-from tradesim.demo import demo_basketball, demo_football
-from tradesim.models import Platform, Sport
-from tradesim.web.app import create_app
-from tradesim.web.store import Source, Store
+from fantasygm.config import Settings
+from fantasygm.demo import demo_basketball, demo_football
+from fantasygm.models import Platform, Sport
+from fantasygm.web.app import create_app
+from fantasygm.web.store import Source, Store
 
 NO_CREDENTIALS = Settings(None, None, None, None)
 
@@ -123,7 +123,7 @@ def test_add_drop_and_pickups(client):
 def test_week_not_started_shows_no_live_stats():
     from datetime import timedelta
 
-    from tradesim.engine import matchup_outlook
+    from fantasygm.engine import matchup_outlook
 
     league, sport = demo_basketball(real_players=False)
     league.progress.as_of = league.week_dates[league.current_week][0]  # first day: nothing played

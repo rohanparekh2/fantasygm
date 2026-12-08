@@ -1,4 +1,4 @@
-// Typed client for the tradesim API (src/tradesim/web/app.py).
+// Typed client for the fantasygm API (src/fantasygm/web/app.py).
 
 export type Sport = "basketball" | "football";
 

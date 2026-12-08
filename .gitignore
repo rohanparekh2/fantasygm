@@ -13,5 +13,5 @@ __pycache__/
 
 # frontend (build output lands in the Python package; rebuild with `npm run build`)
 node_modules/
-src/tradesim/web/static/
+src/fantasygm/web/static/
 *.tsbuildinfo

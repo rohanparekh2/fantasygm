@@ -2,7 +2,7 @@
 
 from datetime import datetime, timedelta
 
-from tradesim.data.projlog import Projection, ProjectionLog, compare
+from fantasygm.data.projlog import Projection, ProjectionLog, compare
 
 NOW = datetime(2026, 12, 6, 9, 0)
 

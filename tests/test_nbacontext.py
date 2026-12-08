@@ -5,11 +5,11 @@ from datetime import date, timedelta
 import numpy as np
 import pytest
 
-from tradesim.data.nbacontext import (
+from fantasygm.data.nbacontext import (
     MAX_MINUTES, TEAM_MINUTES, Context, PlayerCtx, Replay, TeamGame, project_game, project_minutes,
 )
-from tradesim.data.nbalogs import GameRow
-from tradesim.data.nbamodel import RATES
+from fantasygm.data.nbalogs import GameRow
+from fantasygm.data.nbamodel import RATES
 
 N = len(RATES)
 

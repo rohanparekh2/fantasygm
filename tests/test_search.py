@@ -2,12 +2,12 @@ from datetime import date, timedelta
 
 import pytest
 
-from tradesim.data.static import StaticBasketballProjections
-from tradesim.engine import execute_trade, find_trades, screen_trades
-from tradesim.engine.search import _drop_padded
-from tradesim.fake import fake_basketball_league, fake_football_league
-from tradesim.models import Player, Sport, Team, Trade
-from tradesim.sports import BasketballModule, FootballModule
+from fantasygm.data.static import StaticBasketballProjections
+from fantasygm.engine import execute_trade, find_trades, screen_trades
+from fantasygm.engine.search import _drop_padded
+from fantasygm.fake import fake_basketball_league, fake_football_league
+from fantasygm.models import Player, Sport, Team, Trade
+from fantasygm.sports import BasketballModule, FootballModule
 
 
 @pytest.fixture(scope="module")
@@ -84,7 +84,7 @@ def test_padded_trades_are_dropped():
         def __init__(self, moves, score):
             self.trade, self.score = Trade(tuple(moves)), score
 
-    from tradesim.models import Move
+    from fantasygm.models import Move
     a, b, c = Move("a", "t0", "t1"), Move("b", "t1", "t0"), Move("c", "t0", "t1")
     simple, padded, better = Fake([a, b], 0.05), Fake([a, b, c], 0.052), Fake([b, c], 0.03)
     assert _drop_padded([padded, simple, better]) == [simple, better]

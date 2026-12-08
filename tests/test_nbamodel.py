@@ -4,8 +4,8 @@ from datetime import date, timedelta
 
 import pytest
 
-from tradesim.data.nbalogs import GameRow
-from tradesim.data.nbamodel import NbaModel, backtest
+from fantasygm.data.nbalogs import GameRow
+from fantasygm.data.nbamodel import NbaModel, backtest
 
 START = date(2025, 11, 1)
 

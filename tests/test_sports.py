@@ -1,10 +1,10 @@
 import pytest
 
-from tradesim.fake import fake_basketball_league, fake_football_league
-from tradesim.data.static import StaticBasketballProjections
-from tradesim.models import Player, Sport
-from tradesim.sports.basketball import NINE_CAT, category_zscores
-from tradesim.sports.football import optimal_lineup
+from fantasygm.fake import fake_basketball_league, fake_football_league
+from fantasygm.data.static import StaticBasketballProjections
+from fantasygm.models import Player, Sport
+from fantasygm.sports.basketball import NINE_CAT, category_zscores
+from fantasygm.sports.football import optimal_lineup
 
 
 def nba_player(pid):
@@ -41,9 +41,9 @@ def test_optimal_lineup_fills_flex_with_best_leftover():
 def test_week_in_progress_counts_what_is_already_scored():
     from datetime import timedelta
 
-    from tradesim.models import WeekProgress
-    from tradesim.randomness import RandomSource
-    from tradesim.sports import BasketballModule
+    from fantasygm.models import WeekProgress
+    from fantasygm.randomness import RandomSource
+    from fantasygm.sports import BasketballModule
 
     league, proj = fake_basketball_league(seed=2)
     sport = BasketballModule(proj)
@@ -66,9 +66,9 @@ def test_week_in_progress_counts_what_is_already_scored():
 
 
 def test_football_week_in_progress_uses_only_open_slots():
-    from tradesim.models import WeekProgress
-    from tradesim.randomness import RandomSource
-    from tradesim.sports import FootballModule
+    from fantasygm.models import WeekProgress
+    from fantasygm.randomness import RandomSource
+    from fantasygm.sports import FootballModule
 
     league, proj = fake_football_league(seed=2)
     sport = FootballModule(proj)

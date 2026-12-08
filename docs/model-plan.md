@@ -455,7 +455,7 @@ by box score from its projected line. Residuals on held-out seasons showed:
   (89.6% on the second night of a back-to-back). Absences cluster: after a missed game he plays
   the next only about half the time. Modeled as a two-state chain per week.
 
-Calibration test (`tradesim backtest-nba`): synthetic head-to-head weeks between random
+Calibration test (`fantasygm backtest-nba`): synthetic head-to-head weeks between random
 10-player teams of real players, every category decided by what actually happened, seen from
 the week's start (missed games count zero). Held-out 2025–26:
 
@@ -519,7 +519,7 @@ each piece is worth on 2024 (MAE when it alone is switched off, against 5.027):
 | Old (normal, guessed spreads) | 0.2271 | 5.6 points (its 84% favorites won 79%) |
 | New | 0.2256 | 1.0 point |
 
-With the final model, refit residuals and 300 matchups a week (`tradesim backtest-nfl --seasons
+With the final model, refit residuals and 300 matchups a week (`fantasygm backtest-nfl --seasons
 2025 2026`, 7,200 matchups), the old simulation scores Brier 0.2240 with an 8.6-point worst gap
 (its 92% favorites won 84%), the new one 0.2233 and 4.1 points (its 84% favorites won 80%, within
 two standard errors). The new one is still slightly overconfident on big favorites; worth
@@ -548,7 +548,7 @@ watching as the 2026 season fills in.
   the simulation's averages shouldn't take. The code stays for retesting with better
   lineman-quality data (pass-block grades, not snap shares).
 
-**M7 (add/drop and streaming): first pass done 2026-12-07** (`engine/streaming.py`, `tradesim
+**M7 (add/drop and streaming): first pass done 2026-12-07** (`engine/streaming.py`, `fantasygm
 streams`, the This week view).
 
 - **5.1 Churn:** recent pickups come from Yahoo's and ESPN's transaction feeds and Sleeper's
@@ -578,7 +578,7 @@ streams`, the This week view).
 Not yet checked against live leagues: the Yahoo and ESPN keys for pickup limits are from their
 API docs and libraries.
 
-**Streaming backtest** (`data/streamcalib.py`, `tradesim backtest-streams`), 2026-12-08. Each past
+**Streaming backtest** (`data/streamcalib.py`, `fantasygm backtest-streams`), 2026-12-08. Each past
 week, ten teams are drafted from what was known at the week's start, the next best players are
 free agents, and every team plays its real opponent (who stands pat) four ways. Each version is
 scored by what actually happened, with the same lineup rules. ± is one standard error.
@@ -614,7 +614,7 @@ Caveats: synthetic leagues (basketball lineups are ten UTIL spots, rosters draft
 healthy players only); in basketball, a starter who sits scores zero rather than being benched.
 
 **M1 (foundation): done.** The realistic harness with RMSE, bias and calibration bands;
-projection logging against ESPN with `tradesim compare-projections`; unmodeled scoring rules
+projection logging against ESPN with `fantasygm compare-projections`; unmodeled scoring rules
 listed per league; basketball backtests (M3–M5); and `LeagueRules` (pickup limits and rules,
 added with M7).
 

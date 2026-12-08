@@ -4,9 +4,9 @@ from datetime import date
 
 import pytest
 
-from tradesim.data import nfl, nflmodel
-from tradesim.data.nfl import EXPECTED_COLUMNS, PLAYER_COLUMNS, TEAM_COLUMNS
-from tradesim.data.nflmodel import NflModel, game_wind, project_week
+from fantasygm.data import nfl, nflmodel
+from fantasygm.data.nfl import EXPECTED_COLUMNS, PLAYER_COLUMNS, TEAM_COLUMNS
+from fantasygm.data.nflmodel import NflModel, game_wind, project_week
 
 SEASON = 2025
 WEEKS = range(1, 7)

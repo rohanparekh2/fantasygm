@@ -1,9 +1,9 @@
 import numpy as np
 
-from tradesim.ids.crosswalk import normalize_name
-from tradesim.models import ScoringType
-from tradesim.sports.basketball import NINE_CAT
-from tradesim.sports.scoring import score_categories, score_points
+from fantasygm.ids.crosswalk import normalize_name
+from fantasygm.models import ScoringType
+from fantasygm.sports.basketball import NINE_CAT
+from fantasygm.sports.scoring import score_categories, score_points
 
 
 def week(**stats):

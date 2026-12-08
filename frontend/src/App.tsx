@@ -59,7 +59,7 @@ export default function App() {
   };
 
   const selectMe = (id: string) => {
-    if (leagueKey) localStorage.setItem(`tradesim:me:${leagueKey}`, id);
+    if (leagueKey) localStorage.setItem(`fantasygm:me:${leagueKey}`, id);
     setFinder(null);
     setPickups(null);
     setUrl({ me: id, partner: url.partner === id ? null : url.partner, give: [], get: [], add: null, drop: null });
@@ -74,7 +74,7 @@ export default function App() {
     <div className="app">
       <header className="topbar">
         <div className="topbar-inner">
-          <a className="brand" href="/" aria-label="tradesim home">
+          <a className="brand" href="/" aria-label="fantasygm home">
             <span className="brand-mark" aria-hidden>
               <svg viewBox="0 0 32 32" width="28" height="28">
                 <rect width="32" height="32" rx="8" fill="var(--accent)" />
@@ -82,7 +82,7 @@ export default function App() {
                   strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             </span>
-            <span className="brand-name">tradesim</span>
+            <span className="brand-name">fantasygm</span>
           </a>
 
           <div className="pickers">
@@ -289,7 +289,7 @@ const sortUpdates = (list: PlayerUpdate[], me: string) =>
 function pickMe(league: League | null, fromUrl: string | null): string | null {
   if (!league) return null;
   const ids = new Set(league.teams.map((t) => t.id));
-  const stored = localStorage.getItem(`tradesim:me:${league.key}`);
+  const stored = localStorage.getItem(`fantasygm:me:${league.key}`);
   for (const id of [fromUrl, stored, league.my_team_id, league.teams[0]?.id]) {
     if (id && ids.has(id)) return id;
   }
