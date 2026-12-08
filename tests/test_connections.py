@@ -93,3 +93,64 @@ def test_sleeper_league_lookup(client):
     with mock.patch("requests.get", fake_get):
         assert api.get("/api/sleeper/leagues?username=rohan").json() == [{"id": "1180", "name": "Dynasty", "teams": 12}]
         assert api.get("/api/sleeper/leagues?username=nobody").status_code == 404
+
+
+class _Cookie:
+    def __init__(self, name, value):
+        self.name, self.value = name, value
+
+
+class _FakeBrowsers:
+    """Stands in for browser_cookie3: Chrome's Keychain is locked, Safari has no ESPN login,
+    Firefox has one (its SWID without braces)."""
+
+    def chrome(self, cookie_file=None, domain_name=""):
+        raise RuntimeError("Unable to get key for cookie decryption: Chrome Safe Storage")
+
+    def safari(self, cookie_file=None, domain_name=""):
+        return [_Cookie("other", "x")]
+
+    def firefox(self, cookie_file=None, domain_name=""):
+        assert domain_name == "espn.com"
+        return [_Cookie("espn_s2", "AEabc"), _Cookie("SWID", "1234-ABCD")]
+
+    def edge(self, cookie_file=None, domain_name=""):
+        raise FileNotFoundError("not installed")
+
+
+def test_espn_browser_cookies_takes_first_logged_in_browser(tmp_path):
+    got = connections.espn_browser_cookies(_FakeBrowsers(), home=tmp_path)
+    assert got == {"browser": "Firefox", "espn_s2": "AEabc", "swid": "{1234-ABCD}"}
+
+
+def test_espn_browser_cookies_says_what_it_tried(tmp_path):
+    browsers = _FakeBrowsers()
+    browsers.firefox = lambda cookie_file=None, domain_name="": []
+    with pytest.raises(ValueError) as e:
+        connections.espn_browser_cookies(browsers, home=tmp_path)
+    msg = str(e.value)
+    assert "Checked Safari, Firefox" in msg and "Keychain" in msg and "Edge" not in msg
+
+
+def test_espn_browser_cookies_searches_every_chrome_profile(tmp_path):
+    for profile in ("Default", "Profile 2"):
+        (tmp_path / "Library/Application Support/Google/Chrome" / profile).mkdir(parents=True)
+        (tmp_path / "Library/Application Support/Google/Chrome" / profile / "Cookies").touch()
+    browsers, seen = _FakeBrowsers(), []
+
+    def chrome(cookie_file=None, domain_name=""):
+        seen.append(cookie_file)
+        return [_Cookie("espn_s2", "s2"), _Cookie("SWID", "{9}")] if "Profile 2" in cookie_file else []
+    browsers.chrome = chrome
+    got = connections.espn_browser_cookies(browsers, home=tmp_path)
+    assert got["browser"] == "Chrome" and got["swid"] == "{9}" and len(seen) == 2
+
+
+def test_browser_cookie_import_only_from_localhost():
+    app = create_app(Store([], NO_CREDENTIALS))
+    fake = {"browser": "Chrome", "espn_s2": "s2", "swid": "{1}"}
+    with mock.patch.object(connections, "espn_browser_cookies", return_value=fake):
+        assert TestClient(app, base_url="http://127.0.0.1:8000").post("/api/espn/browser-cookies").json() == fake
+        assert TestClient(app, base_url="http://localhost:8000").post("/api/espn/browser-cookies").status_code == 200
+        assert TestClient(app, base_url="http://evil.example:8000").post("/api/espn/browser-cookies").status_code == 403
+        assert TestClient(app, base_url="http://127.0.0.1:8000").get("/api/espn/browser-cookies").status_code in (404, 405)

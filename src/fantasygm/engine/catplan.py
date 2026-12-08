@@ -15,8 +15,12 @@ that category is worth, with his games in the playoff weeks counting toward the 
 measured against the best free agent. (On 300 random pickups and trades in the demo league, the
 difference in fit predicted the simulated change in odds with r = 0.9 and a slope near 1.) A
 player who fits you better than his overall value suggests is a target; one of yours who fits you
-worse is worth more to someone else. The best pickups and trades from that screen are then
-simulated in full, like any other move.
+worse is worth more to someone else.
+
+Moves: fit picks the players to try (free agents and targets who fit, your players who fit worst
+for their value), and the general screen behind pickups and the trade finder (the change in weekly
+strength) picks which of those moves to simulate in full. On random moves that screen ranks
+simulated value better than fit does (rank correlation 0.95 against 0.86).
 """
 
 from __future__ import annotations
@@ -191,7 +195,7 @@ def category_plan(
     trades: list[TradeSuggestion] = []
     if verify and not note:
         by_id = {f.player.id: f for f in fits}
-        pickup_pairs = _pickup_pairs(league, sport, keep, by_id, verify)
+        pickup_pairs = _pickup_pairs(league, sport, me, keep, by_id, verify)
         trade_cands = _trade_candidates(league, sport, me, keep, fits, by_id, verify)
         total, done = len(pickup_pairs) + len(trade_cands), 0
         for add, drop in pickup_pairs:
@@ -434,28 +438,51 @@ def _fits(league: League, sport, me: Team, cats, per_unit, playoff: set[int]) ->
             for p, tid, f, v, helps in rows]
 
 
-def _pickup_pairs(league, sport, keep: list[Fit], by_id, k: int) -> list[tuple[Player, Player]]:
-    """Free agents who fit, each with the drops that fit the team least."""
-    drops = [f.player for f in sorted(keep, key=lambda f: f.fit)[:3]]
-    adds = sorted((by_id[p.id] for p in league.free_agents if p.id in by_id), key=lambda f: f.fit, reverse=True)
-    pairs = sorted(
-        ((a.fit - by_id[d.id].fit, a.player, d) for a in adds[:12] for d in drops if a.fit > by_id[d.id].fit),
-        key=lambda x: x[0], reverse=True,
-    )
-    out, per_add = [], {}
-    for _, add, drop in pairs:
-        if per_add.get(add.id, 0) < 2:
-            out.append((add, drop))
-            per_add[add.id] = per_add.get(add.id, 0) + 1
+def _ranked(scored: list[tuple[float, str, object]], per_key: int, k: int) -> list:
+    """The k best by screen score, at most per_key for each key (a pickup, a partner)."""
+    out, seen = [], {}
+    for _, key, item in sorted(scored, key=lambda x: x[0], reverse=True):
+        if seen.get(key, 0) < per_key:
+            out.append(item)
+            seen[key] = seen.get(key, 0) + 1
         if len(out) >= k:
             break
     return out
 
 
+def _pickup_pairs(league, sport, me: Team, keep: list[Fit], by_id, k: int) -> list[tuple[Player, Player]]:
+    """Free agents who fit (and the best by overall value), each with the drops that fit the team
+    least or are out: ranked by the general screen (the change in weekly strength), which ranks
+    moves better than fit's straight line."""
+    from fantasygm.engine.moves import execute_add_drop
+    from fantasygm.engine.week import drop_candidates
+
+    free = [by_id[p.id] for p in league.free_agents if p.id in by_id]
+    adds = {f.player.id: f.player for f in sorted(free, key=lambda f: f.fit, reverse=True)[:12]}
+    for p in sorted((f.player for f in free), key=lambda p: sport.player_value(p, league), reverse=True)[:6]:
+        adds.setdefault(p.id, p)
+    drops = {f.player.id: f.player for f in sorted((f for f in keep if not f.player.injured_slot), key=lambda f: f.fit)[:3]}
+    for p in drop_candidates(league, sport, me, 3):
+        drops.setdefault(p.id, p)
+
+    moments = {t.id: sport.week_moments(t, league) for t in league.teams}
+    base = sport.strength(me, league, moments)
+    scored = []
+    for add in adds.values():
+        for drop in drops.values():
+            after = execute_add_drop(league, me.id, add.id, drop.id)
+            mine = sport.week_moments(after.team(me.id), after)
+            gain = sport.strength(after.team(me.id), after, {**moments, me.id: mine}) - base
+            if gain > 0:
+                scored.append((gain, add.id, (add, drop)))
+    return _ranked(scored, 2, k)
+
+
 def _trade_candidates(league, sport, me: Team, keep: list[Fit], fits: list[Fit], by_id, k: int) -> list[Trade]:
-    """One-for-one and two-for-one deals that move the team toward players who fit it: giving the
-    players who fit it least for their value, getting those who fit it most, where the partner
-    gives up no player value beyond the usual tolerance and gets no weaker."""
+    """One-for-one and two-for-one deals toward players who fit: giving the players who fit the
+    team least for their value, getting those who fit it most. Kept where the partner gives up no
+    player value beyond the usual tolerance and gets no weaker, and ranked by the general screen
+    (the change in the team's weekly strength)."""
     from fantasygm.engine.search import _value_spread
 
     value = {p.id: sport.player_value(p, league) for p in league.all_players}
@@ -470,31 +497,17 @@ def _trade_candidates(league, sport, me: Team, keep: list[Fit], fits: list[Fit],
         if partner.id == me.id:
             continue
         wanted = sorted((f for f in fits if f.team_id == partner.id and f.fit > 0), key=lambda f: f.surplus,
-                        reverse=True)[:3]
+                        reverse=True)[:4]
         for get in wanted:
             for give in gives:
                 if sum(value[p.id] for p in give) - value[get.player.id] < -tolerance:
                     continue
                 trade = Trade.two_team(me.id, [p.id for p in give], partner.id, [get.player.id])
-                after, adjustments = execute_trade(league, trade, sport)
-                gained = get.fit - sum(by_id[p.id].fit for p in give if p.id in by_id)
-                for adj in adjustments:
-                    if adj.team_id == me.id:
-                        gained += sum(by_id[p.id].fit for p in adj.added if p.id in by_id)
-                        gained -= sum(by_id[p.id].fit for p in adj.dropped if p.id in by_id)
-                if gained <= 0:
-                    continue
+                after, _ = execute_trade(league, trade, sport)
                 after_moments = {**moments, partner.id: sport.week_moments(after.team(partner.id), after),
                                  me.id: sport.week_moments(after.team(me.id), after)}
-                if sport.strength(after.team(partner.id), after, after_moments) < strength[partner.id]:
+                gain = sport.strength(after.team(me.id), after, after_moments) - strength[me.id]
+                if gain <= 0 or sport.strength(after.team(partner.id), after, after_moments) < strength[partner.id]:
                     continue
-                scored.append((gained, partner.id, trade))
-    scored.sort(key=lambda x: x[0], reverse=True)
-    out, per_partner = [], {}
-    for _, pid, trade in scored:
-        if per_partner.get(pid, 0) < 2:
-            out.append(trade)
-            per_partner[pid] = per_partner.get(pid, 0) + 1
-        if len(out) >= k:
-            break
-    return out
+                scored.append((gain, partner.id, trade))
+    return _ranked(scored, 2, k)

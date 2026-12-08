@@ -105,3 +105,69 @@ def sleeper_leagues(username: str, season: int) -> list[dict]:
     leagues.raise_for_status()
     return [{"id": lg["league_id"], "name": lg.get("name") or lg["league_id"], "teams": lg.get("total_rosters")}
             for lg in leagues.json() or []]
+
+
+# Browsers to look in for an ESPN login, in order: (name, browser_cookie3 loader, macOS profile folder).
+BROWSERS = (
+    ("Chrome", "chrome", "Google/Chrome"),
+    ("Safari", "safari", None),
+    ("Firefox", "firefox", None),
+    ("Edge", "edge", "Microsoft Edge"),
+    ("Brave", "brave", "BraveSoftware/Brave-Browser"),
+    ("Arc", "arc", "Arc/User Data"),
+)
+
+
+def espn_browser_cookies(loaders=None, home: Path | None = None) -> dict:
+    """ESPN's espn_s2 and SWID from the first browser on this computer that is logged in to espn.com.
+
+    Reads the browsers' own cookie stores (browser_cookie3); macOS asks once for Keychain access to
+    Chromium browsers' cookies. Every profile of a Chromium browser is searched on macOS, not just the
+    default one. Raises ValueError saying what was tried when no browser has both cookies.
+    """
+    if loaders is None:
+        try:
+            import browser_cookie3 as loaders
+        except ImportError:
+            raise ValueError("Importing needs the browser_cookie3 package: pip install -e '.[espn]'") from None
+    home = home or Path.home()
+    checked, problems = [], []
+    for name, fn, mac_dir in BROWSERS:
+        loader = getattr(loaders, fn, None)
+        if loader is None:
+            continue
+        files = sorted((home / "Library/Application Support" / mac_dir).glob("*/Cookies")) if mac_dir else []
+        for cookie_file in files or [None]:
+            try:
+                jar = loader(cookie_file=str(cookie_file) if cookie_file else None, domain_name="espn.com")
+            except Exception as e:  # not installed, no profile, Keychain denied, Safari without disk access
+                if not _missing(e):
+                    problems.append(f"{name}: {_reason(name, e)}")
+                continue
+            found = {c.name: c.value for c in jar if c.name in ("espn_s2", "SWID") and c.value}
+            if "espn_s2" in found and "SWID" in found:
+                swid = found["SWID"] if found["SWID"].startswith("{") else "{" + found["SWID"].strip("{}") + "}"
+                return {"browser": name, "espn_s2": found["espn_s2"], "swid": swid}
+            checked.append(name)
+    seen = sorted(set(checked), key=checked.index)
+    msg = (f"Checked {', '.join(seen)} but none is logged in to espn.com. Log in to ESPN there, then try again."
+           if seen else "Couldn't find a browser with ESPN cookies on this computer.")
+    if problems:
+        msg += " Couldn't read " + "; ".join(dict.fromkeys(problems)) + "."
+    raise ValueError(msg)
+
+
+def _missing(e: Exception) -> bool:
+    """The browser isn't installed or has no cookie store: not worth reporting."""
+    text = str(e).lower()
+    return isinstance(e, FileNotFoundError) or "could not find" in text or "not found" in text or "no such file" in text
+
+
+def _reason(browser: str, e: Exception) -> str:
+    if isinstance(e, PermissionError) or "operation not permitted" in str(e).lower():
+        if browser == "Safari":
+            return "Safari's cookies need Full Disk Access for your terminal (System Settings → Privacy & Security)"
+        return "permission denied"
+    if "keychain" in str(e).lower() or "safe storage" in str(e).lower():
+        return "Keychain access was denied (click Always Allow when macOS asks)"
+    return str(e).splitlines()[0][:160] if str(e) else type(e).__name__

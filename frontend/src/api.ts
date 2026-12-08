@@ -190,6 +190,10 @@ export interface StreamPlan {
   rules: string;
   note: string | null;
   replaceable: Player[];
+  /** What `score` measures: title odds (football), chance to win the weeks, or categories. */
+  objective: "title" | "win" | "categories";
+  /** Football, by title odds: what winning each week ahead is worth. */
+  stakes: { week: number; worth: number }[];
 }
 
 export interface LineupPick {
@@ -346,6 +350,7 @@ export const api = {
   disconnect: (key: string) => request<{ ok: boolean }>(`/sources/${key}`, { method: "DELETE" }),
   sleeperLeagues: (username: string) =>
     request<{ id: string; name: string; teams: number | null }[]>(`/sleeper/leagues?username=${encodeURIComponent(username)}`),
+  espnBrowserCookies: () => post<{ browser: string; espn_s2: string; swid: string }>("/espn/browser-cookies", {}),
   yahooAuth: () => request<YahooAuth>("/auth/yahoo"),
   yahooLogin: (code: string) => post<YahooAuth>("/auth/yahoo", { code }),
 };

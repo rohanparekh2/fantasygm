@@ -2,7 +2,7 @@ import { api, type League } from "../api";
 import { pct, record } from "../format";
 import { useAsync } from "../hooks";
 import { Meter } from "./charts";
-import { ErrorCard, Loading, Section } from "./common";
+import { ErrorCard, Loading, Section, TeamAvatar } from "./common";
 
 export function Standings({ league, me, onTeam }: { league: League; me: string; onTeam: (id: string) => void }) {
   const outlook = useAsync(() => api.outlook(league.key), [league.key]);
@@ -21,10 +21,10 @@ export function Standings({ league, me, onTeam }: { league: League; me: string; 
     <>
       <div className="hero">
         <div className="hero-main">
-          <div className="eyebrow">{byId[me].name}: chance to win the league</div>
+          <div className="eyebrow">Chance to win the league</div>
           <div className="hero-figure">{pct(mine.title_odds)}</div>
-          <div className="muted">
-            {ordinal(rank)} best odds in the league · {pct(mine.playoff_odds, 0)} to make the playoffs
+          <div className="hero-sub">
+            <span className="rank-chip">{ordinal(rank)}</span> best odds of {rows.length} teams
           </div>
         </div>
         <div className="tiles">
@@ -35,7 +35,7 @@ export function Standings({ league, me, onTeam }: { league: League; me: string; 
         </div>
       </div>
 
-      <Section title="League odds" sub={`From ${outlook.data.n_sims.toLocaleString()} simulations of the rest of the regular season and the playoffs.`}>
+      <Section title="Power rankings" sub={`Ranked by title odds, from ${outlook.data.n_sims.toLocaleString()} simulations of the rest of the regular season and the playoffs. Highlighted ranks: more likely than not to make the playoffs.`}>
         <div className="table-wrap">
           <table className="table standings">
             <thead>
@@ -55,11 +55,16 @@ export function Standings({ league, me, onTeam }: { league: League; me: string; 
                   <tr key={r.team_id} className={`clickable ${r.team_id === me ? "row-me" : ""}`}
                     onClick={() => onTeam(r.team_id)} tabIndex={0}
                     onKeyDown={(e) => e.key === "Enter" && onTeam(r.team_id)}>
-                    <td className="num muted">{i + 1}</td>
+                    <td className={`num rank-cell ${r.playoff_odds >= 0.5 ? "in" : ""}`}>{i + 1}</td>
                     <td>
-                      <span className="team-name">{t.name}</span>
-                      {r.team_id === me && <span className="pill small">You</span>}
-                      {t.manager && <span className="pn-sub">{t.manager}</span>}
+                      <span className="team-cell">
+                        <TeamAvatar id={t.id} name={t.name} size={30} />
+                        <span>
+                          <span className="team-name">{t.name}</span>
+                          {r.team_id === me && <span className="pill small">You</span>}
+                          {t.manager && <span className="pn-sub">{t.manager}</span>}
+                        </span>
+                      </span>
                     </td>
                     <td className="num">{record(t.record)}</td>
                     <td className="num">{r.expected_wins.toFixed(1)}</td>

@@ -127,20 +127,84 @@ def test_football_games_already_over_dont_count():
     assert sport.week_points(fa_k, 11, league) is not None
 
 
-def test_playoff_weeks_count_by_the_chance_of_still_playing():
+def test_playoff_weeks_count_by_the_chance_of_playing_them():
     league, sport, k, fa_k = _football(week=15)  # first playoff round (14 regular weeks)
-    league.playoff_seeds = {t.id: i + 1 for i, t in enumerate(league.teams[:6])}
+    league.playoff_seeds = {t.id: i + 1 for i, t in enumerate(league.teams[:6])}  # t0: 1 seed, a bye
     sport.projections.weekly_stats[fa_k.id]["FPTS"] *= 1.6  # a clearly better kicker
+    plan = stream_plan(league, sport, "t0", n_sims=1000, objective="win")
+    o = next(o for o in plan.options if o.add == fa_k)
+    # The bye week doesn't count; the semifinal is certain; the final only if he wins the semifinal.
+    assert [w for w, _ in o.weeks] == [16, 17]
+    assert o.total < sum(c for _, c in o.weeks)
+    assert any("Week 15 doesn't count" in r for r in o.reasons)
+    assert any("Week 17 (playoffs," in r and "you play" in r for r in o.reasons)
+
+
+def test_last_regular_week_looks_ahead_into_the_playoffs():
+    from fantasygm.engine.streaming import week_stakes
+
+    league, sport, k, fa_k = _football(week=14)  # the last regular-season week
+    sport.projections.weekly_stats[fa_k.id]["FPTS"] *= 1.6
+    meetings = week_stakes(league, sport, "t0", 500, 0).meetings
+    assert sorted(meetings) == [15, 16]  # three weeks: 14 and the first two playoff weeks
+    playing = {w: sum(m.values()) for w, m in meetings.items()}
+    assert 0 <= playing[16] <= 1 and all(0 <= c <= 1 for c in playing.values())
+    o = next(o for o in stream_plan(league, sport, "t0", n_sims=500).options if o.add == fa_k)
+    assert o.weeks[0][0] == 14 and all(w in (14, 15, 16) for w, _ in o.weeks)
+
+
+def test_a_team_out_of_the_playoffs_only_counts_the_regular_season():
+    from fantasygm.engine.streaming import week_stakes
+
+    league, sport, k, fa_k = _football(week=14)
+    # t0 has lost every game and everyone else has won them: no way into a 6-team playoff.
+    from fantasygm.models import Record
+
+    for t in league.teams:
+        league.records[t.id] = Record(0.0, 13.0) if t.id == "t0" else Record(13.0, 0.0)
+    stakes = week_stakes(league, sport, "t0", 500, 0)
+    assert all(sum(m.values()) == 0 for m in stakes.meetings.values())
+    # No title to play for: pickups go by the chance to win this week instead.
+    assert stakes.objective == "win" and stakes.fallback
+    sport.projections.weekly_stats[fa_k.id]["FPTS"] *= 1.6
+    plan = stream_plan(league, sport, "t0", n_sims=500)
+    o = next(o for o in plan.options if o.add == fa_k)
+    assert plan.objective == "win" and [w for w, _ in o.weeks] == [14]
+    assert any("title odds are too low" in r for r in o.reasons)
+
+
+def test_weeks_count_by_what_winning_them_is_worth_to_the_title():
+    from fantasygm.engine.streaming import week_stakes
+    from fantasygm.models import Record
+
+    league, sport, k, fa_k = _football(week=14)
+    # t0 has clinched the 1 seed (and its bye) whatever happens in week 14.
+    for i, t in enumerate(league.teams):
+        league.records[t.id] = Record(13.0, 0.0) if t.id == "t0" else Record(6.0 + i % 3, 7.0 - i % 3)
+    stakes = week_stakes(league, sport, "t0", 1000, 0)
+    assert stakes.objective == "title"
+    assert stakes.weight[14] == pytest.approx(0.0, abs=1e-9)  # decides nothing
+    assert stakes.skipped == [15] and stakes.weight[16] > 0.2  # the bye, then a semifinal
+    sport.projections.weekly_stats[fa_k.id]["FPTS"] *= 1.6
     plan = stream_plan(league, sport, "t0", n_sims=1000)
     o = next(o for o in plan.options if o.add == fa_k)
-    weeks = [w for w, _ in o.weeks]
-    assert weeks == [w for w in league.playoff_weeks() if w >= 15]
-    # Each later week's gain is discounted by the chance of getting there.
-    assert o.total < sum(c for _, c in o.weeks)
-    assert any("still alive" in r for r in o.reasons)
+    assert plan.objective == "title" and plan.stakes == stakes.weight
+    # The total is each week's change in the chance to win times what that week is worth.
+    assert o.total == pytest.approx(sum(c * stakes.weight[w] for w, c in o.weeks))
+    assert any("A win that week is worth" in r for r in o.reasons)
 
 
-# --- Leverage ---
+def test_forcing_a_week_moves_title_odds_the_right_way():
+    from fantasygm.engine.simulator import SampleCache, simulate_season
+
+    league, sport, k, fa_k = _football(week=12)
+    cache = SampleCache()
+    odds = {w: [simulate_season(league, sport, 1000, 0, cache, track="t0", force=(w, won)).teams["t0"].title_odds
+                for won in (True, False)] for w in (12, 15)}
+    assert odds[12][0] > odds[12][1] and odds[15][0] > odds[15][1] == 0.0  # a playoff loss ends it
+    with pytest.raises(ValueError):
+        simulate_season(league, sport, 100, 0, force=(12, True))  # needs a tracked team
+
 
 def test_leverage_is_highest_for_the_deciding_category():
     rng = np.random.default_rng(0)
@@ -181,6 +245,10 @@ def test_espn_rules():
     rules = espn_rules(raw, 14, [act])
     assert rules.adds_per_week == 7 and rules.adds_per_season is None and rules.add_delay_days == 0
     assert rules.adds_left("3") == 5 and rules.recent_adds["3"][0][0] == "espn:99"
+    # espn-api 1.0 actions carry a fourth item (FAAB bid in football, position in basketball).
+    act4 = SimpleNamespace(date=1765000000000, actions=[(SimpleNamespace(team_id=3), "WAIVER ADDED",
+                                                         SimpleNamespace(playerId=7), 12)])
+    assert [pid for pid, _ in espn_rules(raw, 14, [act4]).recent_adds["3"]] == ["espn:7"]
 
 
 def test_sleeper_transactions():
@@ -240,3 +308,53 @@ def test_nba_week_projections_give_play_chances_by_game():
     first, second = proj.game_line(p, mon), proj.game_line(p, mon + timedelta(days=1))
     assert first["PTS"] == 20.0 and first["P_PLAY"] > second["P_PLAY"]  # later and on a back-to-back
     assert proj.game_line(p, mon + timedelta(days=3)) is None
+
+
+def test_players_in_ir_slots_are_never_dropped():
+    from fantasygm.engine import execute_add_drop
+    from fantasygm.engine.week import drop_candidates
+
+    league, sport, k, fa_k = _football()
+    me = league.team("t0")
+    hurt = min(me.roster, key=lambda p: sport.player_value(p, league))  # otherwise the first drop
+    hurt.injured_slot, hurt.out_until_week = True, 18
+    assert hurt not in replaceable_players(league, sport, me)
+    assert hurt not in drop_candidates(league, sport, me, 4)
+    assert all(o.drop != hurt for o in stream_plan(league, sport, "t0", n_sims=500).options)
+    with pytest.raises(ValueError, match="injured-reserve"):
+        execute_add_drop(league, "t0", fa_k.id, hurt.id)
+
+
+def test_kicker_pickup_replaces_your_kicker():
+    league, sport, k, fa_k = _football(week=12)  # his bye (week 11) is behind him
+    sport.projections.weekly_stats[fa_k.id]["FPTS"] *= 1.6
+    o = next(o for o in stream_plan(league, sport, "t0", n_sims=500).options if o.add == fa_k)
+    assert o.drop == k
+
+
+def test_can_drop_swaps_kickers_and_defenses_like_for_like():
+    from fantasygm.engine.week import can_drop
+    from fantasygm.models import Team
+
+    dst = Player("d1", "Bills D/ST", Sport.FOOTBALL, ("DST",))
+    rb = Player("r1", "Bench RB", Sport.FOOTBALL, ("RB",))
+    fa = Player("d2", "Browns D/ST", Sport.FOOTBALL, ("DST",))
+    team = Team("t", "T", [dst, rb])
+    assert can_drop(team, fa, dst, lambda p: True)
+    assert not can_drop(team, fa, rb, lambda p: True)  # you'd carry two defenses
+    assert can_drop(team, fa, rb, lambda p: p is not dst)  # yours has a bye: cover it
+    assert can_drop(team, Player("w", "WR", Sport.FOOTBALL, ("WR",)), rb, lambda p: True)
+
+
+def test_equal_drops_keep_the_more_valuable_player():
+    from fantasygm.engine.streaming import StreamOption, _best_per_add
+
+    add = Player("a", "Stream", Sport.FOOTBALL, ("DST",))
+    bench_rb = Player("rb", "Bench RB", Sport.FOOTBALL, ("RB",))
+    old_dst = Player("d", "Old D", Sport.FOOTBALL, ("DST",))
+    value = {"rb": 9.3, "d": 6.2}
+    opt = lambda drop, total: StreamOption(add, drop, None, total, 0.0, [], total=total)
+    # Same gain this week (within TIE): the less valuable player goes.
+    assert _best_per_add([opt(bench_rb, 0.0135), opt(old_dst, 0.0120)], lambda p: value[p.id])[0].drop == old_dst
+    # A clearly better move still wins.
+    assert _best_per_add([opt(bench_rb, 0.05), opt(old_dst, 0.01)], lambda p: value[p.id])[0].drop == bench_rb

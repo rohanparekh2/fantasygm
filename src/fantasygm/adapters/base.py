@@ -46,6 +46,11 @@ WEEKS_OUT = {
 INJURED_SLOTS = {"IL": 2, "IL+": 2, "IR": 4}
 
 
+def in_injured_slot(slot: str | None) -> bool:
+    """Whether a roster slot is an injury slot (IR, IL, IL+), which doesn't count toward the roster limit."""
+    return (slot or "") in INJURED_SLOTS
+
+
 def out_until_week(status: str | None, slot: str | None, current_week: int) -> int | None:
     """First week the player is expected to play again, or None if available now."""
     weeks = max(WEEKS_OUT.get((status or "").upper(), 0), INJURED_SLOTS.get(slot or "", 0))

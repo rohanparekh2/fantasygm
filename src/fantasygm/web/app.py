@@ -182,6 +182,18 @@ def create_app(store: Store | None = None) -> FastAPI:
         except ValueError as e:
             raise HTTPException(404, str(e)) from None
 
+    @app.post("/api/espn/browser-cookies")
+    def espn_browser_cookies(request: Request):
+        """Read the ESPN login from this computer's browsers. POST, so other sites can't trigger it
+        cross-origin, and only for requests addressed to localhost, so DNS rebinding can't either."""
+        host = (request.headers.get("host") or "").rsplit(":", 1)[0].strip("[]")
+        if host not in ("127.0.0.1", "localhost", "::1"):
+            raise HTTPException(403, "Importing browser cookies only works when the app is opened at localhost.")
+        try:
+            return connections.espn_browser_cookies()
+        except ValueError as e:
+            raise HTTPException(404, str(e)) from None
+
     @app.get("/api/leagues/{key}")
     def league(key: str, refresh: bool = False):
         ll = loaded(key, refresh)

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
-import { ApiError, api, type League, type PlayerUpdate } from "./api";
-import { useAsync, useUrlState, type Tab } from "./hooks";
-import { ErrorCard, Loading } from "./components/common";
+import { ApiError, api, type League, type PlayerUpdate, type TeamSummary } from "./api";
+import { useAsync, useUrlState, type Tab, type UrlState } from "./hooks";
+import { ErrorCard, Loading, TeamAvatar } from "./components/common";
+import { record } from "./format";
 import { ConnectLeague } from "./components/ConnectLeague";
 import { LoginPanel } from "./components/LoginPanel";
 import { Standings } from "./components/Standings";
@@ -21,8 +22,6 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "trade", label: "Trade builder" },
   { id: "finder", label: "Trade finder" },
 ];
-
-const CONNECT = "__connect__";
 
 /** The season plan prices categories, so it needs a category league. */
 const hasPlan = (l: League | null | undefined) => !!l && l.sport === "basketball" && l.scoring_type !== "h2h_points";
@@ -77,51 +76,85 @@ export default function App() {
     setUrl({ me: id, partner: url.partner === id ? null : url.partner, give: [], get: [], add: null, drop: null });
   };
 
+  /** Disconnect a league (and delete its saved login), then go connect one. */
+  const removeLeague = async (key: string, label: string) => {
+    const ok = window.confirm(
+      `Remove “${label}”?\n\nThis disconnects it from fantasygm and deletes its saved login from this computer. ` +
+      "Nothing changes in your league, and you can connect it again right after.",
+    );
+    if (!ok) return;
+    try {
+      await api.disconnect(key);
+    } catch (e) {
+      window.alert(`Couldn't remove it: ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    const fallback = sources.data?.find((s) => s.key !== key)?.key;
+    sources.reload();
+    if (key === leagueKey && fallback) selectLeague(fallback);
+    setConnecting(true);
+  };
+
   const openTrade = (partner: string, give: string[], get: string[]) =>
     setUrl({ tab: "trade", partner, give, get });
 
   const loginNeeded = league.error instanceof ApiError && league.error.login;
 
+  const myTeam = league.data && me ? league.data.teams.find((t) => t.id === me) : undefined;
+  const ownLeagues = sources.data?.filter((s) => !s.demo) ?? [];
+  const demoLeagues = sources.data?.filter((s) => s.demo) ?? [];
+  const showLeague = !connecting && league.data && me && myTeam && !league.loading;
+
   return (
     <div className="app">
-      <header className="topbar">
-        <div className="topbar-inner">
-          <a className="brand" href="/" aria-label="fantasygm home">
-            <span className="brand-mark" aria-hidden>
-              <svg viewBox="0 0 32 32" width="28" height="28">
-                <rect width="32" height="32" rx="8" fill="var(--accent)" />
-                <path d="M9 12h12l-3-3M23 20H11l3 3" stroke="white" strokeWidth="2.5" fill="none"
-                  strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            </span>
-            <span className="brand-name">fantasygm</span>
-          </a>
+      <header className="masthead">
+        <div className="topbar">
+          <div className="topbar-inner">
+            <a className="brand" href="/" aria-label="fantasygm home">
+              <span className="brand-mark" aria-hidden>
+                <svg viewBox="0 0 32 32" width="30" height="30">
+                  <rect width="32" height="32" rx="8" fill="var(--volt)" />
+                  <path d="M9 12h12l-3-3M23 20H11l3 3" stroke="var(--chrome)" strokeWidth="2.8" fill="none"
+                    strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </span>
+              <span className="brand-name">fantasy<b>gm</b></span>
+            </a>
 
-          <div className="pickers">
-            <label className="picker">
-              <span>League</span>
-              <select value={connecting ? CONNECT : leagueKey ?? ""}
-                onChange={(e) => (e.target.value === CONNECT ? setConnecting(true) : selectLeague(e.target.value))}
-                disabled={!sources.data}>
-                {sources.data?.map((s) => (
-                  <option key={s.key} value={s.key}>{s.label}</option>
-                ))}
-                <option value={CONNECT}>+ Connect a league…</option>
-              </select>
-            </label>
-            {league.data && me && (
-              <label className="picker">
-                <span>Your team</span>
-                <select value={me} onChange={(e) => selectMe(e.target.value)}>
-                  {league.data.teams.map((t) => (
-                    <option key={t.id} value={t.id}>{t.name}</option>
-                  ))}
-                </select>
-              </label>
-            )}
+            <div className="topbar-actions">
+              {sources.data && sources.data.length > 0 && (
+                <label className="league-switch">
+                  <span>League</span>
+                  <select value={leagueKey ?? ""} onChange={(e) => { setConnecting(false); selectLeague(e.target.value); }}>
+                    {ownLeagues.length > 0 && (
+                      <optgroup label="Your leagues">
+                        {ownLeagues.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+                      </optgroup>
+                    )}
+                    {demoLeagues.length > 0 && (
+                      <optgroup label="Demo leagues">
+                        {demoLeagues.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+                      </optgroup>
+                    )}
+                  </select>
+                </label>
+              )}
+              <button className={`btn volt ${connecting ? "on" : ""}`} onClick={() => setConnecting(true)}
+                aria-pressed={connecting}>
+                <span aria-hidden>+</span> Connect league
+              </button>
+            </div>
           </div>
         </div>
 
+        {showLeague && (
+          <LeagueBand league={league.data!} team={myTeam!} demo={source?.demo ?? false} onMe={selectMe}
+            onRemove={source?.removable ? () => removeLeague(source.key, source.label) : undefined}
+            onRefresh={() => { setRefreshing(true); league.reload(); }} />
+        )}
+      </header>
+
+      {!connecting && (
         <nav className="tabs" aria-label="Views">
           <div className="tabs-inner">
             {TABS.filter((t) => t.id !== "plan" || hasPlan(league.data)).map((t) => (
@@ -133,15 +166,15 @@ export default function App() {
             ))}
           </div>
         </nav>
-      </header>
+      )}
 
-      <main className="content">
+      <main className={`content ${connecting ? "wide" : ""}`}>
         {sources.error ? (
           <ErrorCard error={sources.error} retry={sources.reload} />
         ) : connecting ? (
           <ConnectLeague sources={sources.data ?? []} onCancel={() => setConnecting(false)}
             onConnected={(key) => { setConnecting(false); sources.reload(); selectLeague(key); }}
-            onRemoved={(key) => { sources.reload(); if (key === leagueKey) selectLeague(sources.data?.[0]?.key ?? ""); }} />
+            onRemove={(key, label) => removeLeague(key, label)} />
         ) : loginNeeded ? (
           <LoginPanel login={(league.error as ApiError).login!} onDone={league.reload} />
         ) : league.error ? (
@@ -149,94 +182,162 @@ export default function App() {
             <ErrorCard error={league.error} retry={league.reload} />
             {source?.removable && (
               <div className="muted small">
-                Wrong league id or cookies? <button className="btn small" onClick={() => setConnecting(true)}>Fix the connection</button>
+                Wrong league id or cookies?{" "}
+                <button className="btn small" onClick={() => removeLeague(source.key, source.label)}>Remove it and connect again</button>
               </div>
             )}
           </>
-        ) : !league.data || !me || league.loading ? (
+        ) : !showLeague ? (
           <Loading
             label={source && !source.demo ? `Loading your league from ${titleCase(source.platform)}…` : "Loading league…"}
             hint={source && !source.demo && !source.loaded ? "The first load fetches every week's matchups and can take up to a minute." : undefined}
           />
         ) : (
           <>
-            <LeagueBanner league={league.data} demo={source?.demo ?? false}
-              onRefresh={() => { setRefreshing(true); league.reload(); }} />
+            {source?.demo && <DemoBanner hasOwn={ownLeagues.length > 0} onConnect={() => setConnecting(true)} />}
             {newer && (
-              <NewDataNotice since={league.data} newer={newer} me={me} onShow={league.reload} />
+              <NewDataNotice since={league.data!} newer={newer} me={me!} onShow={league.reload} />
             )}
-            <InjuryNews league={league.data} me={me} />
-            <ScoringNotes notes={league.data.scoring_notes ?? []} />
-            <div key={league.data.loaded_at ?? ""} className="view">
-            {url.tab === "standings" && (
-              <Standings league={league.data} me={me} onTeam={(id) => setUrl({ tab: "team", team: id })} />
-            )}
-            {url.tab === "week" && (
-              <ThisWeek league={league.data} me={me}
-                onSeasonImpact={(add, drop) => setUrl({ tab: "waivers", add, drop })} />
-            )}
-            {url.tab === "plan" && hasPlan(league.data) && (
-              <SeasonPlan league={league.data} me={me} state={plan} setState={setPlan}
-                onOpenTrade={openTrade} onOpenPickup={(add, drop) => setUrl({ tab: "waivers", add, drop })} />
-            )}
-            {url.tab === "plan" && !hasPlan(league.data) && (
-              <div className="empty">The season plan is for category leagues.</div>
-            )}
-            {url.tab === "waivers" && (
-              <Waivers league={league.data} me={me} add={url.add} drop={url.drop} onChange={(patch) => setUrl(patch)}
-                state={pickups} setState={setPickups} />
-            )}
-            {url.tab === "team" && (
-              <TeamView league={league.data} me={me} teamId={url.team ?? me}
-                onTeam={(id) => setUrl({ team: id })}
-                onTrade={(teamId, playerId) => {
-                  if (teamId === me) openTrade(url.partner ?? "", addUnique(url.give, playerId), url.get);
-                  else if (teamId === url.partner) openTrade(teamId, url.give, addUnique(url.get, playerId));
-                  else openTrade(teamId, url.give, [playerId]);
-                }} />
-            )}
-            {url.tab === "trade" && (
-              <TradeBuilder league={league.data} me={me} partner={url.partner || null} give={url.give} get={url.get}
-                onChange={(patch) => setUrl(patch)} />
-            )}
-            {url.tab === "finder" && (
-              <TradeFinder league={league.data} me={me} state={finder} setState={setFinder}
-                onOpen={(r) => openTrade(r.partner, r.give.map((p) => p.id), r.get.map((p) => p.id))} />
-            )}
-            </div>
+            <InjuryNews league={league.data!} me={me!} />
+            <ScoringNotes notes={league.data!.scoring_notes ?? []} />
+            <ViewSwitch league={league.data!} me={me!} url={url} setUrl={setUrl} openTrade={openTrade}
+              finder={finder} setFinder={setFinder} pickups={pickups} setPickups={setPickups} plan={plan} setPlan={setPlan} />
           </>
         )}
       </main>
 
       <footer className="footer">
-        Trades are judged by simulating the rest of the season and the playoffs thousands of times, with and without
-        the trade, using the same random draws for every player.
+        <div className="footer-inner">
+          <span className="brand-name small">fantasy<b>gm</b></span>
+          <span>
+            Every trade is judged by simulating the rest of the season and the playoffs thousands of times, with and
+            without it, using the same random draws for every player.
+          </span>
+        </div>
       </footer>
     </div>
   );
 }
 
-function LeagueBanner({ league, demo, onRefresh }: { league: League; demo: boolean; onRefresh: () => void }) {
-  const playoffs = league.current_week > league.regular_season_weeks;
+interface ViewProps {
+  league: League;
+  me: string;
+  url: UrlState;
+  setUrl: (patch: Partial<UrlState>) => void;
+  openTrade: (partner: string, give: string[], get: string[]) => void;
+  finder: FinderState | null;
+  setFinder: (s: FinderState | null) => void;
+  pickups: PickupsState | null;
+  setPickups: (s: PickupsState | null) => void;
+  plan: PlanState | null;
+  setPlan: (s: PlanState | null) => void;
+}
+
+function ViewSwitch({ league, me, url, setUrl, openTrade, finder, setFinder, pickups, setPickups, plan, setPlan }: ViewProps) {
   return (
-    <div className="league-banner">
-      <div>
-        <h1>{league.name}</h1>
-        <p className="muted">
-          {league.sport === "basketball" ? `${league.categories.length}-category head-to-head` : "Head-to-head points"} ·{" "}
-          {playoffs ? "Playoffs" : `Week ${league.current_week} of ${league.regular_season_weeks}`} ·{" "}
-          {league.teams.length} teams, top {league.playoff_teams} make the playoffs
-        </p>
+    <div key={league.loaded_at ?? ""} className="view">
+      {url.tab === "standings" && (
+        <Standings league={league} me={me} onTeam={(id) => setUrl({ tab: "team", team: id })} />
+      )}
+      {url.tab === "week" && (
+        <ThisWeek league={league} me={me}
+          onSeasonImpact={(add, drop) => setUrl({ tab: "waivers", add, drop })} />
+      )}
+      {url.tab === "plan" && hasPlan(league) && (
+        <SeasonPlan league={league} me={me} state={plan} setState={setPlan}
+          onOpenTrade={openTrade} onOpenPickup={(add, drop) => setUrl({ tab: "waivers", add, drop })} />
+      )}
+      {url.tab === "plan" && !hasPlan(league) && (
+        <div className="empty">The season plan is for category leagues.</div>
+      )}
+      {url.tab === "waivers" && (
+        <Waivers league={league} me={me} add={url.add} drop={url.drop} onChange={(patch) => setUrl(patch)}
+          state={pickups} setState={setPickups} />
+      )}
+      {url.tab === "team" && (
+        <TeamView league={league} me={me} teamId={url.team ?? me}
+          onTeam={(id) => setUrl({ team: id })}
+          onTrade={(teamId, playerId) => {
+            if (teamId === me) openTrade(url.partner ?? "", addUnique(url.give, playerId), url.get);
+            else if (teamId === url.partner) openTrade(teamId, url.give, addUnique(url.get, playerId));
+            else openTrade(teamId, url.give, [playerId]);
+          }} />
+      )}
+      {url.tab === "trade" && (
+        <TradeBuilder league={league} me={me} partner={url.partner || null} give={url.give} get={url.get}
+          onChange={(patch) => setUrl(patch)} />
+      )}
+      {url.tab === "finder" && (
+        <TradeFinder league={league} me={me} state={finder} setState={setFinder}
+          onOpen={(r) => openTrade(r.partner, r.give.map((p) => p.id), r.get.map((p) => p.id))} />
+      )}
+    </div>
+  );
+}
+
+/** My team front and center, like the header of a fantasy team page. */
+function LeagueBand({ league, team, demo, onMe, onRefresh, onRemove }: {
+  league: League; team: TeamSummary; demo: boolean; onMe: (id: string) => void; onRefresh: () => void;
+  onRemove?: () => void;
+}) {
+  const playoffs = league.current_week > league.regular_season_weeks;
+  const format = league.sport === "basketball"
+    ? league.scoring_type === "h2h_points" ? "H2H points" : `${league.categories.length}-cat H2H`
+    : "H2H points";
+  return (
+    <div className="league-band">
+      <div className="band-inner">
+        <TeamAvatar id={team.id} name={team.name} size={64} />
+        <div className="band-text">
+          <div className="band-eyebrow">
+            <span className="sport-chip">{league.sport === "basketball" ? "🏀 NBA" : "🏈 NFL"}</span>
+            {league.name}
+            {demo && <span className="demo-chip">Demo</span>}
+          </div>
+          <h1>{team.name}</h1>
+          <div className="band-stats">
+            <span><b>{record(team.record)}</b> record</span>
+            <span><b>{playoffs ? "Playoffs" : `Wk ${league.current_week}`}</b>{playoffs ? "" : ` of ${league.regular_season_weeks}`}</span>
+            <span><b>{league.teams.length}</b> teams</span>
+            <span><b>Top {league.playoff_teams}</b> make playoffs</span>
+            <span><b>{format}</b></span>
+          </div>
+        </div>
+        <div className="band-actions">
+          <label className="band-picker">
+            <span>Viewing as</span>
+            <select value={team.id} onChange={(e) => onMe(e.target.value)}>
+              {league.teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </select>
+          </label>
+          {!demo && (
+            <button className="btn on-dark small" onClick={onRefresh} title="Fetch the latest rosters and stats">
+              ↻ Refresh
+            </button>
+          )}
+          {onRemove && (
+            <button className="btn on-dark small" onClick={onRemove} title="Disconnect this league so you can connect it again">
+              Remove league
+            </button>
+          )}
+        </div>
       </div>
-      <div className="banner-actions">
-        {demo ? (
-          <span className="pill" title="A sample league so you can try everything without logging in">Demo league</span>
-        ) : (
-          <button className="btn ghost small" onClick={onRefresh} title="Fetch the latest rosters and stats">
-            Refresh data
-          </button>
-        )}
+    </div>
+  );
+}
+
+function DemoBanner({ hasOwn, onConnect }: { hasOwn: boolean; onConnect: () => void }) {
+  return (
+    <div className="demo-banner">
+      <div className="demo-banner-text">
+        <strong>{hasOwn ? "You're looking at a demo league." : "This is a demo league with made-up teams."}</strong>
+        <span>
+          {hasOwn
+            ? "Switch to one of your leagues in the League menu, or connect another."
+            : "Connect your Sleeper, ESPN or Yahoo league to see your own odds, trades and pickups. It takes about a minute."}
+        </span>
       </div>
+      <button className="btn primary" onClick={onConnect}>Connect your league →</button>
     </div>
   );
 }

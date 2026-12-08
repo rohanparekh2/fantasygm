@@ -6,6 +6,9 @@ The plan in docs/model-plan.md, section 5 (M7):
   least valuable players (season-long), anyone that at least REPLACEABLE_RANK free agents (at one
   of his positions, in football) are worth as much as, and recent pickups. Core players stay put
   however good this week's stream looks; "Season impact" checks a move's cost to the season.
+  Players in IR/IL slots are never drops (they hold no roster spot), and kickers and defenses are
+  swapped like for like (engine.week.can_drop). When two drops do equally well (within TIE), the
+  less valuable player goes: a bench player who doesn't score this week still has a season.
 - **Basketball.** Each free agent with games left is tried in each replaceable player's spot, in
   simulation against this week's opponent, from the first day he can play. The best pairs are then
   tried starting on each of the pickup's later game days, with the dropped player playing until
@@ -13,9 +16,15 @@ The plan in docs/model-plan.md, section 5 (M7):
   one at a time (each on the roster the earlier ones leave) until the pickups run out or nothing
   helps.
 - **Football.** Each free agent is tried over the next LOOKAHEAD weeks the team plays (byes and
-  matchups come from each week's projections), as the change in the chance to win each week. In
-  the playoffs a later week counts only as much as the chance of still being alive then. This
-  week's change comes from the simulation, which counts points already scored.
+  matchups come from each week's projections), as the change in the chance to win each week. The
+  lookahead runs on from the regular season into the playoffs; in an unset playoff week the
+  opponent is drawn from who the team would likely face there. Each week counts by what winning it
+  is worth to the team's title odds: the rest of the season and the bracket are simulated with that
+  week won and with it lost (same random draws), and the difference is the week's stake. So a week
+  that decides nothing (a bye already clinched) counts for nothing, a playoff week counts by the
+  chance of getting there and going on to win, and the ranking is in title odds. A team that can't
+  win the title anymore falls back to the chance to win each week. This week's change comes from
+  the simulation, which counts points already scored.
 """
 
 from __future__ import annotations
@@ -25,6 +34,7 @@ from datetime import date, timedelta
 
 import numpy as np
 
+from fantasygm.engine.week import LIKE_FOR_LIKE, can_drop
 from fantasygm.models import League, Player, ScoringType, Team
 from fantasygm.randomness import RandomSource
 from fantasygm.sports.base import SportModule, win_probability
@@ -39,9 +49,11 @@ SCREEN = 12  # basketball: (pickup, drop) pairs whose timing is tried
 MAX_PLAN = 3  # moves planned at once
 LOOKAHEAD = 3  # football weeks
 MIN_CHANGE = 0.03  # category win-chance moves worth listing
+TIE = 0.005  # drops whose moves score within this of the best count as equal; the least valuable goes
 # A move goes into the plan only if it's worth this much: categories expected (category-by-category
 # leagues), else chance to win.
 MIN_GAIN = {"categories": 0.05, "win": 0.01}
+MIN_STAKE = 0.001  # title odds at stake over the weeks ahead below which pickups go by the chance to win
 DAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
 
@@ -73,6 +85,25 @@ class StreamPlan:
     rules: str  # the pickup rules, in words
     note: str | None = None  # why there's nothing to suggest, if so
     replaceable: list[Player] = field(default_factory=list)  # who was considered droppable
+    # What `total` measures: "title" odds (football), "win" (chance to win the weeks), or "categories".
+    objective: str = "win"
+    stakes: dict[int, float] = field(default_factory=dict)  # football: week -> what winning it is worth
+
+
+@dataclass(frozen=True)
+class Stakes:
+    """What each football week ahead is worth, and who the team would face in unset playoff weeks."""
+
+    objective: str  # "title" (weights are title odds) or "win" (weights are the chance of playing)
+    weight: dict[int, float]  # week -> what a win rather than a loss is worth; only weeks the team may play
+    meetings: dict[int, dict[str, float]]  # unset playoff weeks: opponent id -> chance of meeting them
+    skipped: list[int]  # lookahead weeks the team won't play: a bye, or out of the playoffs by then
+    fallback: bool = False  # title odds were asked for, but too little of them is at stake
+
+    @property
+    def scale(self) -> float:
+        """A typical week's weight, to put chance-to-win thresholds into this objective's units."""
+        return float(np.mean(list(self.weight.values()))) if self.weight else 1.0
 
 
 # --- Who can be dropped ---
@@ -95,6 +126,7 @@ def replaceable_players(league: League, sport: SportModule, team: Team, rank: in
     recent = {pid for pid, day in league.rules.recent_adds.get(team.id, [])
               if (today - day).days <= RECENT_ADD_DAYS}
     ranked = sorted(team.roster, key=lambda p: sport.player_value(p, league))
+    ranked = [p for p in ranked if not p.injured_slot]  # an IR/IL player's drop makes no room
     bottom = {p.id for p in ranked[:STREAM_SPOTS]}
     out = []
     for p in ranked:
@@ -143,8 +175,11 @@ def scoring_words(league: League) -> str:
 # --- Entry point ---
 
 def stream_plan(league: League, sport: SportModule, team_id: str, *, n_sims: int = 2000, seed: int = 0,
-                top_k: int = 8, today: date | None = None) -> StreamPlan:
-    """Pickups for this week (and, in football, the next few), with when to make them."""
+                top_k: int = 8, today: date | None = None, objective: str = "title") -> StreamPlan:
+    """Pickups for this week (and, in football, the next few), with when to make them.
+
+    `objective` (football): "title" ranks moves by title odds, each week weighted by what winning it is
+    worth; "win" by the chance to win the weeks ahead (each counted by the chance of playing it)."""
     rules = league.rules
     left = rules.adds_left(team_id)
     words = rules.describe(team_id)
@@ -162,31 +197,45 @@ def stream_plan(league: League, sport: SportModule, team_id: str, *, n_sims: int
     if isinstance(sport, FootballModule) and not _team_weeks(league, team_id):
         from fantasygm.engine.week import no_matchup_reason
         return StreamPlan([], [], left, words, no_matchup_reason(league, team_id))
+    stakes = None
     if isinstance(sport, FootballModule):
-        options = _football_options(league, sport, me, drops, n_sims, seed)
+        stakes = week_stakes(league, sport, team_id, n_sims, seed, objective)
+        options = _football_options(league, sport, me, drops, n_sims, seed, stakes)
+        kind = stakes.objective
     else:
         options = _basketball_options(league, sport, me, drops, n_sims, seed, today)
-    best = _best_per_add(options)[:top_k]
-    plan = _plan(league, sport, me, best, left, n_sims, seed, today)
+        kind = "categories" if league.scoring.scoring_type is ScoringType.H2H_CATEGORIES else "win"
+    scale = stakes.scale if stakes is not None and kind == "title" else 1.0
+    best = _best_per_add(options, lambda p: sport.player_value(p, league), TIE * scale)[:top_k]
+    plan = _plan(league, sport, me, best, left, n_sims, seed, today, stakes)
     note = None if best else "No free agent would improve your chances."
-    return StreamPlan(best, plan, left, words, note, drops)
+    return StreamPlan(best, plan, left, words, note, drops, kind, dict(stakes.weight) if stakes else {})
 
 
-def _best_per_add(options: list[StreamOption]) -> list[StreamOption]:
-    best: dict[str, StreamOption] = {}
+def _best_per_add(options: list[StreamOption], value, tie: float = TIE) -> list[StreamOption]:
+    """The best drop (and timing) for each pickup. Drops within `tie` of the best count as equal, and
+    of those the least valuable season-long goes: dropping a bench RB or your only kicker for a
+    stream helps this week the same, but only one of them costs you later."""
+    by_add: dict[str, list[StreamOption]] = {}
     for o in options:
-        if o.total > 0 and (o.add.id not in best or o.total > best[o.add.id].total):
-            best[o.add.id] = o
-    return sorted(best.values(), key=lambda o: o.total, reverse=True)
+        if o.total > 0:
+            by_add.setdefault(o.add.id, []).append(o)
+    best = []
+    for group in by_add.values():
+        top = max(o.total for o in group)
+        best.append(min((o for o in group if o.total >= top - tie), key=lambda o: (value(o.drop), -o.total)))
+    return sorted(best, key=lambda o: o.total, reverse=True)
 
 
 def _plan(league: League, sport: SportModule, me: Team, first: list[StreamOption], left: int | None,
-          n_sims: int, seed: int, today: date) -> list[StreamOption]:
+          n_sims: int, seed: int, today: date, stakes: Stakes | None) -> list[StreamOption]:
     """Moves to make within the pickups left: the best, then the best on the roster it leaves."""
     limit = MAX_PLAN if left is None else min(left, MAX_PLAN)
     plan: list[StreamOption] = []
     team, options = me, first
     bar = MIN_GAIN["categories" if league.scoring.scoring_type is ScoringType.H2H_CATEGORIES else "win"]
+    scale = stakes.scale if stakes is not None and stakes.objective == "title" else 1.0
+    bar *= scale  # in title odds: as much as 1 pt chance to win in a typical week ahead
     while options and len(plan) < limit and options[0].total >= bar:
         move = options[0]
         plan.append(move)
@@ -200,10 +249,10 @@ def _plan(league: League, sport: SportModule, me: Team, first: list[StreamOption
         if not drops:
             break
         if isinstance(sport, FootballModule):
-            found = _football_options(rest, sport, team, drops, n_sims, seed)
+            found = _football_options(rest, sport, team, drops, n_sims, seed, stakes)
         else:
             found = _basketball_options(rest, sport, team, drops, n_sims, seed, today)
-        options = _best_per_add(found)
+        options = _best_per_add(found, lambda p: sport.player_value(p, rest), TIE * scale)
     return sorted(plan, key=lambda o: o.move_on or date.min)
 
 
@@ -311,14 +360,51 @@ def _basketball_reasons(o: StreamOption, days: list[date] | None, league: League
 # --- Football ---
 
 def _team_weeks(league: League, team_id: str) -> list[int]:
-    """The weeks ahead the team still plays, current week first."""
+    """The weeks ahead the team may still play, current week first: the rest of the regular season,
+    then the playoff weeks (whether it plays them is left to week_stakes)."""
     week = league.current_week
-    if week <= league.regular_season_weeks:
-        return list(range(week, league.regular_season_weeks + 1))
     if team_id in league.eliminated:
         return []
-    weeks = [w for w in league.playoff_weeks() if w >= week]
-    return weeks or ([week] if league.opponent(team_id, week) else [])
+    playoff = [w for w in league.playoff_weeks() if w >= week]
+    if week <= league.regular_season_weeks:
+        return list(range(week, league.regular_season_weeks + 1)) + playoff
+    return playoff or ([week] if league.opponent(team_id, week) else [])
+
+
+def week_stakes(league: League, sport: SportModule, team_id: str, n_sims: int, seed: int,
+                objective: str = "title") -> Stakes:
+    """What each of the next LOOKAHEAD weeks is worth to the team (see the module docstring)."""
+    from fantasygm.engine.simulator import SampleCache, simulate_season
+
+    weeks = _team_weeks(league, team_id)[:LOOKAHEAD]
+    cache = SampleCache()  # the forced runs reuse the baseline's team-weeks
+    tracked = simulate_season(league, sport, n_sims, seed, cache, track=team_id)
+    meetings = {w: tracked.meetings.get(w, {}) for w in weeks
+                if w > league.regular_season_weeks and league.opponent(team_id, w) is None}
+    playing = {w: sum(meetings[w].values()) if w in meetings else 1.0 for w in weeks}
+    played = [w for w in weeks if playing[w] > 0.001]
+    skipped = [w for w in weeks if w not in played]
+    fallback = False
+    if objective == "title" and league.scoring.scoring_type is ScoringType.H2H_POINTS:
+        weight = {}
+        for w in played:
+            won, lost = (simulate_season(league, sport, n_sims, seed, cache, track=team_id, force=(w, result))
+                         .teams[team_id].title_odds for result in (True, False))
+            weight[w] = max(won - lost, 0.0)
+        if sum(weight.values()) >= MIN_STAKE:
+            return Stakes("title", weight, meetings, skipped)
+        fallback = True
+    return Stakes("win", {w: playing[w] for w in played}, meetings, skipped, fallback)
+
+
+def _opponents(league: League, team_id: str, week: int,
+               meetings: dict[int, dict[str, float]]) -> tuple[float, list[tuple[Team, float]]]:
+    """The chance the team plays that week, and who it plays then, as (team, share) pairs."""
+    if week in meetings:
+        chance = sum(meetings[week].values())
+        return chance, [(league.team(t), c / chance) for t, c in meetings[week].items()] if chance else []
+    field_ = _field(league, team_id, week)
+    return 1.0, [(t, 1 / len(field_)) for t in field_]
 
 
 def _field(league: League, team_id: str, week: int) -> list[Team]:
@@ -332,24 +418,26 @@ def _field(league: League, team_id: str, week: int) -> list[Team]:
 
 
 def _football_options(league: League, sport: FootballModule, me: Team, drops: list[Player], n_sims: int,
-                      seed: int) -> list[StreamOption]:
-    weeks = _team_weeks(league, me.id)[:LOOKAHEAD]
+                      seed: int, stakes: Stakes | None = None) -> list[StreamOption]:
+    if stakes is None:
+        stakes = week_stakes(league, sport, me.id, n_sims, seed)
+    weeks, weight = list(stakes.weight), stakes.weight
     if not weeks:
         return []
-    playoffs = weeks[0] > league.regular_season_weeks
-    fields = {w: [sport.moments_for_week(t, w, league) for t in _field(league, me.id, w)] for w in weeks}
+    fields = {w: [(sport.moments_for_week(t, w, league), share)
+                  for t, share in _opponents(league, me.id, w, stakes.meetings)[1]] for w in weeks}
 
     def chances(team: Team) -> list[float]:
         out = []
         for w in weeks:
             m, v = sport.moments_for_week(team, w, league)
-            out.append(float(np.mean([win_probability(m - om, v + ov) for om, ov in fields[w]])))
+            out.append(float(sum(share * win_probability(m - om, v + ov) for (om, ov), share in fields[w])))
         return out
 
     base = chances(me)
     # The current week by simulation (it counts points already scored and games already over).
     week = weeks[0]
-    opp_id = league.opponent(me.id, week)
+    opp_id = league.opponent(me.id, week) if week == league.current_week else None
     theirs = (sport.sample_team_week(league.team(opp_id), week, league, RandomSource(seed), n_sims)["FPTS"]
               if opp_id else None)
 
@@ -358,15 +446,20 @@ def _football_options(league: League, sport: FootballModule, me: Team, drops: li
         return float(np.mean(mine > theirs) + 0.5 * np.mean(mine == theirs))
 
     base_now = simulated(me) if theirs is not None else base[0]
-    alive = [1.0]  # chance of still playing each week (playoffs)
-    for i in range(1, len(weeks)):
-        alive.append(alive[-1] * ((base_now if i == 1 else base[i - 1]) if playoffs else 1.0))
+    alive = [weight[w] for w in weeks]
+
+    def plays_every_week(p: Player) -> bool:  # no bye or injury in the weeks that count
+        return all(sport.week_points(p, w, league) is not None for w in weeks)
 
     out = []
     for add in league.free_agents:
         if sport.player_value(add, league) <= NO_VALUE:
             continue
-        for drop in drops:
+        # A kicker or defense pickup can replace the one you have, streaming spot or not.
+        same = [p for p in me.roster if set(p.positions) & set(add.positions) & set(LIKE_FOR_LIKE)]
+        for drop in dict.fromkeys([*drops, *same]):
+            if not can_drop(me, add, drop, plays_every_week):
+                continue
             if not set(add.positions) & set(drop.positions) and not _fits(league, sport, me, add, drop, weeks):
                 continue
             team = _with_move(me, add, drop, None)
@@ -383,7 +476,7 @@ def _football_options(league: League, sport: FootballModule, me: Team, drops: li
             changes = [simulated(team) - base_now, *changes[1:]]
         total = sum(c * a for c, a in zip(changes, alive))
         o = StreamOption(add, drop, None, changes[0], 0.0, [], weeks=tuple(zip(weeks, changes)), total=total)
-        options.append(replace(o, reasons=tuple(_football_reasons(o, league, sport, me, team, weeks, playoffs))))
+        options.append(replace(o, reasons=tuple(_football_reasons(o, league, sport, me, team, stakes))))
     return options
 
 
@@ -393,11 +486,22 @@ def _fits(league: League, sport: FootballModule, me: Team, add: Player, drop: Pl
     return any(add.id in {p.id for p, _ in sport.week_lineup(team, w, league)} for w in weeks)
 
 
+def _pts(x: float) -> str:
+    """A probability change in percentage points, with a second decimal when it's small."""
+    return f"{x * 100:+.2f}" if abs(x) < 0.001 else f"{x * 100:+.1f}"
+
+
 def _football_reasons(o: StreamOption, league: League, sport: FootballModule, me: Team, after: Team,
-                      weeks: list[int], playoffs: bool) -> list[str]:
+                      stakes: Stakes) -> list[str]:
+    weeks = [w for w, _ in o.weeks]
+    title = stakes.objective == "title"
     span = f"week {weeks[0]}" if len(weeks) == 1 else f"weeks {weeks[0]}–{weeks[-1]}"
-    out = [f"Now: add {o.add.name}, drop {o.drop.name}. {o.total * 100:+.0f} pts chance to win over {span}"
-           f"{' (later weeks discounted)' if playoffs and len(weeks) > 1 else ''}."]
+    if title:
+        out = [f"Now: add {o.add.name}, drop {o.drop.name}. {_pts(o.total)} pts title odds over {span}."]
+    else:
+        discounted = any(stakes.weight[w] < 0.999 for w in weeks)
+        out = [f"Now: add {o.add.name}, drop {o.drop.name}. {o.total * 100:+.0f} pts chance to win over {span}"
+               f"{' (playoff weeks weighted by your chance of playing)' if discounted else ''}."]
     for w, change in o.weeks:
         if abs(change) < 0.005:
             continue
@@ -413,11 +517,28 @@ def _football_reasons(o: StreamOption, league: League, sport: FootballModule, me
                 what = f": starts at {pos} ({starts[1]:.1f} pts) over {p.name} ({pts:.1f})"
             else:
                 what = f": fills an empty {pos} spot ({starts[1]:.1f} pts; a bye or injury)"
-        out.append(f"Week {w}{' (playoffs)' if w > league.regular_season_weeks else ''}: "
-                   f"{change * 100:+.0f} pts chance to win{what}.")
-    if playoffs and len(o.weeks) > 1:
-        out.append("Later playoff weeks count as much as the chance you're still alive then.")
+        playoff = w > league.regular_season_weeks
+        if title:
+            when = " (playoffs)" if playoff else ""
+            worth = f" A win that week is worth {stakes.weight[w] * 100:.1f} pts of title odds."
+        else:
+            share = stakes.weight[w]
+            when = (" (playoffs)" if share >= 0.999 else f" (playoffs, {share:.0%} you play)") if playoff else ""
+            worth = ""
+        out.append(f"Week {w}{when}: {change * 100:+.0f} pts chance to win{what}.{worth}")
+    for w in stakes.skipped:
+        later = any(x > w for x in stakes.weight)  # playing after it: a bye; otherwise out of the playoffs by then
+        out.append(f"Week {w} doesn't count: " + ("you have a first-round bye." if later else "you'd be out of the playoffs by then."))
+    if title:
+        out.append("Each week counts by what winning it is worth to your title odds: the rest of the season and "
+                   "the playoffs are simulated with that week won and with it lost.")
+    elif stakes.fallback:
+        out.append("Your title odds are too low to move, so pickups are ranked by your chance to win each week.")
+    elif any(stakes.weight[w] < 0.999 for w in weeks):
+        out.append("A playoff week counts as much as your chance of playing in it, against the teams you'd "
+                   "likely face, from a simulation of the rest of the season and the bracket.")
     drop_pts = sport.player_value(o.drop, league)
-    out.append(f"Assumes {scoring_words(league)}. {o.drop.name} ({drop_pts:.1f} pts a week ahead) is in a "
-               "streaming spot.")
+    why = ("is replaced like for like" if set(o.add.positions) & set(o.drop.positions) & set(LIKE_FOR_LIKE)
+           else "is in a streaming spot")
+    out.append(f"Assumes {scoring_words(league)}. {o.drop.name} ({drop_pts:.1f} pts a week ahead) {why}.")
     return out

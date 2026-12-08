@@ -182,7 +182,7 @@ def stream(o: StreamOption, sport: SportModule, league: League) -> dict:
         "move_on": o.move_on.isoformat() if o.move_on else None,
         "drop_games": o.drop_games,
         "weeks": [{"week": w, "win_change": r(c)} for w, c in o.weeks],
-        "score": r(o.total),
+        "score": r(o.total, 6),
         "reasons": list(o.reasons),
     }
 
@@ -195,6 +195,8 @@ def stream_plan(p: StreamPlan, sport: SportModule, league: League) -> dict:
         "rules": p.rules,
         "note": p.note,
         "replaceable": [player(x, sport, league) for x in p.replaceable],
+        "objective": p.objective,
+        "stakes": [{"week": w, "worth": r(v)} for w, v in sorted(p.stakes.items())],
     }
 
 

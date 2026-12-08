@@ -7,7 +7,7 @@ from typing import Callable
 
 from fantasygm.engine.simulator import SampleCache, SeasonOutlook, simulate_season
 from fantasygm.engine.trades import TradeImpact
-from fantasygm.engine.week import NO_VALUE, drop_candidates
+from fantasygm.engine.week import LIKE_FOR_LIKE, NO_VALUE, can_drop, drop_candidates
 from fantasygm.models import League, Player
 from fantasygm.sports.base import SportModule
 
@@ -26,6 +26,9 @@ def execute_add_drop(league: League, team_id: str, add_id: str, drop_id: str | N
         drop = next((p for p in roster if p.id == drop_id), None)
         if drop is None:
             raise ValueError(f"{drop_id!r} is not on {team.name}")
+        if drop.injured_slot:
+            raise ValueError(f"{drop.name} is in an injured-reserve slot: dropping him frees that slot, not a "
+                             "roster spot, so it can't make room for a pickup. Pick someone on your active roster.")
         roster.remove(drop)
         released.append(drop)
     roster.append(add)
@@ -89,11 +92,17 @@ def find_pickups(
     moments = {t.id: sport.week_moments(t, league) for t in league.teams}
     base = sport.strength(team, league, moments)
 
+    week = league.current_week
+    candidates = drop_candidates(league, sport, team, drops)
     screened = []
     for add in league.free_agents:
         if sport.player_value(add, league) < NO_VALUE:
             continue
-        for drop in drop_candidates(league, sport, team, drops):
+        # A kicker or defense pickup replaces the one you have, even if he isn't among the least valuable.
+        same = [p for p in team.roster if set(p.positions) & set(add.positions) & set(LIKE_FOR_LIKE)]
+        for drop in dict.fromkeys([*candidates, *same]):
+            if not can_drop(team, add, drop, lambda p: p.available(week)):
+                continue
             after = execute_add_drop(league, team_id, add.id, drop.id)
             mine = sport.week_moments(after.team(team_id), after)
             gain = sport.strength(after.team(team_id), after, {**moments, team_id: mine}) - base

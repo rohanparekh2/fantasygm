@@ -24,21 +24,32 @@ export function LoginPanel({ login, onDone }: { login: { platform: string; url: 
 
   return (
     <section className="card login">
-      <h2>Connect your Yahoo account</h2>
-      <p className="muted">fantasygm needs read access to your Yahoo fantasy leagues. You only do this once; the login is saved on this computer.</p>
-      <ol className="steps">
-        <li>
-          <a className="btn primary" href={login.url} target="_blank" rel="noreferrer">Open Yahoo login</a>
-          <span className="muted"> and approve access.</span>
+      <div className="kicker">Last step</div>
+      <h2>Log in to Yahoo</h2>
+      <p className="muted">
+        Yahoo asks you to approve read-only access to your fantasy leagues. You do this once; the login is saved on this computer.
+      </p>
+      <ol className="wizard">
+        <li className="wizard-step">
+          <span className="step-num" aria-hidden>1</span>
+          <div className="step-body">
+            <h3>Approve access on Yahoo</h3>
+            <div><a className="btn primary" href={login.url} target="_blank" rel="noreferrer">Open Yahoo login ↗</a></div>
+            <p className="hint">Log in if asked, then click <b>Agree</b>. Yahoo then shows a short code.</p>
+          </div>
         </li>
-        <li>
-          <form onSubmit={submit} className="code-form">
-            <label htmlFor="yahoo-code">Paste the code Yahoo shows you</label>
-            <div className="row">
-              <input id="yahoo-code" value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" spellCheck={false} placeholder="e.g. abcd1234" />
-              <button className="btn" type="submit" disabled={!code.trim() || busy}>{busy ? "Connecting…" : "Connect"}</button>
-            </div>
-          </form>
+        <li className="wizard-step">
+          <span className="step-num" aria-hidden>2</span>
+          <div className="step-body">
+            <h3>Paste the code here</h3>
+            <form onSubmit={submit} className="inline-form">
+              <label className="field grow" htmlFor="yahoo-code">
+                <span>Code from Yahoo</span>
+                <input id="yahoo-code" value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" spellCheck={false} placeholder="e.g. abcd1234" />
+              </label>
+              <button className="btn primary" type="submit" disabled={!code.trim() || busy}>{busy ? "Connecting…" : "Finish"}</button>
+            </form>
+          </div>
         </li>
       </ol>
       {error != null && <ErrorCard error={error} />}

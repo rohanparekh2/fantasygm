@@ -21,7 +21,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
-from fantasygm.adapters.base import PlatformAdapter, out_until_week
+from fantasygm.adapters.base import PlatformAdapter, in_injured_slot, out_until_week
 from fantasygm.data.static import StaticFootballProjections
 from fantasygm.models import (
     Category,
@@ -277,7 +277,8 @@ def parse_rules(raw: dict, current_week: int, activity: list[Any] = ()) -> Leagu
         if not when:
             continue
         day = datetime.fromtimestamp(int(when) / 1000).date()
-        for team, action, player in getattr(act, "actions", ()):
+        # espn-api 1.0 appends a fourth item (bid amount or position): use only the first three.
+        for team, action, player, *_ in getattr(act, "actions", ()):
             if "ADDED" in str(action) and team is not None and player is not None:
                 pid = getattr(player, "playerId", None)
                 if pid is not None:
@@ -375,14 +376,18 @@ class ESPNAdapter(PlatformAdapter):
         def to_player(p: Any) -> Player:
             label = SLOT_NAMES[sport]
             positions = {label.get(s, s) for s in [p.position, *getattr(p, "eligibleSlots", [])]}
-            out_until = out_until_week(p.injuryStatus, label.get(p.lineupSlot, p.lineupSlot), current_week)
+            slot = label.get(p.lineupSlot, p.lineupSlot)
+            # ESPN gives defenses an empty list instead of a status.
+            status = p.injuryStatus if isinstance(p.injuryStatus, str) and p.injuryStatus else None
+            out_until = out_until_week(status, slot, current_week)
             ret = getattr(p, "expected_return_date", None)
             if out_until and ret and week_dates:
                 out_until = week_of(ret) or out_until
             return Player(
                 id=f"espn:{p.playerId}", name=p.name, sport=sport,
                 positions=tuple(sorted(positions & BASE_POSITIONS[sport])),
-                pro_team=p.proTeam, injury_status=p.injuryStatus, out_until_week=out_until,
+                pro_team=p.proTeam, injury_status=status, out_until_week=out_until,
+                injured_slot=in_injured_slot(slot),
             )
 
         teams, records, my_team = [], {}, None

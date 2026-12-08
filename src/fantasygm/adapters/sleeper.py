@@ -16,7 +16,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
-from fantasygm.adapters.base import PlatformAdapter, out_until_week
+from fantasygm.adapters.base import PlatformAdapter, in_injured_slot, out_until_week
 from fantasygm.data.static import StaticFootballProjections
 from fantasygm.models import (
     League, LeagueRules, Matchup, Platform, Player, Record, ScoringSettings, ScoringType, Sport, Team,
@@ -66,7 +66,7 @@ def to_player(sleeper_id: str, info: dict | None, current_week: int, slot: str |
         id=player_id(sleeper_id), name=name or sleeper_id, sport=Sport.FOOTBALL,
         positions=tuple(sorted({"DST" if p == "DEF" else p for p in positions})),
         pro_team=info.get("team"), injury_status=status,
-        out_until_week=out_until_week(status, slot, current_week),
+        out_until_week=out_until_week(status, slot, current_week), injured_slot=in_injured_slot(slot),
     )
 
 

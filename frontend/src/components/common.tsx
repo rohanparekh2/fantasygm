@@ -54,8 +54,12 @@ export function BeforeAfter({ before, after, format = pct }: { before: number; a
   );
 }
 
+const HEALTHY = new Set(["ACTIVE", "NORMAL", "HEALTHY"]);
+
 export function PlayerName({ player, sub = true }: { player: Player; sub?: boolean }) {
-  const out = player.injury_status;
+  // Platforms report healthy players as ACTIVE or NORMAL too: only flag real statuses.
+  const status = typeof player.injury_status === "string" ? player.injury_status : "";
+  const out = status && !HEALTHY.has(status.toUpperCase()) ? status : null;
   return (
     <span className="player-name">
       <span className="pn">{player.name}</span>
@@ -66,6 +70,23 @@ export function PlayerName({ player, sub = true }: { player: Player; sub?: boole
           {player.pro_team ? ` · ${player.pro_team}` : ""}
         </span>
       )}
+    </span>
+  );
+}
+
+const SMALL_WORDS = new Set(["and", "of", "the", "a"]);
+const AVATAR_COLORS = ["#2563eb", "#7c3aed", "#db2777", "#ea580c", "#0891b2", "#059669", "#ca8a04", "#4f46e5", "#be123c", "#0d9488"];
+
+/** A team's initials on a color picked from its id, like a fantasy site's default team logo. */
+export function TeamAvatar({ id, name, size = 32 }: { id: string; name: string; size?: number }) {
+  const words = name.replace(/[^\p{L}\p{N} ]/gu, " ").split(/\s+/).filter((w) => w && !SMALL_WORDS.has(w.toLowerCase()));
+  const initials = (words.length > 1 ? words[0][0] + words[1][0] : (words[0] ?? "?").slice(0, 2)).toUpperCase();
+  let h = 0;
+  for (const c of id + name) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return (
+    <span className="avatar" aria-hidden
+      style={{ width: size, height: size, fontSize: size * 0.38, background: AVATAR_COLORS[h % AVATAR_COLORS.length] }}>
+      {initials}
     </span>
   );
 }

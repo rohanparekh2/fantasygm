@@ -342,7 +342,7 @@ def backtest_nfl(records: Iterable[tuple], opponents: dict, seasons: Iterable[in
             theirs = actual(league.team(league.opponent(team.id, week)))
             mine = actual(team)
             o = Outcome(_result(mine, theirs), _result(mine, theirs), points=mine)
-            plan = stream_plan(league, sport, team.id, n_sims=n_sims, seed=seed)
+            plan = stream_plan(league, sport, team.id, n_sims=n_sims, seed=seed, objective="win")  # graded on this week
             versions = {"best move": plan.plan[:1], "whole plan": plan.plan,
                         "rule of thumb": _nfl_rule_of_thumb(league, sport, team, week)}
             for m, moves in versions.items():

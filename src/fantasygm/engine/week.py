@@ -9,6 +9,7 @@ the pickup's effect.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Callable
 
 import numpy as np
 
@@ -173,9 +174,31 @@ def punts(sport: SportModule, team: Team, league: League) -> list[str]:
     return [stat for stat, r in rates(team, league).items() if r < PUNT_RATE]
 
 
+# Positions that fill only their own lineup slot: a second one sits on the bench all season.
+LIKE_FOR_LIKE = ("K", "DST")
+
+
+def can_drop(team: Team, add: Player, drop: Player, plays: Callable[[Player], bool]) -> bool:
+    """Whether dropping `drop` to pick up `add` is a move a manager would make.
+
+    - A player in an IR/IL slot doesn't hold a roster spot, so dropping him makes no room.
+    - Kickers and defenses are swapped for each other: picking one up means dropping the one you
+      have, unless yours misses a week that counts (`plays` is False: a bye or an injury), when
+      carrying two for a while makes sense.
+    """
+    if drop.injured_slot:
+        return False
+    single = set(add.positions) & set(LIKE_FOR_LIKE)
+    if not single or set(drop.positions) & single:
+        return True
+    return not any(set(p.positions) & single and plays(p) for p in team.roster if p.id != drop.id)
+
+
 def drop_candidates(league: League, sport: SportModule, team: Team, k: int = 3) -> list[Player]:
-    """Who to drop for a pickup: anyone out for the week first, then the least valuable."""
+    """Who to drop for a pickup: anyone out for the week first, then the least valuable. Never a
+    player in an IR/IL slot (see can_drop)."""
     week = league.current_week
-    out = [p for p in team.roster if not p.available(week)]
-    rest = sorted((p for p in team.roster if p.available(week)), key=lambda p: sport.player_value(p, league))
+    roster = [p for p in team.roster if not p.injured_slot]
+    out = [p for p in roster if not p.available(week)]
+    rest = sorted((p for p in roster if p.available(week)), key=lambda p: sport.player_value(p, league))
     return (out + rest)[:k]

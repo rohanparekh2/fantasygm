@@ -61,6 +61,9 @@ class Player:
     pro_team: str | None = None
     injury_status: str | None = None  # informational, as the platform reports it
     out_until_week: int | None = None  # produces nothing in weeks before this one
+    # In an IR/IL slot on its fantasy team. Dropping him frees that slot, not a roster spot, so he
+    # can't be the drop that makes room for a pickup.
+    injured_slot: bool = False
 
     def available(self, week: int) -> bool:
         return self.out_until_week is None or week >= self.out_until_week

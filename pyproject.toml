@@ -17,7 +17,7 @@ fantasygm = "fantasygm.cli:main"
 
 [project.optional-dependencies]
 yahoo = ["yahoo_fantasy_api", "yahoo_oauth"]
-espn = ["espn-api"]
+espn = ["espn-api", "browser_cookie3"]
 data = ["nba_api", "pandas"]
 nfl = ["nflreadpy>=0.1.5"]
 sleeper = ["requests", "fantasygm[nfl]"]

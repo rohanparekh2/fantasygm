@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
-from fantasygm.adapters.base import NeedsLogin, PlatformAdapter, find_key, out_until_week
+from fantasygm.adapters.base import NeedsLogin, PlatformAdapter, find_key, in_injured_slot, out_until_week
 from fantasygm.models import (
     Category,
     League,
@@ -286,6 +286,7 @@ def to_player(entry: dict, sport: Sport, current_week: int) -> Player:
         pro_team=entry.get("editorial_team_abbr") or None,
         injury_status=entry.get("status") or None,
         out_until_week=out_until_week(entry.get("status"), entry.get("selected_position"), current_week),
+        injured_slot=in_injured_slot(entry.get("selected_position")),
     )
 
 

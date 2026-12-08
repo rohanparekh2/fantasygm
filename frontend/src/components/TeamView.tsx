@@ -2,7 +2,7 @@ import { api, type League } from "../api";
 import { record, stat } from "../format";
 import { useAsync } from "../hooks";
 import { CategoryBars } from "./charts";
-import { ErrorCard, Loading, PlayerName, Section } from "./common";
+import { ErrorCard, Loading, PlayerName, Section, TeamAvatar } from "./common";
 
 interface Props {
   league: League;
@@ -23,6 +23,7 @@ export function TeamView({ league, me, teamId, onTeam, onTrade }: Props) {
   return (
     <>
       <div className="team-switch">
+        {summary && <TeamAvatar id={summary.id} name={summary.name} size={40} />}
         <label className="picker inline">
           <span>Team</span>
           <select value={teamId} onChange={(e) => onTeam(e.target.value)}>

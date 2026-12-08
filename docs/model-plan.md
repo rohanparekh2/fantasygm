@@ -704,6 +704,16 @@ missed the ones that fix lineup holes; for one demo team it found no trades at a
 side is still the weak spot (r = 0.55): the screen judges the partner against an average team in
 a typical week, while the simulation uses their real schedule.
 
+After the fix, on the 300 random moves from the season plan's check, the strength screen ranks
+simulated value better than fit (rank correlation 0.95 against 0.86). So the season plan now uses
+fit to choose which players to try (free agents and targets who fit, its trade chips) and the
+strength screen to choose which moves to simulate. On the same five demo teams:
+
+| Season plan moves | Pickups found | Avg best pickup | Trades found | Avg best trade | Avg trade |
+|---|---|---|---|---|---|
+| Ranked by fit | 16 | +6.38 | 14 | +3.91 | +2.73 |
+| Ranked by the strength screen | 16 | +6.39 | 14 | +4.82 | +3.65 |
+
 ## 7. Risks and open questions
 
 - **nba_api pace:** stats.nba.com throttles requests. Rotation and usage data are about 1,230

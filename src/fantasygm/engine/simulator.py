@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from fantasygm.models import League, Team
+from fantasygm.models import League, ScoringType, Team
 from fantasygm.randomness import RandomSource
 from fantasygm.sports.base import SportModule
 
@@ -74,10 +74,18 @@ def simulate_season(
     seed: int = 0,
     cache: SampleCache | None = None,
     track: str | None = None,
+    force: tuple[int, bool] | None = None,
 ) -> SeasonOutlook:
-    """Pass `track` (a team id) to record who that team plays in each playoff week."""
+    """Pass `track` (a team id) to record who that team plays in each playoff week.
+
+    `force` = (week, won): with `track`, that team's result that week is set (a 1-0 win or loss; in
+    the playoffs, advancing or going out) instead of simulated. Everything else is drawn as usual,
+    so comparing a forced win with a forced loss (same seed) measures what the week is worth.
+    Head-to-head points leagues only."""
     if sport.sport is not league.sport:
         raise ValueError(f"{type(sport).__name__} cannot simulate a {league.sport.value} league")
+    if force is not None and (track is None or league.scoring.scoring_type is not ScoringType.H2H_POINTS):
+        raise ValueError("force needs a tracked team in a head-to-head points league")
 
     rand = RandomSource(seed)
     cache = cache or SampleCache()
@@ -104,6 +112,10 @@ def simulate_season(
             sample(league.team(m.team_a), m.week), sample(league.team(m.team_b), m.week), league.scoring
         )
         ia, ib = index[m.team_a], index[m.team_b]
+        if force is not None and m.week == force[0] and track in (m.team_a, m.team_b):
+            a_won = force[1] == (m.team_a == track)
+            r = r._replace(wins=np.full(n_sims, float(a_won)), losses=np.full(n_sims, float(not a_won)),
+                           ties=np.zeros(n_sims))
         wins[ia] += r.wins
         losses[ia] += r.losses
         ties[ia] += r.ties
@@ -166,6 +178,9 @@ def simulate_season(
                 r = sport.score_matchup(a, b, league.scoring)
                 a_wins = (r.wins > r.losses) | ((r.wins == r.losses) & (sa[j] < sb[j]))  # ties: higher seed
                 a_advances[j] = np.where(tb[j] < 0, True, np.where(ta[j] < 0, False, a_wins))
+            if force is not None and week == force[0]:
+                me = index[track]
+                a_advances = np.where(ta == me, force[1], np.where(tb == me, not force[1], a_advances))
         slot_team = np.where(a_advances, ta, tb)
         slot_seed = np.where(a_advances, sa, sb)
     champions = slot_team[0]
