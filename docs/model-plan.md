@@ -662,18 +662,47 @@ the categories' order changed between seeds.
 |---|---|
 | Category worth, seed 0 vs seed 1 | Moves under 0.1 pts title odds (re-simulation: up to 1 pt) |
 | Weekly estimate vs re-simulating each push, 4,000 sims | r = 0.86 and 0.82 across categories; sums 0.78 and 1.09 of re-simulation |
-| Fit difference vs simulated value, 300 random pickups and 1-for-1 trades | r = 0.90, slope 1.15, rank 0.86 (strength screen: r = 0.85, rank 0.82) |
+| Fit difference vs simulated value, 300 random pickups and 1-for-1 trades | r = 0.90, slope 1.15, rank 0.86 (strength screen: r = 0.85, rank 0.82; after the screen fix below, r = 0.88, rank 0.95) |
 
 Found along the way: the analytic weekly moments understate the simulated spread far more in
 PTS/REB/AST (by 20–36%) than in STL/BLK (2–4%), since lineup limits and games played add spread
 to volume stats. Sizing pushes from them made STL every team's top category. Pushes now come from
-the simulated weeks. The same understatement affects the analytic screens (week_moments) used by
-pickups and the trade finder; their final rankings are by full simulation, so it only affects
-what gets shortlisted.
+the simulated weeks. The same understatement affected the screens behind pickups and the trade
+finder; fixed next.
 
 Fit is a straight line through what a player produces, so for stars it's too high (a
 superstar scores more title-odds points than the team has). The page shows it as a score for
 comparing players and gives odds only for simulated moves.
+
+**Screens' typical week (2026-12-08).** The basketball typical week (`week_moments`) behind
+the trade and pickup screens, category win rates, trade explanations and profiles now counts
+games the way the simulation does:
+
+- **Missed games.** Each game is played with the simulation's chances (`play_chances`, with
+  absences clustering), so a typical week's means drop about 10% and its spread rises, most in
+  volume stats: missing a game removes a whole game's points but few steals. (`typical_week` in
+  `nbasim`; only when the projections give play chances, as the simulation does.)
+- **Daily lineups.** Only games that make the daily lineup count, by the simulation's own count
+  (`counted_games`, averaged over the weeks left; about 3 ms a team for a season).
+
+Against the simulation, team by team in the demo league: means went from 10–11% too high to
+within 1%, and spreads from 2–25% too low to within 0–6%. The lineups mattered most for trades:
+one that gave a team two centers for its empty C slots read as costing it 18 points a week, where
+the simulation has it gaining 2.
+
+Trade finder and pickups on five demo teams, the same 1,000-simulation baseline, with each
+version of the typical week (score: title odds plus a quarter of playoff odds, simulated in full):
+
+| Typical week | Trades found (of 25) | Best trade | Top-5 mean | Best pickup | Screen vs sim: mine | Partner | Partner check agrees |
+|---|---|---|---|---|---|---|---|
+| Old: every scheduled game | 16 | +4.7 | +3.9 | +4.1 | r = 0.44 | r = 0.41 | 48% |
+| Missed games | 18 | +4.8 | +3.7 | +3.9 | 0.59 | 0.50 | 57% |
+| Missed games and daily lineups | 25 | +9.0 | +7.6 | +4.8 | 0.83 | 0.55 | 63% |
+
+The old screen let through trades the simulation then showed hurting the partner (rejected), and
+missed the ones that fix lineup holes; for one demo team it found no trades at all. The partner
+side is still the weak spot (r = 0.55): the screen judges the partner against an average team in
+a typical week, while the simulation uses their real schedule.
 
 ## 7. Risks and open questions
 

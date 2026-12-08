@@ -210,8 +210,14 @@ The edge is small and within noise. In football the usual lineup is almost alway
 
 Checks on the demo league:
 - **Stability:** measuring a category's worth week by week is far steadier than re-simulating the season with the push. Between two seeds, the estimate moves under 0.1 pts of title odds and re-simulation up to 1 pt. The two agree (r = 0.82 to 0.86 across categories), with re-simulation's own seed-to-seed swing as the margin.
-- **Push size:** the analytic weekly moments understate the simulated spread in points and rebounds by a third but in steals and blocks by only 3%, so pushes are sized from the simulated weeks. Sizing them analytically had made steals look like everyone's top category.
-- **Fit:** on 300 random pickups and one-for-one trades across five teams, the difference in fit predicts the simulated change in odds (title plus a quarter of playoff) with r = 0.90 and a slope of 1.15 (rank correlation 0.86). The generic strength screen that pickups and the trade finder use scores r = 0.85 (rank 0.82). Fit is a straight line, so it is too high for stars; the page shows it as a score for comparing players and leaves odds to the simulated moves.
+- **Push size:** pushes are sized from the simulated weeks. The analytic typical week understated the spread in points and rebounds by a third but in steals and blocks by only 3%, which made steals look like everyone's top category. (The typical week has since been fixed too; see below.)
+- **Fit:** on 300 random pickups and one-for-one trades across five teams, the difference in fit predicts the simulated change in odds (title plus a quarter of playoff) with r = 0.90 and a slope of 1.15 (rank correlation 0.86). The generic strength screen that pickups and the trade finder use scored r = 0.85 (rank 0.82) at the time; after the screening fix below, r = 0.88 and rank 0.95, so it now ranks random moves better than fit does. Fit is a straight line, so it is too high for stars; the page shows it as a score for comparing players and leaves odds to the simulated moves.
+
+### Screening moves (basketball)
+
+The trade finder and pickups try hundreds of moves with a fast estimate of a typical week, then simulate the best in full. That estimate now counts games the way the simulation does: players miss games at the simulation's rates (absences cluster), and only games that make the daily lineup count, by position. Before, it counted every scheduled game, so it overrated deep or position-crowded rosters and missed trades that fill lineup holes.
+
+On five demo teams, with the same final simulations, the trade finder found 25 trades instead of 16. Its best trades gained +9.0 instead of +4.7 pts (title odds plus a quarter of playoff odds), and its best pickups +4.8 instead of +4.1. The estimate's agreement with the simulation rose from r = 0.44 to 0.83 for your side of a trade, and from 0.41 to 0.55 for the other team's side. The other team's side is still the weak spot: the screen judges them against an average team, not their real schedule. Details are in `docs/model-plan.md`.
 
 ### Trade cards
 

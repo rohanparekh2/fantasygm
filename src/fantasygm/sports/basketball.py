@@ -20,7 +20,7 @@ from fantasygm.models import (
 from fantasygm.randomness import RandomSource
 from fantasygm.sports.base import Moments, SportModule, win_probability
 from fantasygm.sports.lineup import fill_lineup
-from fantasygm.sports.nbasim import game_moments, joint_moments, sample_week
+from fantasygm.sports.nbasim import game_moments, joint_moments, play_chances, sample_week, typical_week
 from fantasygm.sports.scoring import WeekResult, category_value, score_categories, score_points
 
 NINE_CAT: tuple[Category, ...] = (
@@ -74,6 +74,9 @@ class BasketballModule(SportModule):
         self._values: dict[str, float] = {}
         self._typical_games: dict[str, float] = {}
         self._games_counted_cache: dict[tuple, dict[str, int]] = {}
+        # The simulation lets a player miss games when the projections give each game's chances
+        # of playing (game_line); the typical week does the same, with a game a few ahead's.
+        self._chances = play_chances(4, False) if hasattr(projections, "game_line") else None
 
     @staticmethod
     def categories(league: League) -> tuple[Category, ...]:
@@ -266,22 +269,37 @@ class BasketballModule(SportModule):
             self._typical_games[player.id] = total / len(weeks)
         return self._typical_games[player.id]
 
-    def week_moments(self, team: Team, league: League) -> Moments:
-        """Team totals in a typical remaining week.
+    def lineup_games(self, team: Team, league: League) -> dict[str, float]:
+        """Each player's games that count in a typical week left: the simulation's own count
+        (daily lineups by position, bench players only on days a starter sits), averaged over
+        the regular-season weeks left (the playoff weeks once those are all that's left)."""
+        future = [w for w in range(league.current_week + 1, league.regular_season_weeks + 1)]
+        future = future or [w for w in league.playoff_weeks() if w > league.current_week]
+        weeks, part = (future, "remaining") if future else ([league.current_week], "all")
+        if len(self._games_counted_cache) > 50_000:  # screening makes many rosters; keep memory bounded
+            self._games_counted_cache.clear()
+        total: dict[str, float] = {}
+        for w in weeks:
+            for pid, (n, _) in self.counted_games(team, w, league, part).items():
+                total[pid] = total.get(pid, 0.0) + n
+        return {pid: n / len(weeks) for pid, n in total.items()}
 
-        Ignores daily lineup limits (the full simulation handles them), so it
-        slightly overrates deep benches. Good enough for screening trades.
+    def week_moments(self, team: Team, league: League) -> Moments:
+        """Team totals in a typical remaining week, counting games the way the simulation does:
+        only games that make the daily lineup, each with the chance he misses it. (The simulation
+        doesn't move a bench player up when a starter misses a game, so neither does this.)
         """
         points = self.points(league)
         stats = ["FPTS"] if points is not None else _needed_stats(self.categories(league))
         mean = dict.fromkeys(stats, 0.0)
         var = dict.fromkeys(stats, 0.0)
+        counted = self.lineup_games(team, league)
         for player in team.roster:
             per_game = self.projections.per_game(player)
-            games = self.typical_games(player, league)
+            games = counted.get(player.id, 0.0)
             if not per_game or games <= 0:
                 continue
-            for stat, (m, v) in game_moments(per_game, games, stats, points).items():
+            for stat, (m, v) in typical_week(per_game, games, stats, points, self._chances).items():
                 mean[stat] += m
                 var[stat] += v
         return {stat: (mean[stat], var[stat]) for stat in mean}

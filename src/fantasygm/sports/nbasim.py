@@ -244,12 +244,11 @@ def joint_moments(game: Mapping[str, float], points: Mapping[str, float] | None)
     return _joint_cache[key]
 
 
-def game_moments(game: Mapping[str, float], games: float, stats: Iterable[str],
-                 points: Mapping[str, float] | None = None) -> dict[str, tuple[float, float]]:
-    """Mean and variance of weekly totals over `games` copies of one projected game he plays
-    (games may be fractional: a typical week's average). FPTS needs `points`."""
+def game_parts(game: Mapping[str, float], stats: Iterable[str],
+               points: Mapping[str, float] | None = None) -> dict[str, tuple[float, float]]:
+    """One projected game's mean and variance of each stat if he plays it, without the week-long
+    factors. FPTS needs `points`."""
     p = _parts(game)
-    shared = WEEK_MINUTES_SD ** 2 + WEEK_RATE_SD ** 2
     out = {}
     for s in stats:
         if s in JOINT:
@@ -257,5 +256,56 @@ def game_moments(game: Mapping[str, float], games: float, stats: Iterable[str],
         else:
             mu = _mean(game, s)
             v = p.get(s, mu) + mu ** 2 * p["_c2"]
-        out[s] = (mu * games, games * v + (mu * games) ** 2 * shared)
+        out[s] = (mu, v)
     return out
+
+
+def game_moments(game: Mapping[str, float], games: float, stats: Iterable[str],
+                 points: Mapping[str, float] | None = None) -> dict[str, tuple[float, float]]:
+    """Mean and variance of weekly totals over `games` copies of one projected game he plays
+    (games may be fractional: a typical week's average). FPTS needs `points`."""
+    shared = WEEK_MINUTES_SD ** 2 + WEEK_RATE_SD ** 2
+    return {s: (mu * games, games * v + (mu * games) ** 2 * shared)
+            for s, (mu, v) in game_parts(game, stats, points).items()}
+
+
+def typical_week(game: Mapping[str, float], games: float, stats: Iterable[str],
+                 points: Mapping[str, float] | None = None,
+                 chances: Mapping[str, float] | None = None) -> dict[str, tuple[float, float]]:
+    """Mean and variance of weekly totals over `games` copies of one projected game, each played
+    with `chances` ("P_PLAY", "P_RETURN" as in `sample_week`; None: he plays them all). Missing
+    games, which cluster, take whole games' production away: far more spread in points or
+    rebounds than in steals. A fractional `games` (a typical week's average) interpolates
+    between the whole counts on either side."""
+    parts = game_parts(game, stats, points)
+    shared = WEEK_MINUTES_SD ** 2 + WEEK_RATE_SD ** 2
+
+    def whole(k: int) -> dict[str, tuple[float, float]]:
+        played, together = _played(k, chances)
+        return {s: (mu * played, v * played + mu * mu * together + (mu * played) ** 2 * shared)
+                for s, (mu, v) in parts.items()}
+
+    lo = int(games)
+    frac = games - lo
+    low = whole(lo)
+    if frac <= 0:
+        return low
+    high = whole(lo + 1)
+    return {s: ((1 - frac) * low[s][0] + frac * high[s][0], (1 - frac) * low[s][1] + frac * high[s][1])
+            for s in parts}
+
+
+_played_cache: dict[tuple, tuple[float, float]] = {}
+
+
+def _played(k: int, chances: Mapping[str, float] | None) -> tuple[float, float]:
+    """Expected games played out of k, and the sum of the played indicators' covariances."""
+    if k <= 0:
+        return 0.0, 0.0
+    if not chances:
+        return float(k), 0.0
+    key = (k, chances.get("P_PLAY"), chances.get("P_RETURN"))
+    if key not in _played_cache:
+        m, cov = play_marginals([dict(chances)] * k)
+        _played_cache[key] = (float(sum(m)), float(cov.sum()))
+    return _played_cache[key]
