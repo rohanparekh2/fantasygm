@@ -285,6 +285,54 @@ def cmd_backtest_nba(args) -> None:
             "new, with play chances": (0, new_sampler)}, matchups_per_week=args.matchups).summary())
 
 
+def cmd_backtest_streams(args) -> None:
+    """Replay past weeks: does following the streaming plan win more than standing pat?"""
+    import sys as _sys
+
+    from tradesim.data import streamcalib
+
+    def progress(i: int, n: int) -> None:
+        print(f"\r  week {i} of {n}", end="", file=_sys.stderr, flush=True)
+
+    if args.sport == "basketball":
+        from tradesim.data.nbacontext import Replay, fit_context
+        from tradesim.data.nbaextra import load_odds, load_rotations
+        from tradesim.data.nbalogs import load_game_logs, load_positions
+        from tradesim.loader import current_season
+
+        seasons = sorted(args.seasons)
+        years = list(range(seasons[0] - 3, seasons[-1] + 1))
+        print(f"Loading NBA game logs {years[0]}-{years[-1]} and replaying them...")
+        rows = load_game_logs(years, current=current_season(Sport.BASKETBALL))
+        games = Replay(rows, load_positions(years), load_odds(years), rotations=load_rotations(years)).run(
+            range(years[0] + 1, seasons[-1] + 1))
+        for season in seasons:
+            ctx = fit_context([g for g in games if g.season in (season - 2, season - 1)])
+            weeks = streamcalib.nba_weeks(games, ctx, season)
+            print(f"\n{season}-{(season + 1) % 100:02d}, from November 1 ({len(weeks)} weeks):")
+            r = streamcalib.backtest_nba(weeks, n_sims=args.sims, progress=progress)
+            print("\n" + r.summary())
+        return
+    from tradesim.data.nfl import AVAILABILITY_SEASONS, load_nflverse, load_reports
+    from tradesim.data.nflmodel import NflModel, backtest
+
+    seasons = sorted(args.seasons)
+    print(f"Loading nflverse {seasons[0] - 1}-{seasons[-1]} and injury reports...")
+    data = load_nflverse([seasons[0] - 1, *seasons])
+    reports = load_reports(range(seasons[0] - AVAILABILITY_SEASONS, seasons[0] - 1))
+    model = NflModel(data["player_games"], data["team_games"], data["games"], {"rec": 0.5}, data["snaps"],
+                     fit_seasons=[seasons[0] - 1])
+    print("Projecting every week from the injury report...")
+    result = backtest(model, [(s, w) for s in seasons for w in range(1, 18)], min_points=0.0, realistic=True,
+                      injuries={**reports["injuries"], **data["injuries"]}, snaps=reports["snaps"] + data["snaps"])
+    opponents = {}
+    for g in data["games"]:
+        opponents[(g["season"], g["week"], g["home_team"])] = g["away_team"]
+        opponents[(g["season"], g["week"], g["away_team"])] = g["home_team"]
+    r = streamcalib.backtest_nfl(result.records, opponents, seasons, n_sims=args.sims, progress=progress)
+    print("\n" + r.summary())
+
+
 def cmd_compare_projections(args) -> None:
     """Score our logged football projections against ESPN's, once the games are final."""
     from tradesim.adapters.espn import PROJECTION_LOG_DIR
@@ -345,6 +393,11 @@ def main(argv: list[str] | None = None) -> None:
     bn.add_argument("--seasons", type=int, nargs="+", default=[2025], help="season start years (default 2025)")
     bn.add_argument("--matchups", type=int, default=50, help="synthetic matchups per week for calibration")
 
+    bs = sub.add_parser("backtest-streams", help="replay past weeks: does the streaming plan beat standing pat?")
+    bs.add_argument("--sport", choices=["basketball", "football"], default="basketball")
+    bs.add_argument("--seasons", type=int, nargs="+", default=[2025], help="season start years (default 2025)")
+    bs.add_argument("--sims", type=int, default=1000, help="simulations per option (default 1000)")
+
     cp = sub.add_parser("compare-projections", help="score our football projections against ESPN's so far")
     cp.add_argument("--league", help="only this league id")
 
@@ -353,6 +406,8 @@ def main(argv: list[str] | None = None) -> None:
         return cmd_compare_projections(args)
     if args.command == "backtest-nba":
         return cmd_backtest_nba(args)
+    if args.command == "backtest-streams":
+        return cmd_backtest_streams(args)
     if args.command == "backtest-nfl":
         return cmd_backtest_nfl(args)
     if args.command == "serve":

@@ -165,6 +165,16 @@ Category and points leagues are both supported. Besides the nine standard catego
 
 Each suggestion says what it assumes (the scoring and the dropped player's role) and which categories it helps and costs. "Season impact" on any suggestion simulates the rest of the season with and without the move.
 
+`tradesim backtest-streams --sport basketball|football --seasons ...` replays past weeks: ten teams drafted from what was known at the week's start, the next best players as free agents, and each team's actual result with no moves, with the plan, and with a rule of thumb, against an opponent who stands pat.
+
+| Gain over standing pat, per team-week | Basketball (9-cat, 2024-25 and 2025-26, 460) | Football (2025 and 2026, 1,440) |
+|---|---|---|
+| The plan | +0.19 ± 0.04 categories; matchups won +4.6 pts | +5.8 points; win chance +7.1 pts |
+| Rule of thumb | +0.05 ± 0.03 categories (most games this week); +0.0 pts | +4.5 points; +5.6 pts (biggest projected-points swap) |
+| The plan's own prediction | +0.26 categories (a quarter too high) | +8.3 pts (about right) |
+
+In basketball the plan clearly beats the rule of thumb: timing and the categories in play matter more than raw games. In football a single move ranked by win chance does no better than one ranked by projected points; the plan's edge there comes from making a second move when one helps.
+
 ### Injury news
 
 While the web app is open it reloads your platform leagues every 30 minutes (`TRADESIM_REFRESH_MINUTES`). nflverse's injury report and depth charts refresh on the same schedule. Each reload compares every player's status with the last load. Changes show up as injury news, with your team's first, and the page offers the updated odds.

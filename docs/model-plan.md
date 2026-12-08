@@ -576,8 +576,42 @@ streams`, the This week view).
   win chance or expected categories, the categories it helps and costs, and the scoring assumed.
 
 Not yet checked against live leagues: the Yahoo and ESPN keys for pickup limits are from their
-API docs and libraries. No backtest of streaming advice yet (it would replay past weeks' free
-agents and score the suggested moves).
+API docs and libraries.
+
+**Streaming backtest** (`data/streamcalib.py`, `tradesim backtest-streams`), 2026-12-08. Each past
+week, ten teams are drafted from what was known at the week's start, the next best players are
+free agents, and every team plays its real opponent (who stands pat) four ways. Each version is
+scored by what actually happened, with the same lineup rules. ± is one standard error.
+
+Basketball, 9-cat H2H (each category counts), 2024-25 and 2025-26 from November, 460 team-weeks:
+
+| | Moves a week | Categories gained | Predicted | Matchups won |
+|---|---|---|---|---|
+| Best single move | 0.97 | +0.15 ± 0.03 | +0.20 | +2.5 ± 1.2 pts |
+| Whole plan (up to 3) | 1.3 | +0.19 ± 0.04 | +0.26 | +4.6 ± 1.4 pts |
+| Rule of thumb: most games, drop the least valuable, Monday | 1 | +0.05 ± 0.03 | | −0.1 ± 1.4 pts |
+
+The plan beats the rule of thumb by 0.14 ± 0.04 categories a week on the same team-weeks: timing
+(keeping the dropped player's early games) and picking for the categories in play are worth more
+than raw games. It overstates its own gains by about a quarter (predicted +0.26, got +0.19).
+
+Football, half PPR, 2025 and 2026 weeks 4–17, six leagues a week, 1,440 team-weeks (this week
+only; projections from the realistic backtest):
+
+| | Moves a week | Points gained | Win chance gained | Predicted |
+|---|---|---|---|---|
+| Best single move | 0.93 | +4.2 ± 0.2 | +5.2 ± 0.8 pts | +5.6 pts |
+| Whole plan (up to 3) | 1.8 | +5.8 ± 0.3 | +7.1 ± 0.9 pts | +8.3 pts |
+| Rule of thumb: the swap that most raises projected points | 1 | +4.5 ± 0.2 | +5.6 ± 0.8 pts | |
+
+The plan's predictions are about right (+8.3 predicted, +7.1 won). But one move ranked by
+simulated win chance is no better than one ranked by projected points (+5.2 vs +5.6): in
+football, chasing variance doesn't pay on its own. The plan's edge (+1.5 ± 0.8 win chance, +1.4
+points over the rule of thumb) comes from making a second move when one helps. Not tested: the
+three-week lookahead and playoff discounting (later weeks' projections would use later news).
+
+Caveats: synthetic leagues (basketball lineups are ten UTIL spots, rosters drafted fresh each week,
+healthy players only); in basketball, a starter who sits scores zero rather than being benched.
 
 **M1 (foundation): done.** The realistic harness with RMSE, bias and calibration bands;
 projection logging against ESPN with `tradesim compare-projections`; unmodeled scoring rules

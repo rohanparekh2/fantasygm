@@ -195,3 +195,48 @@ def test_sleeper_transactions():
 @pytest.mark.parametrize("delay", [0, 1])
 def test_describe_mentions_next_day_rule(delay):
     assert ("next day" in LeagueRules(add_delay_days=delay).describe("x")) == bool(delay)
+
+
+# --- The streaming backtest ---
+
+def _nfl_records(noise: float):
+    from tradesim.data.streamcalib import NFL_FREE_AGENTS, NFL_ROSTER
+    rng = np.random.default_rng(1)
+    teams = [f"T{i:02d}" for i in range(32)]
+    records, opponents = [], {}
+    players = []
+    for pos, count in NFL_ROSTER.items():
+        for j in range((count * 10 + NFL_FREE_AGENTS[pos]) + 4):
+            players.append((f"{pos}{j}", pos, teams[j % 32] if pos != "DST" else teams[j % 32],
+                            rng.uniform(3, 20), int(rng.integers(5, 12))))
+    for week in range(1, 9):
+        for a, b in zip(teams[::2], teams[1::2]):
+            opponents[(2030, week, a)], opponents[(2030, week, b)] = b, a
+        for pid, pos, team, mean, bye in players:
+            if week == bye:
+                continue
+            proj = mean * rng.uniform(0.8, 1.2)
+            records.append((2030, week, team, pid, pos, max(proj + noise * rng.normal(0, 5), 0.0), proj))
+    return records, opponents
+
+
+def test_streaming_backtest_football_runs_and_helps_when_projections_are_right():
+    from tradesim.data.streamcalib import backtest_nfl
+    records, opponents = _nfl_records(noise=0.0)
+    r = backtest_nfl(records, opponents, [2030], n_sims=300, first_week=4)
+    assert len(r.outcomes) == 5 * 10
+    gains = [o.after["whole plan"] - o.base for o in r.outcomes]
+    assert min(gains) >= 0.0 and any(o.moves["best move"] for o in r.outcomes)  # perfect projections can't hurt
+    assert "rule of thumb" in r.summary()
+
+
+def test_nba_week_projections_give_play_chances_by_game():
+    from tradesim.data.streamcalib import NbaWeek, NbaWeekProjections
+    mon = date(2030, 1, 7)
+    w = NbaWeek({"PTS": 20.0, "MIN": 30.0}, [(mon, {}, False), (mon + timedelta(days=1), {}, True)])
+    proj = NbaWeekProjections({7: w})
+    p = Player("nba:7", "x", Sport.BASKETBALL, ("PG",))
+    assert proj.games_in_week(p, 1) == 2 and proj.game_days(p, 1) == {mon, mon + timedelta(days=1)}
+    first, second = proj.game_line(p, mon), proj.game_line(p, mon + timedelta(days=1))
+    assert first["PTS"] == 20.0 and first["P_PLAY"] > second["P_PLAY"]  # later and on a back-to-back
+    assert proj.game_line(p, mon + timedelta(days=3)) is None
