@@ -210,19 +210,31 @@ def cmd_backtest_nfl(args) -> None:
 
 
 def cmd_backtest_nba(args) -> None:
-    """Score the NBA projection model against the current blend and season averages on past games."""
+    """Score the NBA model on past seasons: its game projections against the old blend and against
+    usual minutes and rates alone, then the simulation's weekly win probabilities (calibration)."""
+    from tradesim.data.nbacalib import all_games_sampler, calibrate, new_sampler, old_sampler, scheduled_weeks
+    from tradesim.data.nbacontext import Replay, evaluate, fit_context
+    from tradesim.data.nbaextra import load_odds, load_rotations
     from tradesim.data.nbalogs import load_game_logs, load_positions
-    from tradesim.data.nbamodel import backtest
     from tradesim.loader import current_season
 
     seasons = sorted(args.seasons)
-    first = seasons[0] - 2  # two earlier seasons: careers and last-season priors
-    current = current_season(Sport.BASKETBALL)
+    first = seasons[0] - 3  # context is fit on the two seasons before each test season, which need one more
+    years = list(range(first, seasons[-1] + 1))
     print(f"Loading NBA game logs {first}-{seasons[-1]}...")
-    rows = load_game_logs(list(range(first, seasons[-1] + 1)), current=current)
-    positions = load_positions(list(range(first, seasons[-1] + 1)))
-    print(f"Projecting every game of {', '.join(map(str, seasons))} from November 1 on, with only earlier games...")
-    print(backtest(rows, seasons, positions).summary())
+    rows = load_game_logs(years, current=current_season(Sport.BASKETBALL))
+    replay = Replay(rows, load_positions(years), load_odds(years), rotations=load_rotations(years))
+    print("Replaying every game with only what was known before it...")
+    games = replay.run(range(first + 1, seasons[-1] + 1))
+    for season in seasons:
+        ctx = fit_context([g for g in games if g.season in (season - 2, season - 1)])
+        print(f"\n{season}-{(season + 1) % 100:02d} (context fit on the two seasons before), from November 1:")
+        print(evaluate([g for g in games if g.season == season],
+                       {"blend": "blend", "usual min x rates": "core", "in context": ctx}).table())
+        print("Weekly win chances, synthetic 10-player teams, from each week's start (missed games count zero):")
+        print(calibrate(scheduled_weeks(games, ctx, season), {
+            "old simulation": (1, old_sampler), "new, plays every game": (0, all_games_sampler),
+            "new, with play chances": (0, new_sampler)}, matchups_per_week=args.matchups).summary())
 
 
 def cmd_compare_projections(args) -> None:
@@ -279,6 +291,7 @@ def main(argv: list[str] | None = None) -> None:
 
     bn = sub.add_parser("backtest-nba", help="measure the NBA projection model on past games")
     bn.add_argument("--seasons", type=int, nargs="+", default=[2025], help="season start years (default 2025)")
+    bn.add_argument("--matchups", type=int, default=50, help="synthetic matchups per week for calibration")
 
     cp = sub.add_parser("compare-projections", help="score our football projections against ESPN's so far")
     cp.add_argument("--league", help="only this league id")

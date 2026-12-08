@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -37,7 +38,7 @@ from tradesim.models import (
     Team,
     WeekProgress,
 )
-from tradesim.sports.basketball import NINE_CAT
+from tradesim.sports.basketball import EXTRA_CATEGORIES, NINE_CAT, POINT_STATS
 
 log = logging.getLogger(__name__)
 
@@ -56,7 +57,14 @@ SCORING_TYPES = {
 NBA_CATEGORIES: dict[str, Category] = {
     "FG%": NINE_CAT[0], "FT%": NINE_CAT[1], "3PTM": NINE_CAT[2], "PTS": NINE_CAT[3],
     "REB": NINE_CAT[4], "AST": NINE_CAT[5], "ST": NINE_CAT[6], "BLK": NINE_CAT[7], "TO": NINE_CAT[8],
+    **{name: EXTRA_CATEGORIES[ours] for name, ours in (
+        ("FGM", "FGM"), ("FGA", "FGA"), ("FTM", "FTM"), ("FTA", "FTA"), ("3PTA", "3PA"), ("3PT%", "3P%"),
+        ("OREB", "OREB"), ("DREB", "DREB"), ("DD", "DD"), ("TD", "TD"), ("A/T", "A/TO"), ("MIN", "MIN"))},
 }
+# "made/attempted" display stats in a scoreboard -> the percentage category they make up
+NBA_PAIRS: dict[str, Category] = {"FGM/A": NINE_CAT[0], "FTM/A": NINE_CAT[1], "3PTM/A": EXTRA_CATEGORIES["3P%"]}
+# Yahoo stat name -> our stat, for points leagues
+NBA_POINT_STATS: dict[str, str] = {**{k: k for k in POINT_STATS}, "3PTM": "3PM", "3PTA": "3PA", "ST": "STL"}
 
 SLOT_NAMES = {
     Sport.BASKETBALL: {"Util": "UTIL", "IL+": "IL"},
@@ -113,13 +121,54 @@ def parse_stat_names(raw_settings: dict) -> dict[str, str]:
     }
 
 
+def parse_sort_orders(raw_settings: dict) -> dict[str, bool]:
+    """Display name -> whether higher is better, for stats the settings give a sort order."""
+    return {
+        st["display_name"]: str(st["sort_order"]) != "0"
+        for st in find_key(raw_settings, "stat")
+        if isinstance(st, dict) and "display_name" in st and "sort_order" in st
+    }
+
+
+def parse_nba_points(raw_settings: dict) -> tuple[dict[str, float], list[str]]:
+    """A points league's stat values (our stats) and the scored stats we can't project."""
+    names = parse_stat_names(raw_settings)
+    points: dict[str, float] = {}
+    unmapped = []
+    for mods in find_key(raw_settings, "stat_modifiers"):
+        for st in find_key(mods, "stat"):
+            if not isinstance(st, dict) or "stat_id" not in st or "value" not in st:
+                continue
+            name, value = names.get(str(st["stat_id"]), f"stat {st['stat_id']}"), float(st["value"])
+            if not value:
+                continue
+            if name in NBA_POINT_STATS:
+                points[NBA_POINT_STATS[name]] = points.get(NBA_POINT_STATS[name], 0.0) + value
+            else:
+                unmapped.append(name)
+    return points, unmapped
+
+
+def parse_week_points(raw_scoreboard: dict) -> dict[str, StatLine]:
+    """Each team's fantasy points so far this week, from a scoreboard response."""
+    out: dict[str, StatLine] = {}
+    for team in find_key(raw_scoreboard, "team"):
+        if not isinstance(team, list):
+            continue
+        key = next((k for k in find_key(team, "team_key") if isinstance(k, str)), None)
+        total = next((tp.get("total") for tp in find_key(team, "team_points") if isinstance(tp, dict)), None)
+        if key is not None and total not in (None, ""):
+            out[key] = {"FPTS": float(total)}
+    return out
+
+
 def parse_week_stats(raw_scoreboard: dict, stat_names: dict[str, str]) -> dict[str, StatLine]:
     """Each team's totals so far this week, from a scoreboard response.
 
     "FGM/A" style stats ("120/250") become makes and attempts; percentages are
     kept as-is in case the league doesn't show makes and attempts.
     """
-    pairs = {f"{c.makes}/{c.attempts[-1]}": c for c in NBA_CATEGORIES.values() if c.is_ratio}  # "FGM/A"
+    pairs = NBA_PAIRS
     out: dict[str, StatLine] = {}
     for team in find_key(raw_scoreboard, "team"):
         if not isinstance(team, list):
@@ -277,15 +326,23 @@ class YahooAdapter(PlatformAdapter):
         if scoring_type is None:
             raise NotImplementedError(f"Yahoo scoring type {s.get('scoring_type')!r} is not supported")
         categories: tuple[Category, ...] = ()
+        points: dict[str, float] = {}
+        notes: list[str] = []
+        raw_settings = yh.get_settings_raw(key)
         if sport is Sport.BASKETBALL and scoring_type is not ScoringType.H2H_POINTS:
             names = [c["display_name"] for c in lg.stat_categories()]
             unknown = [n for n in names if n not in NBA_CATEGORIES]
             if unknown:
                 raise NotImplementedError(f"unsupported Yahoo categories: {unknown}")
-            categories = tuple(NBA_CATEGORIES[n] for n in names)
-        raw_settings = yh.get_settings_raw(key)
+            order = parse_sort_orders(raw_settings)
+            categories = tuple(replace(NBA_CATEGORIES[n], higher_is_better=order[n]) if n in order
+                               else NBA_CATEGORIES[n] for n in names)
+        elif sport is Sport.BASKETBALL:
+            points, unmapped = parse_nba_points(raw_settings)
+            if unmapped:
+                notes.append("not projected: " + ", ".join(unmapped))
         scoring = ScoringSettings(
-            scoring_type, categories=categories, lineup_slots=parse_roster_slots(raw_settings, sport),
+            scoring_type, categories=categories, points=points, lineup_slots=parse_roster_slots(raw_settings, sport),
         )
 
         current_week = int(s["current_week"])
@@ -344,7 +401,8 @@ class YahooAdapter(PlatformAdapter):
         today = date.today()
         if sport is Sport.BASKETBALL and current_scoreboard and span and span[0] <= today <= span[1]:
             try:
-                stats = parse_week_stats(current_scoreboard, parse_stat_names(raw_settings))
+                stats = (parse_week_points(current_scoreboard) if points
+                         else parse_week_stats(current_scoreboard, parse_stat_names(raw_settings)))
                 progress = WeekProgress(week=current_week, team_stats=stats, as_of=today)
             except Exception as e:  # live stats are a refinement; the week can still be simulated whole
                 log.warning("Couldn't read this week's Yahoo stats: %s", e)
@@ -356,5 +414,5 @@ class YahooAdapter(PlatformAdapter):
             playoff_teams=int(s.get("num_playoff_teams", 1)) if uses_playoff else 1,
             week_dates=week_dates, free_agents=free_agents, my_team_id=lg.team_key(), progress=progress,
             playoff_seeds={k: v for k, v in seeds.items() if uses_playoff and v <= int(s.get("num_playoff_teams", 0))},
-            eliminated=eliminated,
+            eliminated=eliminated, scoring_notes=notes,
         )

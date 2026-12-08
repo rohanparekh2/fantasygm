@@ -213,3 +213,35 @@ def test_espn_scoring_notes():
     assert any("receiving100" in n.replace(" ", "") for n in notes)
     assert not any("rushing100" in n.replace(" ", "") for n in notes)  # scored 0
     assert espn_scoring_notes([{"id": 53, "points": 0.5}, {"id": 43, "points": 6}]) == []
+
+
+def test_yahoo_nba_points_and_directions():
+    from tradesim.adapters.yahoo import parse_nba_points, parse_sort_orders, parse_week_points
+
+    raw = {"settings": [{
+        "stat_categories": {"stats": [
+            {"stat": {"stat_id": 12, "display_name": "PTS", "sort_order": "1"}},
+            {"stat": {"stat_id": 10, "display_name": "3PTM", "sort_order": "1"}},
+            {"stat": {"stat_id": 19, "display_name": "TO", "sort_order": "0"}},
+            {"stat": {"stat_id": 21, "display_name": "PF", "sort_order": "0"}},
+        ]},
+        "stat_modifiers": {"stats": [
+            {"stat": {"stat_id": 12, "value": "1"}}, {"stat": {"stat_id": 10, "value": "0.5"}},
+            {"stat": {"stat_id": 19, "value": "-1"}}, {"stat": {"stat_id": 21, "value": "-0.5"}},
+        ]},
+    }]}
+    points, unmapped = parse_nba_points(raw)
+    assert points == {"PTS": 1.0, "3PM": 0.5, "TO": -1.0} and unmapped == ["PF"]
+    assert parse_sort_orders(raw) == {"PTS": True, "3PTM": True, "TO": False, "PF": False}
+    board = {"teams": [{"team": [[{"team_key": "nba.l.1.t.1"}], {"team_points": {"total": "512.5"}}]}]}
+    assert parse_week_points(board) == {"nba.l.1.t.1": {"FPTS": 512.5}}
+
+
+def test_espn_nba_points_expand_misses():
+    from tradesim.adapters.espn import nba_points
+
+    names = {"13": "FGM", "23": "FGMI", "11": "TO", "9": "PF", "37": "DD"}
+    items = [{"statId": 13, "points": 2}, {"statId": 23, "points": -1}, {"statId": 11, "points": -2},
+             {"statId": 9, "points": -1}, {"statId": 37, "points": 3}]
+    points, unmapped = nba_points(items, names)
+    assert points == {"FGM": 3.0, "FGA": -1.0, "TO": -2.0, "DD": 3.0} and unmapped == ["PF"]

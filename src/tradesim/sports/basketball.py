@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from datetime import date
 from typing import Iterable, Protocol
 
@@ -21,7 +20,8 @@ from tradesim.models import (
 from tradesim.randomness import RandomSource
 from tradesim.sports.base import Moments, SportModule, win_probability
 from tradesim.sports.lineup import fill_lineup
-from tradesim.sports.scoring import WeekResult, category_value, score_categories
+from tradesim.sports.nbasim import game_moments, joint_moments, sample_week
+from tradesim.sports.scoring import WeekResult, category_value, score_categories, score_points
 
 NINE_CAT: tuple[Category, ...] = (
     Category("FG%", makes="FGM", attempts="FGA"),
@@ -35,12 +35,18 @@ NINE_CAT: tuple[Category, ...] = (
     Category("TO", higher_is_better=False),
 )
 
-# Game-to-game spread of each stat, as a fraction of the player's average.
-# Rough guesses. TODO: fit these from real game logs.
-DEFAULT_CV: dict[str, float] = {
-    "FGA": 0.30, "FTA": 0.60, "3PM": 0.65, "PTS": 0.35, "REB": 0.40,
-    "AST": 0.45, "STL": 0.80, "BLK": 0.90, "TO": 0.60,
-}
+# Other categories leagues use, by our stat name. A/TO is a ratio of two counts; 3P% a shooting
+# percentage like FG% and FT%.
+EXTRA_CATEGORIES: dict[str, Category] = {c.stat: c for c in (
+    Category("FGM"), Category("FGA"), Category("FTM"),
+    Category("FTA"), Category("3PA"), Category("3P%", makes="3PM", attempts="3PA"),
+    Category("OREB"), Category("DREB"), Category("DD"), Category("TD"),
+    Category("A/TO", makes="AST", attempts="TO"), Category("MIN"),
+)}
+SHOOTING = {("FGM", "FGA"), ("FTM", "FTA"), ("3PM", "3PA")}  # makes are a share of attempts
+# Stats a points league can score (see nbasim.sample_week).
+POINT_STATS = ("FGM", "FGA", "FTM", "FTA", "3PM", "3PA", "PTS", "REB", "OREB", "DREB", "AST", "STL", "BLK", "TO",
+               "DD", "TD", "MIN")
 
 NO_PROJECTION_VALUE = -99.0
 
@@ -56,14 +62,15 @@ class BasketballProjections(Protocol):
     # and the league has lineup slots, daily lineup limits are simulated.
     # Optional: `per_game_week(player, week) -> StatLine | None`: his average game that week,
     # given who's out (teammates' injuries change it week to week).
+    # Optional: `game_line(player, day) -> StatLine | None`: his projected box score for one game
+    # (with MIN, which the simulation draws first). Used for each day his game counts.
 
 
 class BasketballModule(SportModule):
     sport = Sport.BASKETBALL
 
-    def __init__(self, projections: BasketballProjections, cv: dict[str, float] | None = None):
+    def __init__(self, projections: BasketballProjections):
         self.projections = projections
-        self.cv = {**DEFAULT_CV, **(cv or {})}
         self._values: dict[str, float] = {}
         self._typical_games: dict[str, float] = {}
         self._games_counted_cache: dict[tuple, dict[str, int]] = {}
@@ -72,10 +79,25 @@ class BasketballModule(SportModule):
     def categories(league: League) -> tuple[Category, ...]:
         return league.scoring.categories or NINE_CAT
 
+    @staticmethod
+    def points(league: League) -> dict[str, float] | None:
+        """Stat -> fantasy points, in a points league."""
+        return league.scoring.points if league.scoring.scoring_type is ScoringType.H2H_POINTS else None
+
+    def points_per_game(self, player: Player, league: League) -> float:
+        per_game = self.projections.per_game(player)
+        return game_moments(per_game, 1.0, ["FPTS"], self.points(league))["FPTS"][0] if per_game else 0.0
+
     # --- Player value ---
 
     def player_value(self, player: Player, league: League) -> float:
-        """Sum of per-game category z-scores, relative to every rostered player and free agent."""
+        """Sum of per-game category z-scores, relative to every rostered player and free agent
+        (in a points league, projected fantasy points per game)."""
+        if self.points(league) is not None:
+            if player.id not in self._values:
+                self._values[player.id] = (self.points_per_game(player, league)
+                                           if self.projections.per_game(player) else NO_PROJECTION_VALUE)
+            return self._values[player.id]
         if player.id not in self._values:
             pool = league.all_players
             if player not in pool:
@@ -120,23 +142,28 @@ class BasketballModule(SportModule):
         players only add games on days a starter is idle. Without them, every
         game by every healthy player counts.
         """
+        return {pid: n for pid, (n, _) in self.counted_games(team, week, league, part).items()}
+
+    def counted_games(self, team: Team, week: int, league: League, part: str = "remaining"
+                      ) -> dict[str, tuple[int, list[date] | None]]:
+        """Player id -> (games that count, their days if the schedule is known)."""
         healthy = [p for p in team.roster if p.available(week) and self.projections.per_game(p)]
         slots = league.scoring.lineup_slots
         if not slots or getattr(self.projections, "game_days", None) is None:
             share = self._remaining_share(week, league)
             share = share if part == "remaining" else 1 - share if part == "played" else 1.0
-            return {p.id: round(self.projections.games_in_week(p, week) * share) for p in healthy}
+            return {p.id: (round(self.projections.games_in_week(p, week) * share), None) for p in healthy}
 
         progress = league.progress_for(week)
         key = (week, part, progress.as_of if progress else None, tuple(sorted(p.id for p in healthy)))
         if key not in self._games_counted_cache:
             days = {p.id: self._days(p, week, league, part) or set() for p in healthy}
-            counts = dict.fromkeys(days, 0)
+            counted: dict[str, list[date]] = {pid: [] for pid in days}
             for day in sorted(set().union(*days.values())):
                 playing = [(p, self.player_value(p, league)) for p in healthy if day in days[p.id]]
                 for p, _ in fill_lineup(playing, slots):
-                    counts[p.id] += 1
-            self._games_counted_cache[key] = counts
+                    counted[p.id].append(day)
+            self._games_counted_cache[key] = {pid: (len(d), d) for pid, d in counted.items()}
         return self._games_counted_cache[key]
 
     def games_left(self, player: Player, league: League) -> int | None:
@@ -151,8 +178,8 @@ class BasketballModule(SportModule):
         category, attempts are estimated from the games the roster has played, so
         the percentage carries the right weight against the rest of the week."""
         so_far = super().week_so_far(team, league)
-        if so_far is None:
-            return None
+        if so_far is None or self.points(league) is not None:
+            return so_far
         for cat in self.categories(league):
             if cat.is_ratio and cat.attempts not in so_far:
                 pct = so_far.get(cat.stat)
@@ -166,44 +193,48 @@ class BasketballModule(SportModule):
         return so_far
 
     def matchup_stats(self, league: League):
+        if self.points(league) is not None:
+            return super().matchup_stats(league)
         return [(c.stat, lambda s, c=c: category_value(s, c), c.higher_is_better) for c in self.categories(league)]
+
+    def game_lines(self, player: Player, week: int, games: int, days: list[date] | None) -> list[StatLine]:
+        """His projected box score for each game that counts: per day when the provider has them,
+        else his average game this week (or season) repeated."""
+        this_week = getattr(self.projections, "per_game_week", None)
+        avg = (this_week(player, week) if this_week else None) or self.projections.per_game(player)
+        if not avg or games <= 0:
+            return []
+        by_day = getattr(self.projections, "game_line", None)
+        if days is None or by_day is None:
+            return [avg] * games
+        return [by_day(player, d) or avg for d in days]
 
     def sample_team_week(
         self, team: Team, week: int, league: League, rand: RandomSource, n: int
     ) -> dict[str, np.ndarray]:
-        if league.scoring.scoring_type is ScoringType.H2H_POINTS:
-            raise NotImplementedError("basketball points leagues are not supported yet")
-        cats = self.categories(league)
-        totals = {stat: np.zeros(n) for stat in _needed_stats(cats)}
+        """Each counted game drawn box score by box score (see `nbasim`): minutes first, then
+        counting stats at the projected per-minute rates, then makes from attempts."""
+        points = league.scoring.points if league.scoring.scoring_type is ScoringType.H2H_POINTS else None
+        needed = ["FPTS"] if points is not None else _needed_stats(self.categories(league))
+        totals = {stat: np.zeros(n) for stat in needed}
         if league.progress_for(week):
             for stat, value in (self.week_so_far(team, league) or {}).items():
                 if stat in totals:
                     totals[stat] += value
 
         by_id = {p.id: p for p in team.roster}
-        this_week = getattr(self.projections, "per_game_week", None)
-        for pid, games in self.games_counted(team, week, league).items():
-            per_game = (this_week(by_id[pid], week) if this_week else None) or self.projections.per_game(by_id[pid])
-            if games <= 0 or not per_game:
+        for pid, (games, days) in self.counted_games(team, week, league).items():
+            lines = self.game_lines(by_id[pid], week, games, days)
+            if not lines:
                 continue
-            rng = rand.for_player(pid, week)
-            for cat in cats:  # fixed order, so draws are reproducible
-                if cat.is_ratio:
-                    attempts = self._counting(rng, per_game, cat.attempts, games, n)
-                    avg_att = per_game.get(cat.attempts, 0.0)
-                    pct = min(max(per_game.get(cat.makes, 0.0) / avg_att, 0.0), 1.0) if avg_att else 0.0
-                    totals[cat.makes] += rng.binomial(attempts.astype(np.int64), pct)
-                    totals[cat.attempts] += attempts
-                else:
-                    totals[cat.stat] += self._counting(rng, per_game, cat.stat, games, n)
+            draws = sample_week(rand.for_player(pid, week), lines, n, points)
+            for stat in totals:
+                totals[stat] += draws.get(stat, 0.0)
         return totals
 
-    def _counting(self, rng: np.random.Generator, per_game: StatLine, stat: str, games: int, n: int) -> np.ndarray:
-        mean = per_game.get(stat, 0.0)
-        sd = mean * self.cv.get(stat, 0.5) * math.sqrt(games)
-        return np.rint(np.clip(rng.normal(mean * games, sd, n), 0.0, None))
-
     def score_matchup(self, a, b, scoring: ScoringSettings) -> WeekResult:
+        if scoring.scoring_type is ScoringType.H2H_POINTS:
+            return score_points(a, b)
         return score_categories(a, b, scoring.categories or NINE_CAT, scoring.scoring_type)
 
     # --- Analytic approximations ---
@@ -225,18 +256,18 @@ class BasketballModule(SportModule):
         Ignores daily lineup limits (the full simulation handles them), so it
         slightly overrates deep benches. Good enough for screening trades.
         """
-        cats = self.categories(league)
-        mean = dict.fromkeys(_needed_stats(cats), 0.0)
-        var = dict.fromkeys(mean, 0.0)
+        points = self.points(league)
+        stats = ["FPTS"] if points is not None else _needed_stats(self.categories(league))
+        mean = dict.fromkeys(stats, 0.0)
+        var = dict.fromkeys(stats, 0.0)
         for player in team.roster:
             per_game = self.projections.per_game(player)
             games = self.typical_games(player, league)
             if not per_game or games <= 0:
                 continue
-            for stat in mean:
-                avg = per_game.get(stat, 0.0)
-                mean[stat] += avg * games
-                var[stat] += (avg * self.cv.get(stat, 0.5)) ** 2 * games
+            for stat, (m, v) in game_moments(per_game, games, stats, points).items():
+                mean[stat] += m
+                var[stat] += v
         return {stat: (mean[stat], var[stat]) for stat in mean}
 
     def category_win_probs(self, a: Moments, b: Moments, cats: Iterable[Category]) -> list[float]:
@@ -252,6 +283,8 @@ class BasketballModule(SportModule):
         return probs
 
     def expected_wins(self, a: Moments, b: Moments, scoring: ScoringSettings) -> float:
+        if scoring.scoring_type is ScoringType.H2H_POINTS:
+            return win_probability(a["FPTS"][0] - b["FPTS"][0], a["FPTS"][1] + b["FPTS"][1])
         cats = scoring.categories or NINE_CAT
         probs = self.category_win_probs(a, b, cats)
         if scoring.scoring_type is ScoringType.H2H_MOST_CATEGORIES:
@@ -270,6 +303,10 @@ class BasketballModule(SportModule):
         return {cat.stat: sum(col) / len(per_opp) for cat, col in zip(cats, zip(*per_opp))}
 
     def explain(self, team_id: str, before: League, after: League) -> list[str]:
+        if self.points(before) is not None:
+            wb = self.week_moments(before.team(team_id), before)["FPTS"][0]
+            wa = self.week_moments(after.team(team_id), after)["FPTS"][0]
+            return [f"Projected points per week (whole roster, before daily lineup limits): {wb:.0f} -> {wa:.0f}"]
         rb = self.category_rates(before.team(team_id), before)
         ra = self.category_rates(after.team(team_id), after, opponents=before)
         lines = [f"Expected categories won per week: {sum(rb.values()):.1f} -> {sum(ra.values()):.1f}"]
@@ -285,16 +322,27 @@ class BasketballModule(SportModule):
         if not per_game:
             return {}
         out: dict[str, float] = {}
+        if self.points(league) is not None:
+            return {"FPTS/G": self.points_per_game(player, league), "G/wk": self.typical_games(player, league)}
         for cat in self.categories(league):
             if cat.is_ratio:
                 attempts = per_game.get(cat.attempts, 0.0)
                 out[cat.stat] = per_game.get(cat.makes, 0.0) / attempts if attempts else 0.0
             else:
-                out[cat.stat] = per_game.get(cat.stat, 0.0)
+                out[cat.stat] = _stat(per_game, cat.stat)
         out["G/wk"] = self.typical_games(player, league)
         return out
 
     def profile(self, team: Team, league: League, opponents: League | None = None) -> dict:
+        if self.points(league) is not None:
+            rows = sorted(((p, self.points_per_game(p, league) * self.typical_games(p, league)) for p in team.roster
+                           if self.projections.per_game(p)), key=lambda x: -x[1])
+            return {
+                "kind": "lineup",
+                "points": self.week_moments(team, league)["FPTS"][0],
+                "lineup": [{"id": p.id, "name": p.name, "positions": list(p.positions), "points": pts}
+                           for p, pts in rows],
+            }
         rates = self.category_rates(team, league, opponents)
         return {
             "kind": "categories",
@@ -304,12 +352,26 @@ class BasketballModule(SportModule):
 
 
 def _pct_moments(m: Moments, cat: Category) -> tuple[float, float]:
-    """Percentage and its variance (binomial shooting luck) from weekly makes and attempts."""
+    """A ratio category's value and variance: binomial shooting luck for percentages; for a
+    ratio of two counts (A/TO), both counts' spread (delta method)."""
     makes, attempts = m[cat.makes][0], m[cat.attempts][0]
     if attempts <= 0:
         return 0.0, 0.0
     p = makes / attempts
-    return p, p * (1 - p) / attempts
+    if (cat.makes, cat.attempts) in SHOOTING:
+        return p, p * (1 - p) / attempts
+    return p, (m[cat.makes][1] + p ** 2 * m[cat.attempts][1]) / attempts ** 2
+
+
+def _stat(per_game: StatLine, stat: str) -> float:
+    """A projected per-game stat; double- and triple-double chances by simulating the game."""
+    if stat in per_game:
+        return per_game[stat]
+    if stat in ("DD", "TD"):
+        return joint_moments(per_game, None)[stat][0]
+    if stat == "REB":
+        return per_game.get("OREB", 0.0) + per_game.get("DREB", 0.0)
+    return 0.0
 
 
 def _needed_stats(cats: Iterable[Category]) -> list[str]:
@@ -340,12 +402,12 @@ def category_zscores(
 
     for cat in categories:
         if cat.is_ratio:
-            makes = np.array([r.get(cat.makes, 0.0) for r in rows.values()])
-            attempts = np.array([r.get(cat.attempts, 0.0) for r in rows.values()])
+            makes = np.array([_stat(r, cat.makes) for r in rows.values()])
+            attempts = np.array([_stat(r, cat.attempts) for r in rows.values()])
             pool_pct = makes.sum() / attempts.sum() if attempts.sum() else 0.0
             raw = makes - attempts * pool_pct
         else:
-            raw = np.array([r.get(cat.stat, 0.0) for r in rows.values()])
+            raw = np.array([_stat(r, cat.stat) for r in rows.values()])
         std = raw.std()
         z = (raw - raw.mean()) / std if std > 0 else np.zeros_like(raw)
         if not cat.higher_is_better:

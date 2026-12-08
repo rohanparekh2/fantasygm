@@ -80,8 +80,10 @@ def season_days(season: int, today: date | None = None) -> list[date]:
     return out
 
 
-def fetch_odds(seasons: Iterable[int], cache_dir: str | Path = ".cache/nba", today: date | None = None) -> int:
-    """Spread and total for every regular-season game of `seasons`. Returns games added."""
+def fetch_odds(seasons: Iterable[int], cache_dir: str | Path = ".cache/nba", today: date | None = None,
+               start: date | None = None) -> int:
+    """Spread and total for every regular-season game of `seasons` (from `start`, if given).
+    Returns games added."""
     import requests
 
     session = requests.Session()
@@ -91,6 +93,8 @@ def fetch_odds(seasons: Iterable[int], cache_dir: str | Path = ".cache/nba", tod
         path = Path(cache_dir) / f"odds-{season}.jsonl"
         have = _cached(path, "event")
         for day in season_days(season, today):
+            if start and day < start:
+                continue
             try:
                 board = session.get(f"{ESPN}/scoreboard", params={"dates": day.strftime("%Y%m%d")}, timeout=30).json()
             except Exception as e:
@@ -199,8 +203,9 @@ def load_odds(seasons: Iterable[int], cache_dir: str | Path = ".cache/nba") -> d
     return out
 
 
-def fetch_rotations(games: dict[str, int], cache_dir: str | Path = ".cache/nba") -> int:
-    """Every stint of every player for `games` (game id -> season). Returns games added."""
+def fetch_rotations(games: dict[str, int], cache_dir: str | Path = ".cache/nba", limit: int | None = None) -> int:
+    """Every stint of every player for `games` (game id -> season), at most `limit` new games,
+    oldest first. Returns games added."""
     from nba_api.stats.endpoints import gamerotation
 
     added = 0
@@ -213,6 +218,8 @@ def fetch_rotations(games: dict[str, int], cache_dir: str | Path = ".cache/nba")
         for gid in sorted(gids):
             if gid in have:
                 continue
+            if limit is not None and added >= limit:
+                return added
             for attempt in range(3):
                 try:
                     frames = gamerotation.GameRotation(game_id=gid, timeout=60).get_data_frames()
@@ -246,6 +253,26 @@ def load_rotations(seasons: Iterable[int], cache_dir: str | Path = ".cache/nba")
                     continue
                 out[r["game"]] = r["stints"]
     return out
+
+
+ROTATIONS_PER_UPDATE = 40  # bounds a first load's wait; the rest catch up on later days
+
+
+def update_current(season: int, games: dict[str, int], cache_dir: str | Path = ".cache/nba",
+                   rotations: bool = True) -> None:
+    """Bring this season's cached lines (and rotations of `games`, game id -> season) up to date,
+    at most once a day. Downloads only what's new since the last update."""
+    cache_dir = Path(cache_dir)
+    stamp = cache_dir / f"extras-{season}.updated"
+    today = date.today()
+    if stamp.exists() and stamp.read_text().strip() == today.isoformat():
+        return
+    have = [d for (d, _, _) in load_odds([season], cache_dir)]
+    fetch_odds([season], cache_dir, today, start=max(have) - timedelta(days=1) if have else None)
+    if rotations:
+        fetch_rotations({g: s for g, s in games.items() if s == season}, cache_dir, ROTATIONS_PER_UPDATE)
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.write_text(today.isoformat())
 
 
 def main(argv: list[str]) -> None:

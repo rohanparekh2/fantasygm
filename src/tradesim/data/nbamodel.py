@@ -60,7 +60,8 @@ def to_statline(s: dict[str, float]) -> dict[str, float]:
     """Box-score names -> the app's category names."""
     return {
         "MIN": s["MIN"], "FGM": s["FGM"], "FGA": s["FGA"], "FTM": s["FTM"], "FTA": s["FTA"], "3PM": s["FG3M"],
-        "PTS": s["PTS"], "REB": s["REB"], "AST": s["AST"], "STL": s["STL"], "BLK": s["BLK"], "TO": s["TOV"],
+        "3PA": s["FG3A"], "PTS": s["PTS"], "REB": s["REB"], "OREB": s["OREB"], "DREB": s["DREB"], "AST": s["AST"],
+        "STL": s["STL"], "BLK": s["BLK"], "TO": s["TOV"],
     }
 
 
@@ -185,9 +186,9 @@ def box_score(minutes: float, rate: np.ndarray, pct: np.ndarray) -> dict[str, fl
     fgm, fg3m, ftm = r["FGA"] * pct[0], r["FG3A"] * pct[1], r["FTA"] * pct[2]
     fg3m = min(fg3m, fgm)
     return {
-        "MIN": minutes, "FGM": fgm, "FGA": r["FGA"], "FTM": ftm, "FTA": r["FTA"], "3PM": fg3m,
-        "PTS": 2 * fgm + fg3m + ftm, "REB": r["OREB"] + r["DREB"], "AST": r["AST"], "STL": r["STL"],
-        "BLK": r["BLK"], "TO": r["TOV"],
+        "MIN": minutes, "FGM": fgm, "FGA": r["FGA"], "FTM": ftm, "FTA": r["FTA"], "3PM": fg3m, "3PA": r["FG3A"],
+        "PTS": 2 * fgm + fg3m + ftm, "REB": r["OREB"] + r["DREB"], "OREB": r["OREB"], "DREB": r["DREB"],
+        "AST": r["AST"], "STL": r["STL"], "BLK": r["BLK"], "TO": r["TOV"],
     }
 
 

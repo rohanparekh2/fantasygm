@@ -110,14 +110,38 @@ Scoring rules the model doesn't project, such as yardage bonuses, first downs or
 - **Minutes:** a fast recency-weighted average (half-life of two games) mixed 50/50 with a slower one (20 games). Roles change quickly, but single games are noisy. A game he left early and then missed the next games for counts as an injury exit, not a smaller role.
 - **Rates:** each stat per minute, recency-weighted and shrunk toward his position group (guard, forward, center) by its own amount. Shooting is split into attempts per minute and make percentage. Recent makes are shrunk toward his career percentage, which is shrunk toward his position's. Points come from makes (2 × FGM + 3PM + FTM), so they stay consistent with the shooting categories.
 
-`tradesim backtest-nba --seasons 2025` replays every game of a season in order and projects each one with only earlier games. It compares the model with the previous production blend and with season averages. Settings were tuned on 2023–24 and 2024–25, and 2025–26 was held out:
+`tradesim backtest-nba --seasons 2025` replays every game of a season in order and projects each one with only earlier games. Settings were tuned on 2023–24 and 2024–25, and 2025–26 was held out. The core model (usual minutes × rates, before game context) against the previous production blend:
 
 | 2025–26, held out | 9-cat error | Points-league error | Minutes error |
 |---|---|---|---|
 | Per game (24,801 player-games) | 1.0% lower than the blend | 1.8% lower | 4.95 vs 5.33 |
 | Per week (9,397 player-weeks) | 2.5% lower | 3.9% lower | 10.05 vs 11.10 |
 
-Errors are RMSE except minutes, which is mean absolute error. The 9-cat error is each category's error divided by its spread, then averaged; FG% and FT% are scored by impact (makes above league-average shooting). A single game is mostly noise, so per-game gains are small. Most of what's predictable is left for the next milestone: teammates' injuries, opponents, pace and rest.
+Errors are RMSE except minutes, which is mean absolute error. The 9-cat error is each category's error divided by its spread, then averaged; FG% and FT% are scored by impact (makes above league-average shooting). A single game is mostly noise, so per-game gains are small.
+
+**Game context** (`data/nbacontext.py`) then adjusts each game for who's out on both teams, using ESPN's injury list live:
+
+- Minutes freed by an absent teammate go mostly to his position and to the players who usually sub in for him (learned from `gamerotation` stints), scaled by how often he's played lately, so a long absence isn't counted twice. Expected team minutes stay at 240 plus overtime.
+- Shots and other stats the absent player usually produces are partly absorbed by who's left, with a small efficiency cost.
+- The opponent: what it allows by stat, its pace, and its own missing rebounders and rim protectors. The betting line sets the expected margin (starters sit in blowouts).
+
+On 2025–26, held out (context fit on the two seasons before), RMSE against the old blend:
+
+| | 9-cat per game | 9-cat per week | Minutes |
+|---|---|---|---|
+| Usual minutes × rates | 1.0% lower | 1.4% lower | 6.46 |
+| In context | 2.3% lower | 3.0% lower | 5.82 |
+
+**The simulation** (`sports/nbasim.py`) plays each game box score by box score: minutes first (they miss by about 6 a game), then Poisson counts at the projected per-minute rates, then makes from attempts. A small weekly factor is shared by a player's games. Each game also has a chance he sits it: a healthy regular plays his next game about 95% of the time (90% on a back-to-back), and absences cluster, since injuries last. All of this was measured on past game logs.
+
+`tradesim backtest-nba` checks the resulting win probabilities. It builds synthetic weeks between random 10-player teams of real players and decides every category by what actually happened, seen from the week's start:
+
+| 2025–26 | Brier score | Worst calibration bin |
+|---|---|---|
+| Previous simulation | 0.1887 | 12.0 points (its 85% favorites won 73%) |
+| Current simulation | 0.1796 | 1.5 points (its 85% favorites won 84%) |
+
+Category and points leagues are both supported. Besides the nine standard categories, these work: FGM, FGA, FTM, FTA, 3PA, 3P%, OREB, DREB, double-doubles, triple-doubles, A/TO and minutes. Points leagues score each simulated game, including DD and TD bonuses.
 
 ### Injury news
 
@@ -143,6 +167,9 @@ src/tradesim/
   data/nba.py        NBA projections + schedule from nba_api, cached daily
   data/nbalogs.py    NBA game logs (one row per player-game), past seasons cached for good
   data/nbamodel.py   NBA projection model (minutes x rates) and its backtest
+  data/nbacontext.py Game context: who's out on both teams, usage, opponent, lines; replay and backtest
+  data/nbaextra.py   ESPN lines and injury list, nba_api rotations (cached, updated daily)
+  data/nbacalib.py   Calibration test: synthetic head-to-head weeks scored by what happened
   data/nfl.py        nflverse data, scoring rules, per-week projections for any platform's players
   data/nflmodel.py   NFL projection model (usage, efficiency, matchup, injuries) and its backtest
   data/nflavail.py   Chance an injury-report player plays, and his role if he does
@@ -150,7 +177,8 @@ src/tradesim/
   data/static.py     In-memory projections (tests, fake leagues, ESPN football)
   sports/
     base.py          The SportModule interface the engine uses
-    basketball.py    9-cat simulation, daily lineups, volume-weighted z-scores, explanations
+    basketball.py    Category and points leagues, daily lineups, volume-weighted z-scores, explanations
+    nbasim.py        Game-by-game box-score simulation, chances of playing, matching analytic moments
     football.py      Weekly lineups, points simulation, explanations
     lineup.py        Slot filling with multi-position slots (FLEX, G, F, UTIL, ...)
     scoring.py       Category and points matchup scoring, vectorized over simulations
@@ -174,9 +202,8 @@ src/tradesim/
 - Yahoo football has no projection source yet. The nflverse projections Sleeper uses would cover it, given a map from Yahoo's scoring stat ids.
 - The NFL model has no projection for players with no NFL games yet (rookies before their debut). Scoring rules it doesn't model (yardage bonuses, yards allowed) are left out; the web app lists them per league.
 - The week in progress counts stats already scored (Yahoo and ESPN basketball, ESPN and Sleeper football) and simulates the rest. ESPN basketball reports only FG% and FT% so far, not makes and attempts, so the attempts are estimated from the games played.
-- Simulations include game-to-game randomness but not uncertainty in the projections themselves, so the odds are probably overconfident: small roster changes can move them more than they should. Backtesting against past seasons would calibrate this.
+- Basketball odds are calibrated against past seasons (see above). Football's spread per player is still a rough guess by position, so its odds may be overconfident.
 - Injured players are assumed out for a fixed number of weeks by status (ESPN basketball uses real return dates).
 - Standings ties are broken randomly instead of by platform rules; playoff rounds are one week each (two-week rounds are simulated as one).
-- Variance parameters are rough guesses; fitting them to game logs would sharpen the odds.
-- Basketball points leagues and roto aren't supported.
+- Roto leagues aren't supported. In basketball, a starter who sits a game isn't replaced by a bench player that day in the simulation (lineups are set before the draws).
 - The web app is built for one user on their own computer: leagues, simulations and jobs live in memory, and credentials come from `.env`. Hosting it for other people needs accounts and per-user credential storage.

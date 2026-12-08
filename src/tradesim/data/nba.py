@@ -20,6 +20,7 @@ import pandas as pd
 
 from tradesim.ids.crosswalk import normalize_name
 from tradesim.models import Player, StatLine
+from tradesim.sports.nbasim import play_chances
 
 log = logging.getLogger(__name__)
 
@@ -46,7 +47,7 @@ MIN_RECENT_GAMES = 5
 REQUEST_PAUSE = 0.6  # seconds between nba_api requests
 MODEL_SEASONS = 4  # seasons of game logs: the latest two fit the game-context effects
 DEEP_BENCH_MINUTES, DEEP_BENCH_PRESENCE = 12.0, 0.5  # below both: not expected to play (coach's decision)
-CONTEXT_VERSION = 6  # bump when the fitted context changes shape, so a cached fit isn't reused
+CONTEXT_VERSION = 7  # bump when the fitted context changes shape, so a cached fit isn't reused
 REGULAR_MINUTES = 20.0  # healthy players this big a part of the rotation play (nearly) every game
 ROTATION_PRESENCE = 0.4  # out of the rotation lately and not on the injury list: not expected to play
 
@@ -112,6 +113,8 @@ class NbaProjections:
         self.games: list[tuple[date, str, str]] = []  # (day, home, away), the whole season
         self.game_lines: dict[int, dict[date, StatLine]] = defaultdict(dict)  # nba id -> day -> projection
         self.injuries: list[dict] = []  # ESPN's NBA injury list, when it loaded
+        self.out_until: dict[int, date] = {}  # nba id -> first day he's expected back
+        self.today = date.today()
         self.player_map: dict[str, int] = {}  # our player id -> nba id
         self.source = "model"  # or "blend" when the game logs couldn't be loaded
 
@@ -185,7 +188,7 @@ class NbaProjections:
         import pickle
 
         from tradesim.data.nbacontext import Replay, fit_context
-        from tradesim.data.nbaextra import load_odds
+        from tradesim.data.nbaextra import load_odds, load_rotations, update_current
         from tradesim.data.nbalogs import load_game_logs, load_positions
 
         seasons = list(range(self.season - MODEL_SEASONS + 1, self.season + 1))
@@ -193,14 +196,19 @@ class NbaProjections:
         if not rows:
             raise ValueError("no game logs")
         positions = load_positions(seasons, cache_dir=self.cache_dir)
+        try:  # this season's lines and rotations so far, once a day
+            update_current(self.season, {r.game_id: r.season for r in rows}, self.cache_dir)
+        except Exception as e:
+            log.warning("Couldn't update this season's NBA lines and rotations: %s", e)
         odds = load_odds(seasons, self.cache_dir)
+        rotations = load_rotations(seasons, self.cache_dir)
         fit_seasons = [self.season - 2, self.season - 1]
         ctx_path = self.cache_dir / f"context-v{CONTEXT_VERSION}-{self.season}-{date.today().isoformat()}.pkl"
         ctx = None
         if ctx_path.exists() and not self.refresh:
             with ctx_path.open("rb") as f:
                 ctx = pickle.load(f)
-        replay = Replay(rows, positions, odds, self.team_dates)
+        replay = Replay(rows, positions, odds, self.team_dates, rotations)
         records = replay.run(fit_seasons if ctx is None else [])
         if ctx is None:
             ctx = fit_context(records)
@@ -213,7 +221,6 @@ class NbaProjections:
         for nba_id in model.players:
             proj = model.project(nba_id)
             if proj is not None:
-                proj.pop("MIN", None)
                 self.projections[nba_id] = proj
         self.model, self.replay, self.context = model, replay, ctx
         try:
@@ -226,7 +233,7 @@ class NbaProjections:
         from tradesim.data.nbacontext import project_game
         from tradesim.data.nbaextra import fetch_injuries, upcoming_odds
 
-        today = date.today()
+        today = self.today
         try:
             self.injuries = fetch_injuries(today)
         except Exception as e:
@@ -234,7 +241,7 @@ class NbaProjections:
         by_name: dict[str, list[int]] = defaultdict(list)
         for nba_id, name in self.names.items():
             by_name[normalize_name(name)].append(nba_id)
-        out_until: dict[int, date] = {}
+        out_until = self.out_until
         listed: set[int] = set()  # on the injury list: a low recent presence means he's been hurt
         for inj in self.injuries:
             ids = by_name.get(normalize_name(inj["name"]), [])
@@ -282,9 +289,7 @@ class NbaProjections:
                 tg = replay.context(team, opp, team == home, day, self.season, "", actives, out, probs,
                                     opp_actives=sides[opp][0], opp_probs=sides[opp][2])
                 for p, line in zip(tg.players, project_game(tg, self.context)):
-                    line = dict(line)
-                    line.pop("MIN", None)
-                    self.game_lines[p.pid][day] = line
+                    self.game_lines[p.pid][day] = dict(line)  # MIN kept: the simulation draws minutes first
         for nba_id, lines in self.game_lines.items():  # rest-of-season value: the average remaining game
             if lines:
                 self.projections[nba_id] = {k: sum(l[k] for l in lines.values()) / len(lines) for k in next(iter(lines.values()))}
@@ -342,7 +347,9 @@ class NbaProjections:
         span = self.week_dates.get(week)
         if not team or not span:
             return set()
-        return {d for d in self.team_dates.get(team, ()) if span[0] <= d <= span[1]}
+        back = self.out_until.get(nba_id, self.today) if nba_id is not None else self.today
+        # Days he's listed out don't count (so lineup filling starts someone else).
+        return {d for d in self.team_dates.get(team, ()) if span[0] <= d <= span[1] and not (self.today <= d < back)}
 
     def per_game_week(self, player: Player, week: int) -> StatLine | None:
         """His average projected game this week, given who's out each game (None: use per_game)."""
@@ -354,6 +361,19 @@ class NbaProjections:
         if not lines:
             return None
         return {k: sum(l[k] for l in lines) / len(lines) for k in lines[0]}
+
+    def game_line(self, player: Player, day: date) -> StatLine | None:
+        """His projected box score for one game, given who's out that day, with his chances of
+        playing it (see `nbasim.play_chances`). None: use his average."""
+        nba_id = self.player_map.get(player.id)
+        line = self.game_lines.get(nba_id, {}).get(day) if nba_id is not None else None
+        if line is None:
+            return None
+        team_days = set(self.team_dates.get(self.team_of.get(nba_id, ""), ()))
+        if day < self.today or day not in team_days:
+            return dict(line)
+        ahead = sum(1 for d in team_days if self.today <= d <= day)
+        return {**line, **play_chances(ahead, day - timedelta(days=1) in team_days)}
 
     def games_in_week(self, player: Player, week: int) -> int:
         return len(self.game_days(player, week) or ())

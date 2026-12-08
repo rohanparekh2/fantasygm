@@ -414,6 +414,66 @@ Results this season so far agree: per week, 9-cat 2.9% better. Findings:
 - On blocks per game, MAE favors the blend while RMSE favors the model. Blocks are skewed, so
   MAE rewards predicting the median; the simulator needs the mean.
 
+**M4 (basketball context): done, 2026-12-07.** `data/nbacontext.py` replays every game in
+order and projects it given who's out on both teams, the opponent, pace, the line and recent
+returns. Effects are fit on the two seasons before the test season. Held-out 2025–26, per-week
+9-cat RMSE vs the old blend:
+
+| Model | 9-cat per game | 9-cat per week | Minutes RMSE |
+|---|---|---|---|
+| Usual minutes × rates (M3) | 1.0% better | 1.4% better | 6.46 |
+| In context (M4) | 2.3% better | 3.0% better | 5.82 |
+
+Validation on 2024–25, adding one effect at a time: freed minutes +1.1 points, conserving team
+minutes +0.2, usage absorbed by who's left +0.2, opponent +0.1; injured defenders and the
+first-games-back ramp are about neutral. Findings:
+
+- **Presence matters more than the injury list.** Freed minutes are scaled by how often the
+  player has played lately (fast and slow recency), so a long absence is already in his
+  teammates' minutes. Without it minutes RMSE goes 5.92 → 6.35.
+- **Conserve expected team minutes** (241.5, weighted by each player's chance to play). Without
+  it live projections pushed teammates *down* when a star sat.
+- **Usage reference:** the gap is measured against the team's typical lineup, not team totals
+  (which include garbage time). Slightly worse in the backtest, much more robust live.
+- **Betting lines are neutral** (minutes 5.837 → 5.820 on 2025–26, 9-cat unchanged): the model's
+  own margin and pace carry nearly all of it. ESPN's history has no lines for 2023–24 and
+  2024–25. Kept on; it fails soft.
+- **Substitution affinity** (from `gamerotation` stints, who checks in for whom) helps slightly:
+  minutes 5.828 → 5.824. Bench players get 0.33–0.44 of a minute per minute their usual
+  partner loses. Kept on; rotations update daily, at most 40 new games per load.
+- **Back-to-back rest** as a minutes effect hurt, so it's off; rest shows up instead as a lower
+  chance of playing (M5).
+
+**M5 (basketball simulation): done, 2026-12-07.** `sports/nbasim.py` simulates each game box score
+by box score from its projected line. Residuals on held-out seasons showed:
+
+- Given actual minutes, counts are Poisson (variance/mean 0.9–1.2); free throws come in pairs
+  (variance/mean about 2); makes are binomial given attempts (no hot-hand spread).
+- Minutes miss by about 6 a game at every role size; a little of the miss is shared by the
+  whole week (minutes SD 7.8%, per-minute production 6.6%).
+- **Whether he plays:** a regular healthy now plays his team's next game 94.6% of the time
+  (89.6% on the second night of a back-to-back). Absences cluster: after a missed game he plays
+  the next only about half the time. Modeled as a two-state chain per week.
+
+Calibration test (`tradesim backtest-nba`): synthetic head-to-head weeks between random
+10-player teams of real players, every category decided by what actually happened, seen from
+the week's start (missed games count zero). Held-out 2025–26:
+
+| Simulation | Brier | Worst calibration bin |
+|---|---|---|
+| Old (blend, normal spread with guessed CVs, every game played) | 0.1887 | 12.0 points |
+| New, every game played | 0.1813 | 5.4 points |
+| New, with play chances | 0.1796 | 1.5 points |
+
+The old simulation called 85% favorites that won 73% of the time; the new one's 85% favorites
+win 84%. 2024–25 agrees (1.3-point worst bin). The analytic moments used in trade screening
+now use the same variance structure and match the simulation to within 1%.
+
+Also in M5: basketball points leagues (FPTS from each simulated game, double- and triple-double
+bonuses included), the other common categories (FGM, FGA, FTM, FTA, 3PA, 3P%, OREB, DREB, DD,
+TD, A/TO, MIN) with directions read from the league, Yahoo and ESPN parsing for both, and
+players listed out dropped from the days they miss so lineup filling starts someone else.
+
 **M1 (foundation): partly done.** Done: the realistic harness with RMSE, bias and calibration
 bands; projection logging against ESPN with `tradesim compare-projections`; and unmodeled
 scoring rules listed per league. Still open: a general `LeagueRules` type across sports (comes

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
+from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -35,7 +36,7 @@ from tradesim.models import (
     Team,
     WeekProgress,
 )
-from tradesim.sports.basketball import NINE_CAT
+from tradesim.sports.basketball import EXTRA_CATEGORIES, NINE_CAT, POINT_STATS
 
 log = logging.getLogger(__name__)
 
@@ -48,7 +49,35 @@ BASE_POSITIONS = {
     Sport.FOOTBALL: {"QB", "RB", "WR", "TE", "K", "DST"},
 }
 # ESPN basketball stat name -> our category
-NBA_CATEGORIES: dict[str, Category] = {c.stat: c for c in NINE_CAT}
+NBA_CATEGORIES: dict[str, Category] = {
+    **{c.stat: c for c in NINE_CAT},
+    **{name: EXTRA_CATEGORIES[ours] for name, ours in (
+        ("FGM", "FGM"), ("FGA", "FGA"), ("FTM", "FTM"), ("FTA", "FTA"), ("3PA", "3PA"), ("3PT%", "3P%"),
+        ("OREB", "OREB"), ("DREB", "DREB"), ("DD", "DD"), ("TD", "TD"), ("A/TO", "A/TO"), ("MIN", "MIN"))},
+}
+# ESPN basketball stat name -> [(our stat, multiplier)] for points leagues; missed shots are
+# attempts minus makes.
+NBA_POINT_STATS: dict[str, list[tuple[str, float]]] = {
+    **{k: [(k, 1.0)] for k in POINT_STATS},
+    "FGMI": [("FGA", 1.0), ("FGM", -1.0)], "FTMI": [("FTA", 1.0), ("FTM", -1.0)],
+    "3PMI": [("3PA", 1.0), ("3PM", -1.0)],
+}
+
+
+def nba_points(items: list[dict], names: dict[str, str]) -> tuple[dict[str, float], list[str]]:
+    """A points league's stat values (our stats) and the scored stats we can't project."""
+    points: dict[str, float] = {}
+    unmapped = []
+    for item in items:
+        name, value = names.get(str(item.get("statId")), str(item.get("statId"))), item.get("points")
+        if not value:
+            continue
+        if name not in NBA_POINT_STATS:
+            unmapped.append(name)
+            continue
+        for stat, mult in NBA_POINT_STATS[name]:
+            points[stat] = points.get(stat, 0.0) + mult * float(value)
+    return points, unmapped
 FREE_AGENTS = 50
 ACTUAL_WEIGHT = 0.5  # football: weight of season-to-date average vs. ESPN's projected average
 MODEL_WEIGHT = 0.5  # football, "blend": weight of our nflverse model vs. ESPN's projection
@@ -166,9 +195,10 @@ def football_progress(box_scores: list[Any], week: int) -> WeekProgress:
 
 
 def basketball_progress(
-    box_scores: list[Any], week: int, week_dates: dict[int, tuple[date, date]]
+    box_scores: list[Any], week: int, week_dates: dict[int, tuple[date, date]], points: bool = False
 ) -> WeekProgress | None:
-    """Category totals so far this week (percentages only, for FG% and FT%), if the week has started."""
+    """Category totals so far this week (percentages only, for FG% and FT%), or fantasy points in
+    a points league, if the week has started."""
     span, today = week_dates.get(week), date.today()
     if not span or not span[0] <= today <= span[1]:
         return None
@@ -176,6 +206,10 @@ def basketball_progress(
     for box in box_scores:
         for team, stats in ((box.home_team, getattr(box, "home_stats", {})), (box.away_team, getattr(box, "away_stats", {}))):
             if not team or isinstance(team, int):
+                continue
+            if points:
+                score = box.home_score if team is box.home_team else box.away_score
+                progress.team_stats[str(team.team_id)] = {"FPTS": float(score or 0.0)}
                 continue
             line = {}
             for name, entry in (stats or {}).items():
@@ -282,12 +316,21 @@ class ESPNAdapter(PlatformAdapter):
 
         stype = scoring_type(settings["scoringSettings"].get("scoringType"))
         categories: tuple[Category, ...] = ()
+        points: dict[str, float] = {}
+        notes: list[str] = []
+        items = settings["scoringSettings"]["scoringItems"]
         if sport is Sport.BASKETBALL and stype is not ScoringType.H2H_POINTS:
-            names = [STATS_MAP.get(str(i["statId"]), str(i["statId"])) for i in settings["scoringSettings"]["scoringItems"]]
+            names = [STATS_MAP.get(str(i["statId"]), str(i["statId"])) for i in items]
             unknown = [n for n in names if n not in NBA_CATEGORIES]
             if unknown:
                 raise NotImplementedError(f"unsupported ESPN categories: {unknown}")
-            categories = tuple(NBA_CATEGORIES[n] for n in names)
+            categories = tuple(
+                replace(NBA_CATEGORIES[n], higher_is_better=not i["isReverseItem"]) if "isReverseItem" in i
+                else NBA_CATEGORIES[n] for n, i in zip(names, items))
+        elif sport is Sport.BASKETBALL:
+            points, unmapped = nba_points(items, STATS_MAP)
+            if unmapped:
+                notes.append("not projected: " + ", ".join(unmapped))
         slots: dict[str, int] = {}
         for slot_id, count in settings["rosterSettings"]["lineupSlotCounts"].items():
             label = POSITION_MAP.get(int(slot_id), str(slot_id))
@@ -326,11 +369,12 @@ class ESPNAdapter(PlatformAdapter):
 
         league = League(
             id=str(league_id), name=lg.settings.name, platform=Platform.ESPN, sport=sport,
-            season=season, teams=teams, scoring=ScoringSettings(stype, categories=categories, lineup_slots=slots),
+            season=season, teams=teams,
+            scoring=ScoringSettings(stype, categories=categories, points=points, lineup_slots=slots),
             schedule=parse_schedule(raw.get("schedule", []), regular_weeks), records=records,
             current_week=current_week, regular_season_weeks=regular_weeks,
             playoff_teams=int(lg.settings.playoff_team_count), week_dates=week_dates,
-            free_agents=free_agents, my_team_id=my_team,
+            free_agents=free_agents, my_team_id=my_team, scoring_notes=notes,
         )
         if current_week > regular_weeks:
             league.playoff_seeds = {
@@ -355,7 +399,8 @@ class ESPNAdapter(PlatformAdapter):
             league.progress = (
                 football_progress(lg.box_scores(week=current_week), current_week)
                 if sport is Sport.FOOTBALL
-                else basketball_progress(lg.box_scores(matchup_period=current_week), current_week, week_dates)
+                else basketball_progress(lg.box_scores(matchup_period=current_week), current_week, week_dates,
+                                         points=bool(points))
             )
         except Exception as e:  # live stats are a refinement; the week can still be simulated whole
             log.warning("Couldn't read this week's ESPN box scores: %s", e)
