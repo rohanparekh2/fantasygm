@@ -50,6 +50,25 @@ SNAP_SHRINK_GAMES = 2.0  # pulls a team's snap capacity at a position toward the
 QB_EPA_PRIOR = -0.05  # a QB with few dropbacks looks like a backup (EPA per attempt)
 QB_EPA_SHRINK = 150.0  # in (weighted) attempts
 QB_RECEIVER_EFFECT = 0.7  # receivers' catch rate and yards per target move this much with the QB (log scale)
+# Wind (mph, outdoors) above WIND_START cuts passing yardage and kicking beyond what the line's
+# total already says: slopes per mph fit on training seasons (NflModel._fit_weather).
+WEATHER = True
+WIND_START = 10.0
+WIND_SLOPES = {"pass": -0.0152, "rush": -0.0111, "kick": -0.0392}  # fit on 2022-2025, used live
+# Kickers: "split" projects field goals (the team's FG attempts a game, scaled by expected
+# scoring to the KICK_FG_POWER) and extra points (scaled with expected touchdowns) separately,
+# each worth the kicker's own points per attempt; "simple" scales his recent points.
+KICKER_MODEL = "split"
+KICK_FG_POWER = 0.5
+KICK_SHRINK = {"fg": 15.0, "xp": 20.0, "team": 25.0}  # attempts; team-games
+# Injured defenders and offensive linemen: the expected share of a unit's usual snaps that's
+# missing (from the injury report and each player's snaps in the team's last UNIT_GAMES games)
+# raises the opponent's yardage (DEF_INJURY) or cuts the team's own (OL_INJURY), per unit missing.
+DEF_INJURY = 0.0
+OL_INJURY = 0.0
+UNIT_GAMES = 4
+UNIT_SIZE = {"def": 11.0, "ol": 5.0}
+OL_POSITIONS = {"T", "G", "C", "OT", "OG", "OL", "LT", "RT", "LG", "RG"}
 UNCERTAIN = 0.97  # players less likely than this to play get with/without scenarios
 SNAP_GROUPS = ("RB", "WR", "TE")
 RECENT_SNAP_GAMES = 3
@@ -64,8 +83,25 @@ SHRINK = {
     "catch": 30.0, "ypt": 50.0, "tdpt": 120.0, "ypc": 80.0, "tdpc": 150.0,
     "ypa": 150.0, "tdpa": 300.0, "intpa": 300.0, "cmppa": 150.0, "fum": 300.0, "sackpa": 150.0,
 }
+# Efficiency is shrunk toward the position average scaled by how valuable his opportunities were
+# (his expected rate vs his position's, from nflverse expected stats). Off: plain position average.
+EXPECTED_PRIOR = True
+EXPECTED_SHRINK = 10.0  # pulls a player's expected rate toward his position's, in opportunities
+# rate -> (expected numerator, expected opportunities). Not rushing: on 2024 it made RBs worse
+# (expected rushing yards hardly vary between backs; the line, not the back, drives them).
+EXPECTED_OF = {
+    ("rec", "tgt"): ("x_rec", "x_tgt"), ("rec_yd", "tgt"): ("x_rec_yd", "x_tgt"), ("rec_td", "tgt"): ("x_rec_td", "x_tgt"),
+    ("cmp", "att"): ("x_cmp", "x_att"), ("pass_yd", "att"): ("x_pass_yd", "x_att"),
+    ("pass_td", "att"): ("x_pass_td", "x_att"), ("int", "att"): ("x_int", "x_att"),
+}
+X_KEYS = sorted({k for pair in EXPECTED_OF.values() for k in pair})
 TEAM_SHRINK_GAMES = 3.0
-DEF_SHRINK = {"tgt": 60.0, "car": 80.0, "att": 120.0}
+# Tuned on 2024 with opponent adjustment on: matchups move yardage less than raw splits suggest.
+DEF_SHRINK = {"tgt": 240.0, "car": 320.0, "att": 480.0}
+# Rate defenses against the offenses they faced: offense and defense yardage factors solved
+# together (alternating, OPP_ITERATIONS times). Off: raw yards allowed per opportunity.
+OPP_ADJUST = True
+OPP_ITERATIONS = 8
 DST_SHRINK_GAMES = 4.0
 
 PLAYER_KEYS = ("pass_yd", "pass_td", "pass_int", "pass_cmp", "pass_att", "rush_yd", "rush_td", "rush_att",
@@ -128,7 +164,7 @@ class NflModel:
 
     def __init__(self, player_games: Iterable[dict], team_games: Iterable[dict], games: Iterable[dict],
                  scoring: dict[str, float] | None = None, snaps: Iterable[dict] = (),
-                 fit_seasons: Iterable[int] | None = None):
+                 fit_seasons: Iterable[int] | None = None, weather_seasons: Iterable[int] | None = None):
         """`snaps`: offensive snap shares (tradesim.data.nfl.load_nflverse). `fit_seasons`: seasons
         for the few league-wide coefficients (game script); keep backtest seasons out of it."""
         self.scoring = league_scoring(scoring)
@@ -171,6 +207,17 @@ class NflModel:
             id(r): sum(self.scoring.get(k, 0.0) * float(PLAYER_STATS[k](r)) for k in KICKER_KEYS if k in PLAYER_STATS)
             for r in self.rows if r["position"] == "K"
         }
+        xp_keys = ("xpm", "xpmiss")
+        # Kicker rows: (field-goal points, attempts, extra-point points, attempts) in this scoring.
+        self.kicker_split = {
+            id(r): (sum(self.scoring.get(k, 0.0) * float(PLAYER_STATS[k](r))
+                        for k in KICKER_KEYS if k in PLAYER_STATS and k not in xp_keys),
+                    sum(float(r.get(c) or 0.0) for c in ("fg_made_0_19", "fg_made_20_29", "fg_made_30_39",
+                                                         "fg_made_40_49", "fg_made_50_59", "fg_made_60_", "fg_missed")),
+                    sum(self.scoring.get(k, 0.0) * float(PLAYER_STATS[k](r)) for k in xp_keys if k in PLAYER_STATS),
+                    float(r.get("pat_made") or 0.0) + float(r.get("pat_missed") or 0.0))
+            for r in self.rows if r["position"] == "K"
+        }
         # Snap shares: per player-game, per team-game by position group, and each group's ceiling.
         self.snap_rows = sorted(
             (r for r in snaps if r["offense_pct"] > 0 and snap_group(r["position"])),
@@ -183,7 +230,16 @@ class NflModel:
             self.team_snaps[(r["season"], r["week"], r["team"])][g] += r["offense_pct"]
             by_group[g].append(r["offense_pct"])
         self.snap_cap = {g: float(np.percentile(v, 90)) if v else 1.0 for g, v in by_group.items()}
+        # Defenders' and offensive linemen's snap shares: team -> [(time, player, unit, share)].
+        self.unit_rows: dict[str, list[tuple[int, str, str, float]]] = defaultdict(list)
+        for r in snaps:
+            if r.get("defense_pct", 0.0) > 0:
+                self.unit_rows[r["team"]].append((tindex(r["season"], r["week"]), r["player_id"], "def", r["defense_pct"]))
+            elif r.get("position") in OL_POSITIONS and r["offense_pct"] > 0:
+                self.unit_rows[r["team"]].append((tindex(r["season"], r["week"]), r["player_id"], "ol", r["offense_pct"]))
         self.script = self._fit_game_script(set(fit_seasons) if fit_seasons is not None else None)
+        # Weather effects: refit on `weather_seasons` (backtests), else the 2022-2025 fit.
+        self.weather = self._fit_weather(set(weather_seasons)) if weather_seasons is not None else dict(WIND_SLOPES)
 
     def _fit_game_script(self, seasons: set[int] | None) -> dict[str, float]:
         """How team pass attempts and carries move with the expected margin (from the line):
@@ -214,6 +270,41 @@ class NflModel:
         x = np.array(xs)
         return {k: float(np.dot(x - x.mean(), np.array(v)) / np.dot(x - x.mean(), x - x.mean())) for k, v in ys.items()}
 
+    def _fit_weather(self, seasons: set[int] | None) -> dict[str, float]:
+        """Per mph of wind above WIND_START: the log change in a team's passing and rushing yards
+        and its kicker's points, against its own season average (least squares through 0)."""
+        season_avg: dict[tuple[int, str], dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
+        k_pts: dict[tuple[int, int, str], float] = defaultdict(float)
+        for r in self.rows:
+            if r["position"] == "K":
+                k_pts[(r["season"], r["week"], r["team"])] += self.kicker_points[id(r)]
+        totals: dict[tuple[int, int, str], dict[str, float]] = defaultdict(lambda: defaultdict(float))
+        for r in self.rows:
+            t = totals[(r["season"], r["week"], r["team"])]
+            t["pass"] += r["passing_yards"]
+            t["rush"] += r["rushing_yards"]
+        for key, t in totals.items():
+            t["kick"] = k_pts.get(key, 0.0)
+            for k, v in t.items():
+                season_avg[(key[0], key[2])][k].append(v)
+        xs, ys = [], defaultdict(list)
+        for g in self.games:
+            w = game_wind(g)
+            if seasons is not None and g["season"] not in seasons or w is None:
+                continue
+            for team in (g["home_team"], g["away_team"]):
+                t, avg = totals.get((g["season"], g["week"], team)), season_avg.get((g["season"], team))
+                if not t or not avg:
+                    continue
+                xs.append(max(w - WIND_START, 0.0))
+                for k in ("pass", "rush", "kick"):
+                    mean = sum(avg[k]) / len(avg[k])
+                    ys[k].append(math.log((max(t[k], 0.0) + 0.1 * mean) / (1.1 * mean)) if mean > 0 else 0.0)
+        x = np.array(xs)
+        if len(x) < 100 or not (x > 0).any():
+            return {"pass": 0.0, "rush": 0.0, "kick": 0.0}
+        return {k: float(np.clip(np.dot(x, np.array(v)) / np.dot(x, x), -0.05, 0.05)) for k, v in ys.items()}
+
     def game_points(self, row: dict) -> float:
         return player_game_points(row, self.scoring)
 
@@ -233,6 +324,7 @@ class ModelState:
         team: dict[str, dict[str, float]] = defaultdict(dict)
         allowed: dict[str, dict[str, float]] = defaultdict(dict)  # by defense
         league: dict[str, float] = {}
+        matchups: dict[tuple, dict[str, float]] = defaultdict(dict)  # (offense, defense, season, week) -> sums
 
         def weight(s: int, w: int) -> float:
             if s < season - 1:
@@ -266,6 +358,10 @@ class ModelState:
                 _sum(st, k, r[col], wt)
             fum = r["sack_fumbles_lost"] + r["rushing_fumbles_lost"] + r["receiving_fumbles_lost"]
             _sum(st, "fum", fum, wt)
+            if "x_tgt" in r:
+                for k in X_KEYS:
+                    _sum(st, k, r[k], wt)
+                    _sum(pos_sums[pos], k, r[k], wt)
             touches = r["targets"] + r["carries"] + r["attempts"]
             _sum(st, "touches", touches, wt)
             _sum(st, "tgt_den", tw["tgt"], wt)
@@ -273,6 +369,11 @@ class ModelState:
             _sum(st, "att_den", tw["att"], wt)
             if pos == "K":
                 _sum(st, "k_pts", model.kicker_points[id(r)], wt)
+                for k, v in zip(("k_fg_pts", "k_fga", "k_xp_pts", "k_xpa"), model.kicker_split[id(r)]):
+                    _sum(st, k, v, wt)
+                    _sum(pos_sums["K"], k, v, wt)
+                    _sum(team[r["team"]], k, v, wt)
+                    _sum(league, k, v, wt)
             # Position averages
             ps = pos_sums[pos]
             for k, v in (("tgt", r["targets"]), ("rec", r["receptions"]), ("rec_yd", r["receiving_yards"]),
@@ -282,9 +383,14 @@ class ModelState:
                          ("int", r["passing_interceptions"]), ("fum", fum), ("touches", touches), ("n", 1.0),
                          ("k_pts", model.kicker_points.get(id(r), 0.0))):
                 _sum(ps, k, v, wt)
-            # Defense allowed (by the opponent)
+            # Defense allowed (by the opponent), and per game for opponent adjustment
             d = allowed[r["opponent_team"]]
             g = tgt_group(pos)
+            ga = matchups[(r["team"], r["opponent_team"], s, w)]
+            ga["wt"] = wt
+            for k, v in (("tgt_" + g, r["targets"]), ("rec_yd_" + g, r["receiving_yards"]), ("car", r["carries"]),
+                         ("rush_yd", r["rushing_yards"]), ("att", r["attempts"]), ("pass_yd", r["passing_yards"])):
+                ga[k] = ga.get(k, 0.0) + v
             _sum(d, "tgt_" + g, r["targets"], wt)
             _sum(d, "rec_yd_" + g, r["receiving_yards"], wt)
             _sum(d, "car", r["carries"], wt)
@@ -343,6 +449,7 @@ class ModelState:
                 _sum(league, "dst_" + k, v, wt)
 
         self.pos_sums, self.team, self.allowed, self.league = pos_sums, team, allowed, league
+        self.def_factors = self._opponent_adjusted(matchups) if OPP_ADJUST else {}
         self.avg_pts = league.get("pf", 0.0) / league["games"] if league.get("games") else 22.0
         self.scoring = sc
 
@@ -378,6 +485,8 @@ class ModelState:
         self._rosters: dict[int, dict[str, list[str]]] = {}
         self._team_of: dict[str, str] | None = None
         self._usage: dict[str, dict[str, float]] = {}
+        self._wind = {"pass": 1.0, "rush": 1.0, "kick": 1.0}  # this game's weather multipliers
+        self.missing: dict[str, dict[str, float]] = {}  # team -> unit -> expected share missing this week
 
     def usage(self, kind: str) -> dict[str, float]:
         """Each player's usage strength for targets or carries: his share of a game's volume is
@@ -423,6 +532,42 @@ class ModelState:
         est = self.points_for(team) + self.points_against(opp) - self.avg_pts + (HOME_EDGE if home else -HOME_EDGE)
         return max(est, 6.0)
 
+    @staticmethod
+    def _kinds() -> list[tuple[str, str, float]]:
+        """(opportunities, yards, shrinkage) for each matchup kind."""
+        return [*((f"tgt_{g}", f"rec_yd_{g}", DEF_SHRINK["tgt"]) for g in ("RB", "WR", "TE")),
+                ("car", "rush_yd", DEF_SHRINK["car"]), ("att", "pass_yd", DEF_SHRINK["att"])]
+
+    def _opponent_adjusted(self, matchups: dict[tuple, dict[str, float]]) -> dict[tuple[str, str], float]:
+        """(defense, yards key) -> yards allowed per opportunity vs what the offenses it faced
+        usually gain, with offense and defense factors solved together and both shrunk to 1."""
+        out = {}
+        games = list(matchups.items())
+        for opp, yds, k in self._kinds():
+            rows = [(o, d, m["wt"], m.get(opp, 0.0), m.get(yds, 0.0)) for (o, d, _, _), m in games if m.get(opp)]
+            tot_o = sum(w * x for _, _, w, x, _ in rows)
+            if not tot_o:
+                continue
+            avg = sum(w * y for _, _, w, _, y in rows) / tot_o
+            if avg <= 0:
+                continue
+            off: dict[str, float] = defaultdict(lambda: 1.0)
+            dfn: dict[str, float] = defaultdict(lambda: 1.0)
+            for _ in range(OPP_ITERATIONS):
+                num, den = defaultdict(float), defaultdict(float)
+                for o, d, w, x, y in rows:
+                    num[o] += w * y
+                    den[o] += w * x * avg * dfn[d]
+                off = defaultdict(lambda: 1.0, {t: (num[t] + k * avg) / (den[t] + k * avg) for t in num})
+                num, den = defaultdict(float), defaultdict(float)
+                for o, d, w, x, y in rows:
+                    num[d] += w * y
+                    den[d] += w * x * avg * off[o]
+                dfn = defaultdict(lambda: 1.0, {t: (num[t] + k * avg) / (den[t] + k * avg) for t in num})
+            for t, f in dfn.items():
+                out[(t, yds)] = f
+        return out
+
     def defense_factor(self, defense: str, kind: str, group: str = "") -> float:
         """Yards the defense allows per opportunity, relative to average (1.0 = average), shrunk."""
         d, lg = self.allowed.get(defense, {}), self.league
@@ -432,6 +577,8 @@ class ModelState:
             opp, yds, k = "car", "rush_yd", DEF_SHRINK["car"]
         else:
             opp, yds, k = "att", "pass_yd", DEF_SHRINK["att"]
+        if self.def_factors:
+            return self.def_factors.get((defense, yds), 1.0)
         if not lg.get(opp):
             return 1.0
         avg = lg[yds] / lg[opp]
@@ -440,9 +587,15 @@ class ModelState:
         return ((d.get(yds, 0.0) + k * avg) / (d.get(opp, 0.0) + k)) / avg
 
     def rate(self, p: PlayerHistory, num: str, den: str, shrink: str, group_pos: str | None = None) -> float:
-        """Per-opportunity rate, shrunk toward the position average."""
+        """Per-opportunity rate, shrunk toward the position average (scaled by the value of his
+        opportunities, with EXPECTED_PRIOR)."""
         ps = self.pos_sums.get(group_pos or p.pos, {})
         prior = ps.get(num, 0.0) / ps[den] if ps.get(den) else 0.0
+        xs = EXPECTED_OF.get((num, den)) if EXPECTED_PRIOR else None
+        if xs and ps.get(xs[1]) and ps.get(xs[0]):
+            pos_x = ps[xs[0]] / ps[xs[1]]
+            his_x = (p.get(xs[0]) + EXPECTED_SHRINK * pos_x) / (p.get(xs[1]) + EXPECTED_SHRINK)
+            prior *= his_x / pos_x
         k = SHRINK[shrink]
         return (p.get(num) + k * prior) / (p.get(den) + k)
 
@@ -471,6 +624,7 @@ class ModelState:
         starting_qb: str | None = None,
         presence: bool = True,
         chances: dict[str, tuple[float, float]] | None = None,
+        wind: float | None = None,
     ) -> dict[str, float]:
         """Expected fantasy points for `team`'s players (by gsis id) and its defense ("DST:<team>").
 
@@ -481,6 +635,8 @@ class ModelState:
         healthy; turn it off when `available` already says exactly who plays, as in backtests."""
         line = implied is not None
         self._team_of = team_of
+        gust = max((wind or 0.0) - WIND_START, 0.0) if WEATHER else 0.0
+        self._wind = {k: math.exp(v * gust) for k, v in self.model.weather.items()}
         implied = implied if implied is not None else self.implied(team, opp, home)
         implied_opp = implied_opp if implied_opp is not None else self.implied(opp, team, not home)
         available = available or (lambda pid: None)
@@ -510,6 +666,24 @@ class ModelState:
                     continue
                 out[pid] = out.get(pid, 0.0) + (1 - p_j) * (without.get(pid, 0.0) - base.get(pid, 0.0))
             out[j] = out.get(j, 0.0) - (1 - p_j) * base.get(j, 0.0)
+        return out
+
+    def unit_missing(self, team: str, chances: dict[str, tuple[float, float]]) -> dict[str, float]:
+        """Expected share of the team's defense and offensive line missing: each player's chance
+        of sitting times his snap share over the team's last UNIT_GAMES games, over the unit's size.
+        Players already out for weeks have little recent share, so they barely count."""
+        rows = [r for r in self.model.unit_rows.get(team, ()) if r[0] < self.t]
+        times = sorted({r[0] for r in rows})[-UNIT_GAMES:]
+        if not times:
+            return {"def": 0.0, "ol": 0.0}
+        recent = set(times)
+        share: dict[tuple[str, str], float] = defaultdict(float)
+        for t, pid, unit, pct in rows:
+            if t in recent:
+                share[(pid, unit)] += pct / len(times)
+        out = {"def": 0.0, "ol": 0.0}
+        for (pid, unit), sh in share.items():
+            out[unit] += (1.0 - chances.get(pid, (1.0, 1.0))[0]) * sh / UNIT_SIZE[unit]
         return out
 
     def usual_qb(self, team: str) -> str | None:
@@ -613,6 +787,9 @@ class ModelState:
                 weight[pid] *= roles[pid] ** ROLE_POWER
         tgt_share = self._shares(team, skill, "tgt", tgt_group, weight)
         car_share = self._shares(team, skill, "car", car_group, weight)
+        miss_ol = self.missing.get(team, {}).get("ol", 0.0)
+        miss_def = self.missing.get(opp, {}).get("def", 0.0)
+        units = (1 + DEF_INJURY * miss_def) * (1 - OL_INJURY * miss_ol)  # yardage, from who's missing
         margin = implied - implied_opp
         team_att = self.team_rate(team, "att") * (1 + self.model.script["att"] * margin)
         team_tgt = self.team_rate(team, "tgt") * (1 + self.model.script["att"] * margin)
@@ -630,18 +807,20 @@ class ModelState:
                 e["rec_tgt"] = tgt
                 e["rec"] = tgt * min(self.rate(p, "rec", "tgt", "catch", pos) * qb_catch, 1.0)
                 e["rec_yd"] = (tgt * self.rate(p, "rec_yd", "tgt", "ypt", pos) * qb_yards
-                               * self.defense_factor(opp, "rec", tgt_group(pos)))
+                               * self.defense_factor(opp, "rec", tgt_group(pos)) * self._wind["pass"] * units)
                 e["rec_td"] = tgt * self.rate(p, "rec_td", "tgt", "tdpt", pos) * td_scale
             if car:
                 e["rush_att"] = car
-                e["rush_yd"] = car * self.rate(p, "rush_yd", "car", "ypc", pos) * self.defense_factor(opp, "rush")
+                e["rush_yd"] = (car * self.rate(p, "rush_yd", "car", "ypc", pos) * self.defense_factor(opp, "rush")
+                                * self._wind["rush"] * units)
                 e["rush_td"] = car * self.rate(p, "rush_td", "car", "tdpc", pos) * td_scale
             if pid == starting_qb:
                 att = team_att
                 e["pass_att"] = att
                 e["pass_cmp"] = att * self.rate(p, "cmp", "att", "cmppa", "QB")
                 e["pass_inc"] = att - e["pass_cmp"]
-                e["pass_yd"] = att * self.rate(p, "pass_yd", "att", "ypa", "QB") * self.defense_factor(opp, "pass")
+                e["pass_yd"] = (att * self.rate(p, "pass_yd", "att", "ypa", "QB") * self.defense_factor(opp, "pass")
+                                * self._wind["pass"] * units)
                 e["pass_td"] = att * self.rate(p, "pass_td", "att", "tdpa", "QB") * td_scale
                 e["pass_int"] = att * self.rate(p, "int", "att", "intpa", "QB")
             touches = tgt + car + e["pass_att"]
@@ -663,7 +842,15 @@ class ModelState:
             ps = self.pos_sums.get("K", {})
             avg = ps.get("k_pts", 0.0) / ps["n"] if ps.get("n") else 0.0
             base = (p.get("k_pts") + 3.0 * avg) / (p.get("n") + 3.0)
-            out[kicker] = base * td_scale ** 0.6
+            out[kicker] = base * td_scale ** 0.6 * self._wind["kick"]
+            if KICKER_MODEL == "split" and ps.get("k_fga") and ps.get("k_xpa") and self.league.get("team_n"):
+                ts, lg, ks = self.team.get(team, {}), self.league, KICK_SHRINK
+                per_fg = (p.get("k_fg_pts") + ks["fg"] * ps["k_fg_pts"] / ps["k_fga"]) / (p.get("k_fga") + ks["fg"])
+                per_xp = (p.get("k_xp_pts") + ks["xp"] * ps["k_xp_pts"] / ps["k_xpa"]) / (p.get("k_xpa") + ks["xp"])
+                fga = (ts.get("k_fga", 0.0) + ks["team"] * lg["k_fga"] / lg["team_n"]) / (ts.get("n", 0.0) + ks["team"])
+                xpa = (ts.get("k_xpa", 0.0) + ks["team"] * lg["k_xpa"] / lg["team_n"]) / (ts.get("n", 0.0) + ks["team"])
+                out[kicker] = (fga * td_scale ** KICK_FG_POWER * per_fg * self._wind["kick"]
+                               + xpa * td_scale * per_xp)
         out["DST:" + team] = self.defense_points(team, opp, implied_opp)
         return out
 
@@ -750,6 +937,14 @@ class ModelState:
 
 # --- Week-level helpers ---
 
+def game_wind(g: dict) -> float | None:
+    """Wind in mph at an outdoor game (0 under a roof), None if unknown."""
+    if (g.get("roof") or "") in ("dome", "closed"):
+        return 0.0
+    w = g.get("wind")
+    return float(w) if w is not None else None
+
+
 def week_games(games: Iterable[dict], season: int, week: int) -> list[dict]:
     return [g for g in games if g["season"] == season and g["week"] == week and g.get("game_type", "REG") == "REG"]
 
@@ -765,6 +960,9 @@ def project_week(
 ) -> dict[str, float]:
     """Expected fantasy points for every player and defense playing in the given games."""
     out: dict[str, float] = {}
+    games = list(games)
+    if chances and (DEF_INJURY or OL_INJURY):
+        state.missing = {t: state.unit_missing(t, chances) for g in games for t in (g["home_team"], g["away_team"])}
     for g in games:
         for home in (True, False):
             team, opp = (g["home_team"], g["away_team"]) if home else (g["away_team"], g["home_team"])
@@ -772,6 +970,7 @@ def project_week(
             imp_opp = implied_from_line(g.get("spread_line"), g.get("total_line"), not home)
             out.update(state.project_game(
                 team, opp, home, imp, imp_opp, available, team_of, (starters or {}).get(team), presence, chances,
+                wind=game_wind(g),
             ))
     return out
 
@@ -793,6 +992,8 @@ class BacktestResult:
     # Calibration: band label -> (n, mean actual, mean model, mean baseline). Bands by the model's
     # projection (is a 15-point projection worth 15?) and by recent average (too much regression?).
     calibration: dict[str, tuple[int, float, float, float]] = field(default_factory=dict)
+    # Every scored projection: (season, week, team, player id or "DST:team", position, actual, model).
+    records: list[tuple] = field(default_factory=list)
 
     def summary(self) -> str:
         lines = [
@@ -832,6 +1033,7 @@ def backtest(
     injuries: dict | None = None,
     snaps: Iterable[dict] = (),
     probabilistic: bool = True,
+    fixed_set: bool = False,
 ) -> BacktestResult:
     """Project past weeks with only earlier data; compare to what happened.
 
@@ -843,7 +1045,8 @@ def backtest(
     playing (fit on earlier seasons only), the model with with/without scenarios for teammates
     and the baseline as chance x average. Players projected who then didn't play count as zero.
     Both modes tell the model the starting QB, which is almost always known before kickoff.
-    Scored on players either method projects at `min_points` or more. The "injury games" slice
+    Scored on players either method projects at `min_points` or more (with `fixed_set`, the
+    baseline alone: the same player-games for every model variant, to compare variants). The "injury games" slice
     is teammates of a top-two target or carry getter who was ruled out or doubtful.
     """
     from tradesim.data.nflavail import fit_availability
@@ -852,6 +1055,7 @@ def backtest(
     snaps = list(snaps)
     sc = model.scoring
     pairs: list[tuple[str, float, float, float, bool]] = []  # (position, actual, model, baseline, injury slice)
+    records: list[tuple] = []
     history: dict[str, list[tuple[int, int, float]]] = defaultdict(list)  # pid -> (season, week, pts)
     for r in model.rows:
         history[r["player_id"]].append((r["season"], r["week"], model.game_points(r)))
@@ -876,7 +1080,7 @@ def backtest(
         if not played:
             continue
         state = model.as_of(season, week)
-        games = week_games(model.games, season, week)
+        games = [g for g in week_games(model.games, season, week) if g.get("home_score") is not None]  # played
         teams = {g["home_team"] for g in games} | {g["away_team"] for g in games}
         actual = {r["player_id"]: model.game_points(r) for r in played}
         starters = {}
@@ -939,16 +1143,18 @@ def backtest(
                     b = 0.0
                 if pos == "K" and kicker_of.get(p.team) != pid:
                     b = 0.0
-            if max(m, b) < min_points:
+            if (b if fixed_set else max(m, b)) < min_points:
                 continue
             team = p.team
             pairs.append((pos, actual.get(pid, 0.0), m, b, team in hurt_teams and report.get(pid, {}).get("status") not in ("Out", "Doubtful")))
+            records.append((season, week, team, pid, pos, actual.get(pid, 0.0), m))
         for g in games:
             for tm in (g["home_team"], g["away_team"]):
                 act = next((p for s, w, p in dst_history[tm] if s == season and w == week), None)
                 m, b = proj.get("DST:" + tm), baseline(dst_history[tm], season, week)
                 if act is not None and m is not None and b is not None:
                     pairs.append(("DST", act, m, b, False))
+                    records.append((season, week, tm, "DST:" + tm, "DST", act, m))
 
     def mae(rows, i):
         return sum(abs(r[1] - r[i]) for r in rows) / len(rows) if rows else float("nan")
@@ -966,7 +1172,7 @@ def backtest(
                 calibration[f"{label} {lo}-{hi if hi < math.inf else ''}"] = (
                     len(rows), *(sum(r[j] for r in rows) / len(rows) for j in (1, 2, 3)))
     return BacktestResult(
-        n=len(pairs),
+        n=len(pairs), records=records,
         model_mae=mae(pairs, 2),
         baseline_mae=mae(pairs, 3),
         model_corr=_corr([r[1] for r in pairs], [r[2] for r in pairs]),

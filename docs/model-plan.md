@@ -474,6 +474,80 @@ bonuses included), the other common categories (FGM, FGA, FTM, FTA, 3PA, 3P%, OR
 TD, A/TO, MIN) with directions read from the league, Yahoo and ESPN parsing for both, and
 players listed out dropped from the days they miss so lineup filling starts someone else.
 
+**M6 (football v2, part 2): done 2026-12-07.** Tuned on 2024, tested on 2025 and 2026 weeks
+4+ (realistic backtest, half PPR). Variants are compared on one fixed set of player-games (those
+the recency-weighted baseline projects for 5+), since letting each variant pick its own set moved
+the score as much as some of the changes did. MAE, and RMSE in brackets, against M6's
+projection changes all switched off:
+
+| | 2024 (tuning) | 2025 | 2026 so far |
+|---|---|---|---|
+| Recency-weighted average | 5.381 | 5.360 | 5.322 |
+| M2 settings | 5.072 (6.558) | 4.940 (6.434) | 4.973 (6.466) |
+| M6 | 5.027 (6.506) | 4.922 (6.421) | 4.970 (6.457) |
+
+The projection gains are small and shrink out of sample (−0.9%, −0.4%, −0.1%). Most of M6's
+value is in the distributions and correlations below, which drive the win probabilities. What
+each piece is worth on 2024 (MAE when it alone is switched off, against 5.027):
+
+| Switched off | 2024 MAE | Kept? |
+|---|---|---|
+| Expected-stat efficiency prior | 5.059 | yes |
+| Weather (wind) | 5.034 | yes |
+| Kicker split (back to scaled recent points) | 5.028 (K 3.950 vs 3.942) | yes |
+| Opponent-adjusted defense | 5.027 (also +0.000 in 2025 and 2026) | yes, it's about neutral but principled |
+| Defense shrinkage back to M2's (4× smaller) | 5.031 | |
+
+- **Expected-stat efficiency** (nflverse `ff_opportunity`): catch rate, yards and TDs per target
+  and per pass attempt are shrunk toward the position average *scaled by how valuable his
+  opportunities were* (depth, field position). QBs gain most (2024 MAE 6.89 → 6.71). For rushing
+  it hurt RBs, so rushing keeps the plain position prior.
+- **Opponent-adjusted defense:** offense and defense yardage factors solved together. About
+  neutral by itself; with it, the best defense shrinkage is 4× the old one (matchups move
+  yardage less than raw splits suggest).
+- Shrinkage strengths are flat (±0.01 MAE), as in basketball: efficiency is near its ceiling.
+- **Distributions** (`sports/nflsim.py`), the biggest change for win probabilities: misses are
+  much wider than the old guesses (an 18-point QB misses by 7.9, not 6.3; a 7-point RB by 6.4,
+  not 3.6) and right-skewed. Each player now draws from the empirical distribution of misses
+  for his position and projection level (fit on 2023–24). Draws are linked by measured
+  correlations: QB and his receivers +0.30, opposing QBs +0.15, a defense and the QB it faces
+  −0.38, two receivers about 0. Synthetic matchups between random lineups of projected
+  starters, 2025 + 2026:
+
+| Simulation | Brier | Worst calibration bin |
+|---|---|---|
+| Old (normal, guessed spreads) | 0.2271 | 5.6 points (its 84% favorites won 79%) |
+| New | 0.2256 | 1.0 point |
+
+With the final model, refit residuals and 300 matchups a week (`tradesim backtest-nfl --seasons
+2025 2026`, 7,200 matchups), the old simulation scores Brier 0.2240 with an 8.6-point worst gap
+(its 92% favorites won 84%), the new one 0.2233 and 4.1 points (its 84% favorites won 80%, within
+two standard errors). The new one is still slightly overconfident on big favorites; worth
+watching as the 2026 season fills in.
+
+- **Weather:** per mph of wind over 10, the log change in team passing yards, rushing yards and
+  kicker points against the team's season average, fit on 2022–2025 (−1.5%, −1.1%, −3.9% per
+  mph). Domes and closed roofs count as calm. Live games use Open-Meteo's hourly forecast at the
+  stadium (`data/nfl.py: forecast_wind`), averaged over the three hours from kickoff. 2024 MAE
+  5.034 → 5.027, mostly QBs and kickers.
+- **Kickers:** field goals and extra points projected separately: his points per attempt
+  (shrunk toward the league's over 15 and 20 attempts) times his team's attempts (shrunk over
+  25 games), FG attempts scaling with the square root of the implied-points ratio and extra
+  points one for one. Wind applies to field goals only. A small gain (kicker MAE 3.95 → 3.94);
+  kicking is mostly noise.
+- **Red zone and snaps:** the expected rushing-TD prior hurt RBs, and TD shrinkage strengths are
+  flat, so nothing beyond what expected receiving and passing TDs carry was adopted.
+- **Injured defenders and offensive line** (`ModelState.unit_missing`: each injured player's
+  chance of sitting × his snap share over the last 4 games ÷ the unit's size). Off by default
+  (`DEF_INJURY = OL_INJURY = 0`). Defenders: raising the opponent's yardage improved RMSE but
+  worsened MAE in all three seasons. Linemen: cutting the team's yardage by the share missing
+  improved MAE by 0.3% (2024 5.027 → 5.012, 2025 → 4.912, 2026 → 4.956). But a placebo that
+  gave every team the league-average share missing (about 7%) did as well (5.017, 4.908,
+  4.957), and projections are unbiased on average (actual vs projected means match by
+  position). So the gain was only shaving projections toward the median, which MAE rewards and
+  the simulation's averages shouldn't take. The code stays for retesting with better
+  lineman-quality data (pass-block grades, not snap shares).
+
 **M1 (foundation): partly done.** Done: the realistic harness with RMSE, bias and calibration
 bands; projection logging against ESPN with `tradesim compare-projections`; and unmodeled
 scoring rules listed per league. Still open: a general `LeagueRules` type across sports (comes

@@ -8,14 +8,11 @@ import numpy as np
 
 from tradesim.models import League, Player, ScoringSettings, Sport, StatLine, Team
 from tradesim.randomness import RandomSource
+from tradesim.sports import nflsim
 from tradesim.sports.base import Moments, SportModule, win_probability
 from tradesim.sports.lineup import fill_lineup, remaining_slots
 from tradesim.sports.scoring import WeekResult, score_points
 
-# Week-to-week spread of fantasy points as a fraction of the projection.
-# Rough guesses. TODO: fit from historical projections vs. results.
-DEFAULT_CV: dict[str, float] = {"QB": 0.35, "RB": 0.50, "WR": 0.55, "TE": 0.60, "K": 0.45, "DST": 0.70}
-MIN_SD = 1.0
 
 
 class FootballProjections(Protocol):
@@ -25,6 +22,9 @@ class FootballProjections(Protocol):
         May contain "FPTS" (fantasy points already in the league's scoring,
         as ESPN and Yahoo provide) or raw stats to score with the league settings.
         """
+
+    # Optional: `opponent(pro_team, week) -> str | None`, the team it plays (in the same naming),
+    # so the simulation can link the two sides of a game.
 
 
 def fantasy_points(stats: StatLine, scoring: ScoringSettings) -> float:
@@ -41,13 +41,23 @@ def optimal_lineup(candidates: list[tuple[Player, float]], slots: dict[str, int]
 class FootballModule(SportModule):
     sport = Sport.FOOTBALL
 
-    def __init__(self, projections: FootballProjections, cv: dict[str, float] | None = None):
+    def __init__(self, projections: FootballProjections):
         self.projections = projections
-        self.cv = {**DEFAULT_CV, **(cv or {})}
         self._typical: dict[str, float] = {}
 
-    def _sd(self, player: Player, mean: float) -> float:
-        return max(abs(mean) * self.cv.get(player.positions[0] if player.positions else "", 0.5), MIN_SD)
+    @staticmethod
+    def _pos(player: Player) -> str:
+        return player.positions[0] if player.positions else ""
+
+    def spread(self, player: Player, mean: float) -> float:
+        """Standard deviation of his week's points around the projection (see nflsim)."""
+        return nflsim.spread(self._pos(player), mean)
+
+    def _game(self, player: Player, week: int | None) -> tuple[str, str | None, str | None]:
+        """(position, NFL team, opponent that week) for linking teammates' and opponents' draws."""
+        opponent = getattr(self.projections, "opponent", None)
+        opp = opponent(player.pro_team, week) if opponent and player.pro_team and week is not None else None
+        return self._pos(player), player.pro_team, opp
 
     def _week_points(self, player: Player, week: int, league: League) -> float | None:
         if not player.available(week):
@@ -72,8 +82,13 @@ class FootballModule(SportModule):
             (p, pts) for p in team.roster
             if p.id not in finished and (pts := self._week_points(p, week, league)) is not None
         ]
-        for player, mean in optimal_lineup(candidates, slots):
-            total += mean + self._sd(player, mean) * rand.for_player(player.id, week).standard_normal(n)
+        lineup = optimal_lineup(candidates, slots)
+        # Shared shocks (a team's passing game, a game's scoring) come from streams named for the
+        # NFL team or game, so every fantasy team sees the same NFL week.
+        draws = nflsim.latents(n, {p.id: self._game(p, week) for p, _ in lineup},
+                               lambda name: rand.for_player(name, week))
+        for player, mean in lineup:
+            total += nflsim.points(self._pos(player), mean, draws[player.id])
         return {"FPTS": total}
 
     def score_matchup(self, a, b, scoring: ScoringSettings) -> WeekResult:
@@ -101,7 +116,10 @@ class FootballModule(SportModule):
     def week_moments(self, team: Team, league: League) -> Moments:
         lineup = self.typical_lineup(team, league)
         mean = sum(pts for _, pts in lineup)
-        var = sum(self._sd(p, pts) ** 2 for p, pts in lineup)
+        sds = [self.spread(p, pts) for p, pts in lineup]
+        loads = [nflsim.loadings(*self._game(p, None)) for p, _ in lineup]  # teammates only: opponents vary
+        var = sum(sds[i] * sds[j] * (1.0 if i == j else nflsim.correlation(loads[i], loads[j]))
+                  for i in range(len(lineup)) for j in range(len(lineup)))
         return {"FPTS": (mean, var)}
 
     def expected_wins(self, a: Moments, b: Moments, scoring: ScoringSettings) -> float:

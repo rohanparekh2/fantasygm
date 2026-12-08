@@ -159,7 +159,7 @@ def blend_projections(
         if b is None and (pid, week) not in espn.overrides:
             continue
         overrides[(pid, week)] = mix(a, b)
-    return StaticFootballProjections(weekly, espn.byes or model.byes, overrides)
+    return StaticFootballProjections(weekly, espn.byes or model.byes, overrides, espn.opponents or model.opponents)
 
 
 def scoring_type(espn_type: str | None) -> ScoringType:
@@ -455,6 +455,7 @@ class ESPNAdapter(PlatformAdapter):
         if self.projection_source == "model":
             return StaticFootballProjections(
                 {**espn.weekly_stats, **model.weekly_stats}, espn.byes or model.byes, model.overrides,
+                model.opponents,
             )
         return blend_projections(espn, model)
 

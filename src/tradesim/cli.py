@@ -206,7 +206,26 @@ def cmd_backtest_nfl(args) -> None:
     weeks = [(s, w) for s in seasons for w in range(args.first_week, 19)]
     print(f"Projecting weeks {args.first_week}+ of {', '.join(map(str, seasons))} with only earlier data "
           f"({args.ppr:g} PPR, {'injury reports only' if realistic else 'told who played'})...")
-    print(backtest(model, weeks, realistic=realistic, injuries=injuries, snaps=snaps).summary())
+    if args.fit_residuals:  # the simulation's distribution of misses (tradesim/sports/nfl_residuals.json)
+        import json
+
+        from tradesim.sports.nflsim import RESIDUALS_FILE, fit_residuals
+        result = backtest(model, weeks, min_points=0.0, realistic=True, injuries=injuries, snaps=snaps)
+        table = fit_residuals((r[4], r[5], r[6]) for r in result.records if r[1] <= 17)
+        RESIDUALS_FILE.write_text(json.dumps(table, indent=1))
+        print(f"Wrote {RESIDUALS_FILE} from {len(result.records)} projections")
+        return
+    result = backtest(model, weeks, realistic=realistic, injuries=injuries, snaps=snaps)
+    print(result.summary())
+    if realistic:
+        from tradesim.data.nflcalib import calibrate, new_correlated, old_method
+        opponents = {}
+        for g in data["games"]:
+            opponents[(g["season"], g["week"], g["home_team"])] = g["away_team"]
+            opponents[(g["season"], g["week"], g["away_team"])] = g["home_team"]
+        print("Weekly matchups, random lineups of projected starters, decided by what they scored:")
+        print(calibrate(result.records, opponents, {"old simulation": old_method, "current simulation": new_correlated},
+                        matchups_per_week=args.matchups))
 
 
 def cmd_backtest_nba(args) -> None:
@@ -288,6 +307,9 @@ def main(argv: list[str] | None = None) -> None:
     bt.add_argument("--first-week", type=int, default=4, help="first week projected (default 4)")
     bt.add_argument("--known-actives", action="store_true",
                     help="tell both methods who played, instead of only that week's injury report")
+    bt.add_argument("--matchups", type=int, default=300, help="synthetic matchups per week for calibration")
+    bt.add_argument("--fit-residuals", action="store_true",
+                    help="refit the simulation's distribution of misses from these seasons (use earlier ones)")
 
     bn = sub.add_parser("backtest-nba", help="measure the NBA projection model on past games")
     bn.add_argument("--seasons", type=int, nargs="+", default=[2025], help="season start years (default 2025)")

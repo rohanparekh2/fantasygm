@@ -82,22 +82,31 @@ Uneven trades are balanced automatically. A team left with too many players drop
 
 - **Opportunity:** team volume (targets, carries, pass attempts per game) times the player's share of it. Shares come from a usage model fitted across games: each player's share of a game is his usage strength over the total strength of the teammates who played in it. Players who filled in for an injured starter don't keep inflated shares when he returns, and a returning star gets his role back.
 - **Injuries:** players ruled out (by the platform's status or the official injury report) are dropped, and their volume goes to the teammates who are playing, mostly at the same position. Questionable and Doubtful players get a learned chance of playing, by game status, last practice and position, fit on six seasons of injury reports joined with snap counts (`data/nflavail.py`). A Questionable player who was limited in practice plays about 70% of the time, one who didn't practice about 45%, and Doubtful players almost never play. If they do play, their role is about 10% smaller than usual. Their projection, and every teammate's, blends the game with them and the game without them by that chance. The starting QB comes from the latest depth chart.
-- **Efficiency:** catch rate, yards and touchdowns per opportunity, shrunk toward the position average when the sample is small.
-- **Matchup:** yardage is scaled by how the opponent defends that position. Touchdowns are scaled by the team's implied points from the betting line when there is one, otherwise from offense and defense ratings. Kickers scale with implied points. Team defenses come from their sack and turnover rates, the opponent's tendencies, and points-allowed tiers scored over the opponent's whole points distribution.
+- **Efficiency:** catch rate, yards and touchdowns per opportunity, shrunk toward the position average when the sample is small. For receiving and passing, that average is scaled by how valuable his opportunities were (nflverse expected stats from each target's depth and field position), so a red-zone target or a deep threat isn't pulled toward a checkdown back's rates.
+- **Matchup:** yardage is scaled by how the opponent defends that position, measured against the offenses it has faced. Touchdowns are scaled by the team's implied points from the betting line when there is one, otherwise from offense and defense ratings. Team defenses come from their sack and turnover rates, the opponent's tendencies, and points-allowed tiers scored over the opponent's whole points distribution.
+- **Weather:** wind above 10 mph at an open-air stadium cuts passing yards (1.5% per mph), rushing yards (1.1%) and kicking (3.9%), fit on 2022–2025 games. Upcoming games use Open-Meteo's free hourly forecast for the stadium, averaged over the three hours from kickoff (only stadium coordinates are sent).
+- **Kickers:** field goals and extra points are projected separately. Each is his own rate per attempt, shrunk toward the league's, times his team's attempts, which follow its implied points (field goals less than one for one).
 
 `tradesim backtest-nfl` projects past weeks with only what was known before kickoff, including that week's injury report but not who actually played. A player projected who then sat out counts as zero. It compares the model with each player's recency-weighted average, given the same knowledge: the chance of playing, the starting QB and one kicker per team.
 
-| 2024–25, weeks 4+, half PPR (7,571 player-games) | Model | Average |
+| 2025 and 2026 so far, weeks 4+, half PPR (6,276 player-games) | Model | Average |
 |---|---|---|
-| Mean absolute error | 5.02 | 5.35 (model 6.1% better) |
-| Root mean squared error | 6.51 | 6.80 (model 4.2% better) |
-| Correlation with actual points | 0.535 | 0.479 |
-| Teammates of an injured top target or rusher | 5.25 | 5.56 |
-| Bias | +0.02 pts | |
+| Mean absolute error | 4.97 | 5.33 (model 6.8% better) |
+| Root mean squared error | 6.45 | 6.78 (model 4.8% better) |
+| Correlation with actual points | 0.549 | 0.488 |
+| Teammates of an injured top target or rusher | 5.11 | 5.51 |
+| Bias | −0.01 pts | |
 
-By position the model is 7.9% better for RBs, 7.8% for WRs, 5.8% for TEs and 1.5% for QBs. It is calibrated: players it projects for 15–20 points average 16.9, and those it projects for 20+ average 21.1. It runs about half a point low on players averaging 15+, so it regresses stars slightly too much.
+By position the model is 8.8% better for RBs, 8.1% for TEs, 7.9% for WRs, 5.5% for defenses, 4.1% for QBs and 2.1% for kickers. It is calibrated: players it projects for 15–20 points average 16.6, and those it projects for 20+ average 21.4.
 
-Things tried and left out because they didn't help in the backtest: shifting snaps to backups from snap-count data, and treating Questionable players as fully in or out. `--known-actives` runs the older, easier test where both methods are told who played.
+Things tried and left out because they didn't help in the backtest: shifting snaps to backups from snap-count data; treating Questionable players as fully in or out; expected rushing touchdowns as an RB prior; and raising the opponent's yardage for injured defenders or cutting a team's for injured offensive linemen. The linemen looked like a 0.3% gain, but giving every team the league-average number of linemen out did as well, so it was only shaving projections down, which helps absolute error and biases the average. `--known-actives` runs the older, easier test where both methods are told who played.
+
+**The simulation** (`sports/nflsim.py`) draws each player's week from the real distribution of misses for his position and projection level, measured in the backtest. Misses are wide and skewed: a QB projected for 18 misses by about 8 points, and outcomes bunch near zero with a long touchdown tail. Teammates and opponents move together: a QB and his receivers (+0.30), opposing QBs in a shootout (+0.15), and a defense against the QB it faces (−0.38). The backtest command also checks the resulting win probabilities on synthetic matchups between lineups of projected starters (7,200 of them in 2025 and 2026):
+
+| | Brier score | Worst calibration bin |
+|---|---|---|
+| Previous simulation (normal, guessed spreads) | 0.2240 | 8.6 points (its 92% favorites won 84%) |
+| Current simulation | 0.2233 | 4.1 points (its 84% favorites won 80%) |
 
 ESPN leagues blend the model 50/50 with ESPN's own projections. Each time the league loads, both projections are logged before kickoff (`.cache/projlog/`), and `tradesim compare-projections` scores them once games are final. It reports each one's error and the blend weight that would have done best.
 
@@ -171,8 +180,9 @@ src/tradesim/
   data/nbaextra.py   ESPN lines and injury list, nba_api rotations (cached, updated daily)
   data/nbacalib.py   Calibration test: synthetic head-to-head weeks scored by what happened
   data/nfl.py        nflverse data, scoring rules, per-week projections for any platform's players
-  data/nflmodel.py   NFL projection model (usage, efficiency, matchup, injuries) and its backtest
+  data/nflmodel.py   NFL projection model (usage, efficiency, matchup, injuries, wind, kickers) and its backtest
   data/nflavail.py   Chance an injury-report player plays, and his role if he does
+  data/nflcalib.py   Calibration test: synthetic football matchups scored by what happened
   data/projlog.py    Our projections vs the platform's, logged before kickoff and scored after
   data/static.py     In-memory projections (tests, fake leagues, ESPN football)
   sports/
@@ -180,6 +190,7 @@ src/tradesim/
     basketball.py    Category and points leagues, daily lineups, volume-weighted z-scores, explanations
     nbasim.py        Game-by-game box-score simulation, chances of playing, matching analytic moments
     football.py      Weekly lineups, points simulation, explanations
+    nflsim.py        Football draws: empirical misses by position (nfl_residuals.json), linked teammates and opponents
     lineup.py        Slot filling with multi-position slots (FLEX, G, F, UTIL, ...)
     scoring.py       Category and points matchup scoring, vectorized over simulations
   engine/
@@ -202,7 +213,7 @@ src/tradesim/
 - Yahoo football has no projection source yet. The nflverse projections Sleeper uses would cover it, given a map from Yahoo's scoring stat ids.
 - The NFL model has no projection for players with no NFL games yet (rookies before their debut). Scoring rules it doesn't model (yardage bonuses, yards allowed) are left out; the web app lists them per league.
 - The week in progress counts stats already scored (Yahoo and ESPN basketball, ESPN and Sleeper football) and simulates the rest. ESPN basketball reports only FG% and FT% so far, not makes and attempts, so the attempts are estimated from the games played.
-- Basketball odds are calibrated against past seasons (see above). Football's spread per player is still a rough guess by position, so its odds may be overconfident.
+- Both sports' odds are calibrated against past seasons (see the model sections).
 - Injured players are assumed out for a fixed number of weeks by status (ESPN basketball uses real return dates).
 - Standings ties are broken randomly instead of by platform rules; playoff rounds are one week each (two-week rounds are simulated as one).
 - Roto leagues aren't supported. In basketball, a starter who sits a game isn't replaced by a bench player that day in the simulation (lineups are set before the draws).

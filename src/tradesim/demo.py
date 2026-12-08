@@ -214,7 +214,7 @@ def _sunday_afternoon(league: League, sport: FootballModule, seed: int) -> None:
         scored, used = 0.0, {}
         for slot, p, mean in assign_lineup(candidates, league.scoring.lineup_slots):
             if p.id in progress.finished:
-                scored += max(float(rng.normal(mean, sport._sd(p, mean))), 0.0)
+                scored += max(float(rng.normal(mean, sport.spread(p, mean))), 0.0)
                 used[slot] = used.get(slot, 0) + 1
         progress.team_stats[team.id] = {"FPTS": round(scored, 2)}
         progress.slots_used[team.id] = used

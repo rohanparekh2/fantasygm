@@ -34,8 +34,12 @@ class StaticFootballProjections:
     weekly_stats: dict[str, StatLine]  # player id -> typical week's projection
     byes: dict[str, set[int]] = field(default_factory=dict)  # pro team -> weeks without a game
     overrides: dict[tuple[str, int], StatLine] = field(default_factory=dict)  # (player id, week) -> projection
+    opponents: dict[tuple[str, int], str] = field(default_factory=dict)  # (pro team, week) -> opponent
 
     def week(self, player: Player, week: int) -> StatLine | None:
         if week in self.byes.get(player.pro_team, ()):
             return None
         return self.overrides.get((player.id, week)) or self.weekly_stats.get(player.id)
+
+    def opponent(self, pro_team: str | None, week: int) -> str | None:
+        return self.opponents.get((pro_team, week)) if pro_team else None

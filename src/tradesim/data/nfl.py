@@ -21,6 +21,7 @@ import math
 import pickle
 import time
 from collections import defaultdict
+from datetime import date
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -136,7 +137,7 @@ PLAYER_COLUMNS = [
 ]
 GAME_COLUMNS = [
     "season", "game_type", "week", "gameday", "away_team", "home_team", "away_score", "home_score",
-    "spread_line", "total_line", "away_qb_id", "home_qb_id",
+    "spread_line", "total_line", "away_qb_id", "home_qb_id", "roof", "wind", "gametime",
 ]
 TEAM_COLUMNS = [
     "team", "season", "week", "season_type", "def_sacks", "def_interceptions", "fumble_recovery_opp",
@@ -174,7 +175,7 @@ def load_nflverse(seasons: list[int], current: int | None = None) -> dict:
     teams = nfl.load_team_stats(seasons, summary_level="week").select(TEAM_COLUMNS)
     games = nfl.load_schedules(seasons).select(GAME_COLUMNS)
     out = {
-        "player_games": [r for r in players.to_dicts() if r["season_type"] == "REG"],
+        "player_games": add_expected([r for r in players.to_dicts() if r["season_type"] == "REG"], seasons),
         "team_games": [r for r in teams.to_dicts() if r["season_type"] == "REG"],
         "games": [g for g in games.to_dicts() if g["game_type"] == "REG"],
         "starting_qbs": {}, "team_of": {},
@@ -194,6 +195,34 @@ def load_nflverse(seasons: list[int], current: int | None = None) -> dict:
     return out
 
 
+# Expected stats for each player-game (nflverse ff_opportunity: every target, carry and pass
+# valued by its depth, field position and down) -> our column names.
+EXPECTED_COLUMNS = {
+    "x_tgt": "rec_attempt", "x_rec": "receptions_exp", "x_rec_yd": "rec_yards_gained_exp",
+    "x_rec_td": "rec_touchdown_exp", "x_car": "rush_attempt", "x_rush_yd": "rush_yards_gained_exp",
+    "x_rush_td": "rush_touchdown_exp", "x_att": "pass_attempt", "x_cmp": "pass_completions_exp",
+    "x_pass_yd": "pass_yards_gained_exp", "x_pass_td": "pass_touchdown_exp", "x_int": "pass_interception_exp",
+}
+
+
+def add_expected(rows: list[dict], seasons: Iterable[int]) -> list[dict]:
+    """Add each player-game's expected stats (EXPECTED_COLUMNS) where nflverse has them."""
+    import nflreadpy as nfl
+
+    try:
+        ff = nfl.load_ff_opportunity(seasons=list(seasons), stat_type="weekly")
+    except Exception as e:  # expected stats sharpen efficiency; the model works without them
+        log.warning("Couldn't load nflverse expected fantasy points: %s", e)
+        return rows
+    cols = ["season", "week", "player_id", *EXPECTED_COLUMNS.values()]
+    by_key = {(int(r["season"]), int(r["week"]), r["player_id"]): r for r in ff.select(cols).to_dicts()}
+    for r in rows:
+        x = by_key.get((r["season"], r["week"], r["player_id"]))
+        if x is not None:
+            r.update({ours: float(x[theirs] or 0.0) for ours, theirs in EXPECTED_COLUMNS.items()})
+    return rows
+
+
 def load_reports(seasons: Iterable[int]) -> dict:
     """Regular-season offensive snap shares ("snaps") and injury reports ("injuries") for `seasons`."""
     import nflreadpy as nfl
@@ -206,13 +235,14 @@ def load_reports(seasons: Iterable[int]) -> dict:
                if r["pfr_id"] and r["gsis_id"]}
         snaps = nfl.load_snap_counts(seasons).filter(pl.col("game_type") == "REG").select(
             ["season", "week", "pfr_player_id", "team", "position", "offense_snaps", "offense_pct",
-             "defense_snaps", "st_snaps"])
+             "defense_snaps", "defense_pct", "st_snaps"])
         for r in snaps.to_dicts():
             gsis = pfr.get(r["pfr_player_id"])
             if gsis:
                 out["snaps"].append({
                     "season": r["season"], "week": r["week"], "player_id": gsis, "team": r["team"],
                     "position": r["position"], "offense_pct": r["offense_pct"] or 0.0,
+                    "defense_pct": r["defense_pct"] or 0.0,
                     "played": bool((r["offense_snaps"] or 0) + (r["defense_snaps"] or 0) + (r["st_snaps"] or 0)),
                 })
     except Exception as e:  # snap shares sharpen backup projections; the model works without them
@@ -229,6 +259,58 @@ def load_reports(seasons: Iterable[int]) -> dict:
     except Exception as e:
         log.warning("Couldn't load the nflverse injury reports: %s", e)
     return out
+
+
+# Open-air stadiums by home team (domes and retractable roofs need no forecast): latitude, longitude.
+OUTDOOR_STADIUMS = {
+    "BUF": (42.774, -78.787), "MIA": (25.958, -80.239), "NE": (42.091, -71.264), "NYJ": (40.814, -74.074),
+    "NYG": (40.814, -74.074), "BAL": (39.278, -76.623), "CIN": (39.095, -84.516), "CLE": (41.506, -81.700),
+    "PIT": (40.447, -80.016), "JAX": (30.324, -81.637), "TEN": (36.166, -86.771), "KC": (39.049, -94.484),
+    "DEN": (39.744, -105.020), "PHI": (39.901, -75.168), "WAS": (38.908, -76.864), "CHI": (41.862, -87.617),
+    "GB": (44.501, -88.062), "CAR": (35.226, -80.853), "TB": (27.976, -82.503), "SF": (37.403, -121.970),
+    "SEA": (47.595, -122.332),
+}
+FORECAST_DAYS = 7
+
+
+def forecast_wind(games: list[dict], today, cache_dir: Path) -> int:
+    """Fill in "wind" (mph at kickoff) for upcoming open-air games from Open-Meteo's forecast
+    (free, no key; only stadium coordinates are sent). Cached per day. Returns games filled."""
+    import json
+    from datetime import timedelta
+
+    import requests
+
+    path = cache_dir / f"wind-{today.isoformat()}.json"
+    cached = json.loads(path.read_text()) if path.exists() else {}
+    filled = 0
+    for g in games:
+        if g.get("wind") is not None or (g.get("roof") or "outdoors") != "outdoors" or not g.get("gameday"):
+            continue
+        day = date.fromisoformat(str(g["gameday"])[:10])
+        where = OUTDOOR_STADIUMS.get(g["home_team"])
+        if where is None or not today <= day <= today + timedelta(days=FORECAST_DAYS):
+            continue
+        key = f"{g['home_team']}:{day.isoformat()}"
+        if key not in cached:
+            try:
+                r = requests.get("https://api.open-meteo.com/v1/forecast", timeout=20, params={
+                    "latitude": where[0], "longitude": where[1], "hourly": "wind_speed_10m",
+                    "wind_speed_unit": "mph", "timezone": "America/New_York",
+                    "start_date": day.isoformat(), "end_date": day.isoformat()}).json()
+                cached[key] = r["hourly"]["wind_speed_10m"]
+            except Exception as e:  # weather is a refinement
+                log.warning("Couldn't get a wind forecast for %s: %s", key, e)
+                continue
+        hour = int(str(g.get("gametime") or "13:00")[:2])  # kickoff, Eastern
+        hours = cached[key]
+        window = [w for w in hours[hour:hour + 3] if w is not None]  # the game's three hours
+        if window:
+            g["wind"] = sum(window) / len(window)
+            filled += 1
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(cached))
+    return filled
 
 
 def nflverse_team(abbr: str | None) -> str | None:
@@ -476,6 +558,10 @@ class NflProjections:
                 return p.available(w) if p is not None else None
             return check
 
+        try:
+            forecast_wind(self.games, date.today(), self.cache_dir)
+        except Exception as e:
+            log.warning("Couldn't load wind forecasts: %s", e)
         model = NflModel(self.player_games, self.team_games, self.games, rules, self.snaps)
         now = model.as_of(self.season, week)  # before this week's games
         later = model.as_of(self.season, week + 1)  # including this week's finished games
@@ -517,7 +603,18 @@ class NflProjections:
             t = nflverse_team(p.pro_team)
             if p.pro_team and t in byes:
                 team_byes[p.pro_team] = byes[t]
-        return StaticFootballProjections(weekly, team_byes, overrides)
+        return StaticFootballProjections(weekly, team_byes, overrides, self.opponents(players))
+
+    def opponents(self, players: Iterable[Player]) -> dict[tuple[str, int], str]:
+        """(platform team name, week) -> its opponent's platform name, this season."""
+        name = {nflverse_team(p.pro_team): p.pro_team for p in players if p.pro_team}
+        out = {}
+        for g in self.games:
+            if g["season"] != self.season:
+                continue
+            for a, b in ((g["home_team"], g["away_team"]), (g["away_team"], g["home_team"])):
+                out[(name.get(a, a), g["week"])] = name.get(b, b)
+        return out
 
     def _simple(self, rules: dict[str, float], week: int) -> Callable[[Player, str | None], float | None]:
         """The recency-weighted average of a player's games (the backtest's baseline)."""
