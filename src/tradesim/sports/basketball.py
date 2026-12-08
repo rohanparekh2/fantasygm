@@ -54,6 +54,8 @@ class BasketballProjections(Protocol):
 
     # Optional: `game_days(player, week) -> set[date] | None`. When present
     # and the league has lineup slots, daily lineup limits are simulated.
+    # Optional: `per_game_week(player, week) -> StatLine | None`: his average game that week,
+    # given who's out (teammates' injuries change it week to week).
 
 
 class BasketballModule(SportModule):
@@ -179,8 +181,9 @@ class BasketballModule(SportModule):
                     totals[stat] += value
 
         by_id = {p.id: p for p in team.roster}
+        this_week = getattr(self.projections, "per_game_week", None)
         for pid, games in self.games_counted(team, week, league).items():
-            per_game = self.projections.per_game(by_id[pid])
+            per_game = (this_week(by_id[pid], week) if this_week else None) or self.projections.per_game(by_id[pid])
             if games <= 0 or not per_game:
                 continue
             rng = rand.for_player(pid, week)

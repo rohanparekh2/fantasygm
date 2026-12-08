@@ -73,7 +73,7 @@ def load_game_logs(seasons: list[int], current: int | None = None, cache_dir: st
             home = " vs. " in matchup
             opp = matchup.split(" vs. " if home else " @ ")[-1].strip()
             rows.append(GameRow(
-                season=s, game_id=str(r["GAME_ID"]), day=date.fromisoformat(str(r["GAME_DATE"])[:10]),
+                season=s, game_id=str(r["GAME_ID"]).split(".")[0].zfill(10), day=date.fromisoformat(str(r["GAME_DATE"])[:10]),
                 player_id=int(r["PLAYER_ID"]), name=str(r["PLAYER_NAME"]), team=str(r["TEAM_ABBREVIATION"]),
                 opp=opp, home=home, stats={k: float(r[k] or 0.0) for k in COUNTING},
             ))

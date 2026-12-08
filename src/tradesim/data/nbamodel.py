@@ -154,12 +154,11 @@ class NbaModel:
         long = p.l_num / p.l_den if p.l_den > 1e-9 else short
         return (1 - MIN_LONG_WEIGHT) * short + MIN_LONG_WEIGHT * long
 
-    def project(self, pid: int, minutes: float | None = None) -> dict[str, float] | None:
-        """Expected box score (app category names, plus MIN) if he plays his usual minutes, or `minutes`."""
+    def base(self, pid: int) -> tuple[float, np.ndarray, np.ndarray] | None:
+        """(usual minutes, per-minute rates in RATES order, make percentages in PCTS order)."""
         p = self.players.get(pid)
         if p is None or self.minutes(p) is None:
             return None
-        mins = self.minutes(p) if minutes is None else minutes
         g = self.group(pid) if self.pos_min.get(self.group(pid), 0) > 0 else "*"
         pos_rate = self.pos_stat[g] / max(self.pos_min[g], 1e-9)
         k = np.array([RATE_PRIOR[s] for s in RATES], dtype=float)
@@ -169,14 +168,27 @@ class NbaModel:
         kp = np.array([RECENT_PRIOR[m] for m, _ in PCTS], dtype=float)
         career = (p.c_make + kc * pos_pct) / (p.c_att + kc)
         pct = (p.p_make + kp * career) / (p.p_att + kp)
-        r = dict(zip(RATES, rate * mins))
-        fgm, fg3m, ftm = r["FGA"] * pct[0], r["FG3A"] * pct[1], r["FTA"] * pct[2]
-        fg3m = min(fg3m, fgm)
-        return {
-            "MIN": mins, "FGM": fgm, "FGA": r["FGA"], "FTM": ftm, "FTA": r["FTA"], "3PM": fg3m,
-            "PTS": 2 * fgm + fg3m + ftm, "REB": r["OREB"] + r["DREB"], "AST": r["AST"], "STL": r["STL"],
-            "BLK": r["BLK"], "TO": r["TOV"],
-        }
+        return self.minutes(p), rate, pct
+
+    def project(self, pid: int, minutes: float | None = None) -> dict[str, float] | None:
+        """Expected box score (app category names, plus MIN) if he plays his usual minutes, or `minutes`."""
+        b = self.base(pid)
+        if b is None:
+            return None
+        usual, rate, pct = b
+        return box_score(usual if minutes is None else minutes, rate, pct)
+
+
+def box_score(minutes: float, rate: np.ndarray, pct: np.ndarray) -> dict[str, float]:
+    """Expected box score from minutes, per-minute rates (RATES order) and make percentages."""
+    r = dict(zip(RATES, rate * minutes))
+    fgm, fg3m, ftm = r["FGA"] * pct[0], r["FG3A"] * pct[1], r["FTA"] * pct[2]
+    fg3m = min(fg3m, fgm)
+    return {
+        "MIN": minutes, "FGM": fgm, "FGA": r["FGA"], "FTM": ftm, "FTA": r["FTA"], "3PM": fg3m,
+        "PTS": 2 * fgm + fg3m + ftm, "REB": r["OREB"] + r["DREB"], "AST": r["AST"], "STL": r["STL"],
+        "BLK": r["BLK"], "TO": r["TOV"],
+    }
 
 
 # --- The current production projection, replayed point-in-time (the baseline to beat) ---
