@@ -645,6 +645,36 @@ usual lineup is nearly always the start/sit lineup (one result flipped in 92 wee
 differed); in basketball, when they differ, the gain is +0.03 ± 0.07 and +0.08 ± 0.06
 categories. Start/sit is for close calls; the projections matter far more than the objective.
 
+**Season plan (2026-12-08).** `engine/catplan.py`, for category leagues: what each category
+is worth in playoff and title odds, who you'd likely meet in the playoffs, every player priced for
+your team (fit), and the pickups and trades that fit best, simulated in full. The season simulator
+can now track one team's playoff opponents by round.
+
+Method: a push of half a standard deviation of a simulated week's difference, one category at a
+time. Its gain is measured on the simulated weeks themselves: categories (or matchups) won in the
+regular-season matchups left, and the chance to beat each possible playoff opponent. The gain
+becomes odds through one season simulated with every category pushed (title and playoff odds per
+regular-season win) and the chance of the title from each playoff round. Re-simulating the season
+per category was the first version; it was too noisy (a push changes few simulated seasons), and
+the categories' order changed between seeds.
+
+| Check (demo league) | Result |
+|---|---|
+| Category worth, seed 0 vs seed 1 | Moves under 0.1 pts title odds (re-simulation: up to 1 pt) |
+| Weekly estimate vs re-simulating each push, 4,000 sims | r = 0.86 and 0.82 across categories; sums 0.78 and 1.09 of re-simulation |
+| Fit difference vs simulated value, 300 random pickups and 1-for-1 trades | r = 0.90, slope 1.15, rank 0.86 (strength screen: r = 0.85, rank 0.82) |
+
+Found along the way: the analytic weekly moments understate the simulated spread far more in
+PTS/REB/AST (by 20–36%) than in STL/BLK (2–4%), since lineup limits and games played add spread
+to volume stats. Sizing pushes from them made STL every team's top category. Pushes now come from
+the simulated weeks. The same understatement affects the analytic screens (week_moments) used by
+pickups and the trade finder; their final rankings are by full simulation, so it only affects
+what gets shortlisted.
+
+Fit is a straight line through what a player produces, so for stars it's too high (a
+superstar scores more title-odds points than the team has). The page shows it as a score for
+comparing players and gives odds only for simulated moves.
+
 ## 7. Risks and open questions
 
 - **nba_api pace:** stats.nba.com throttles requests. Rotation and usage data are about 1,230

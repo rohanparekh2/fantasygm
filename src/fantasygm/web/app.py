@@ -19,11 +19,13 @@ from pydantic import BaseModel, Field
 from fantasygm.adapters.base import NeedsLogin
 from fantasygm.config import ConfigError
 from fantasygm.engine import (
-    evaluate_add_drop, evaluate_trade, execute_add_drop, execute_trade, find_pickups, find_trades,
+    category_plan, evaluate_add_drop, evaluate_trade, execute_add_drop, execute_trade, find_pickups, find_trades,
     matchup_outlook, start_sit, stream_plan,
 )
 from fantasygm.engine.week import no_matchup_reason
-from fantasygm.models import Trade
+from fantasygm.loader import current_season
+from fantasygm.models import Platform, ScoringType, Sport, Trade
+from fantasygm.web import connections
 from fantasygm.web import serialize
 from fantasygm.web.store import Job, LoadedLeague, Store
 
@@ -59,6 +61,21 @@ class PickupsRequest(BaseModel):
     me: str
     sims: int = Field(2000, ge=100, le=10000)
     top: int = Field(8, ge=1, le=25)
+
+
+class PlanRequest(BaseModel):
+    me: str
+    sims: int = Field(2000, ge=100, le=10000)
+
+
+class ConnectRequest(BaseModel):
+    platform: str
+    sport: str
+    league_id: str = Field(min_length=1, max_length=200)
+    label: str = Field("", max_length=80)
+    espn_s2: str | None = Field(None, max_length=2000)
+    swid: str | None = Field(None, max_length=200)
+    sleeper_username: str | None = Field(None, max_length=100)
 
 
 class LoginRequest(BaseModel):
@@ -107,9 +124,50 @@ def create_app(store: Store | None = None) -> FastAPI:
     def sources():
         return [
             {"key": s.key, "label": s.label, "sport": s.sport.value, "platform": s.platform.value,
-             "demo": s.demo, "loaded": s.key in store.leagues}
+             "demo": s.demo, "loaded": s.key in store.leagues, "removable": s.connection is not None}
             for s in store.sources.values()
         ]
+
+    @app.get("/api/connect/options")
+    def connect_options():
+        s = store.settings
+        return {
+            "platforms": [
+                {"platform": p.value, "name": connections.NAMES[p], "sports": [x.value for x in sports],
+                 "ready": p is not Platform.YAHOO or bool(s.yahoo_consumer_key and s.yahoo_consumer_secret)}
+                for p, sports in connections.SUPPORTED.items()
+            ],
+            "football_season": current_season(Sport.FOOTBALL),
+        }
+
+    @app.post("/api/sources")
+    def connect(body: ConnectRequest):
+        try:
+            c = connections.validate(connections.Connection(
+                Platform(body.platform), Sport(body.sport), body.league_id, body.label, body.espn_s2, body.swid,
+                body.sleeper_username,
+            ))
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        if c.platform is Platform.YAHOO and not (store.settings.yahoo_consumer_key and store.settings.yahoo_consumer_secret):
+            raise ConfigError("Yahoo needs the app's YAHOO_CONSUMER_KEY and YAHOO_CONSUMER_SECRET in .env first.")
+        source = store.connect(c)
+        return {"key": source.key, "label": source.label}
+
+    @app.delete("/api/sources/{key}")
+    def disconnect(key: str):
+        try:
+            store.disconnect(key)
+        except KeyError:
+            raise HTTPException(404, "Only leagues connected in the app can be removed here.") from None
+        return {"ok": True}
+
+    @app.get("/api/sleeper/leagues")
+    def sleeper_leagues(username: str = Query(min_length=1, max_length=100)):
+        try:
+            return connections.sleeper_leagues(username, current_season(Sport.FOOTBALL))
+        except ValueError as e:
+            raise HTTPException(404, str(e)) from None
 
     @app.get("/api/leagues/{key}")
     def league(key: str, refresh: bool = False):
@@ -274,6 +332,29 @@ def create_app(store: Store | None = None) -> FastAPI:
                     serialize.pickup(s, league, execute_add_drop(league, body.me, s.add.id, s.drop.id), sport)
                     for s in found
                 ]}
+
+        return {"job_id": store.start_job(work).id}
+
+    @app.post("/api/leagues/{key}/category-plan")
+    def plan(key: str, body: PlanRequest):
+        ll = loaded(key)
+        check_team(ll, body.me)
+        if ll.league.scoring.scoring_type is ScoringType.H2H_POINTS or not hasattr(ll.sport, "category_rates"):
+            raise HTTPException(400, "The category plan is for category leagues.")
+
+        def work(job: Job) -> dict:
+            with ll.lock:
+                league, sport = ll.league, ll.sport
+                job.stage = "baseline"
+                baseline, cache = ll.baseline(body.sims)
+                job.stage = "screening"
+
+                def progress(i: int, n: int) -> None:
+                    job.stage, job.progress, job.total = "simulating", i, n
+
+                found = category_plan(league, sport, body.me, baseline=baseline, cache=cache, progress=progress)
+                job.stage = "done"
+                return serialize.category_plan(found, sport, league)
 
         return {"job_id": store.start_job(work).id}
 

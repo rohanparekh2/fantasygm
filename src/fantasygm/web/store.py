@@ -12,6 +12,7 @@ import os
 import threading
 import time
 import uuid
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -76,6 +77,7 @@ class Source:
     platform: Platform
     demo: bool
     build: Builder
+    connection: Any = None  # a web.connections.Connection, for leagues connected in the app
 
 
 @dataclass
@@ -136,21 +138,60 @@ def default_sources(settings: Settings | None = None) -> list[Source]:
     return sources
 
 
-def _platform_builder(platform: Platform, sport: Sport, settings: Settings) -> Builder:
+def _platform_builder(platform: Platform, sport: Sport, settings: Settings, league_id: str | None = None) -> Builder:
     def build(refresh: bool) -> tuple[League, SportModule]:
         from fantasygm.loader import load
-        return load(sport, platform, refresh=refresh, settings=settings, interactive=False, refresh_stats=False)
+        return load(sport, platform, league_id=league_id, refresh=refresh, settings=settings, interactive=False,
+                    refresh_stats=False)
     return build
 
 
+def connection_source(c, settings: Settings) -> Source:
+    """A league connected in the app, read with its own credentials."""
+    return Source(c.key, c.name(), c.sport, c.platform, False,
+                  _platform_builder(c.platform, c.sport, c.settings(settings), c.league_id), connection=c)
+
+
 class Store:
-    def __init__(self, sources: list[Source] | None = None, settings: Settings | None = None):
+    def __init__(self, sources: list[Source] | None = None, settings: Settings | None = None,
+                 connections_path: Path | None = None):
+        from fantasygm.web import connections
+
         self.settings = settings or load_settings()
         self.sources = {s.key: s for s in (sources if sources is not None else default_sources(self.settings))}
+        # Leagues connected in the app; with explicit sources (tests), only when a path is given too.
+        self.connections_path = connections_path or (connections.PATH if sources is None else None)
+        if self.connections_path is not None:
+            for c in connections.load(self.connections_path):
+                self.sources.setdefault(c.key, connection_source(c, self.settings))
         self.leagues: dict[str, LoadedLeague] = {}
         self.jobs: dict[str, Job] = {}
         self._load_locks: dict[str, threading.Lock] = {k: threading.Lock() for k in self.sources}
         self._executor = ThreadPoolExecutor(max_workers=2)
+
+    def connect(self, c) -> Source:
+        """Add a league connected in the app (replacing one with the same key) and save it."""
+        source = connection_source(c, self.settings)
+        self.sources[source.key] = source
+        self._load_locks.setdefault(source.key, threading.Lock())
+        self.leagues.pop(source.key, None)
+        self._save_connections()
+        return source
+
+    def disconnect(self, key: str) -> None:
+        source = self.sources.get(key)
+        if source is None or source.connection is None:
+            raise KeyError(key)
+        del self.sources[key]
+        self.leagues.pop(key, None)
+        self._save_connections()
+
+    def _save_connections(self) -> None:
+        from fantasygm.web import connections
+
+        if self.connections_path is not None:
+            connections.save([s.connection for s in self.sources.values() if s.connection is not None],
+                             self.connections_path)
 
     def get(self, key: str, refresh: bool = False) -> LoadedLeague:
         source = self.sources.get(key)

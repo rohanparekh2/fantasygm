@@ -36,7 +36,7 @@ export function useAsync<T>(fn: () => Promise<T>, deps: unknown[], enabled = tru
   return { ...state, reload };
 }
 
-export type Tab = "standings" | "week" | "team" | "waivers" | "trade" | "finder";
+export type Tab = "standings" | "week" | "plan" | "team" | "waivers" | "trade" | "finder";
 
 export interface UrlState {
   league: string | null;
@@ -56,7 +56,7 @@ function read(): UrlState {
   const tab = q.get("tab") as Tab | null;
   return {
     league: q.get("league"),
-    tab: tab && ["standings", "week", "team", "waivers", "trade", "finder"].includes(tab) ? tab : "standings",
+    tab: tab && ["standings", "week", "plan", "team", "waivers", "trade", "finder"].includes(tab) ? tab : "standings",
     team: q.get("team"),
     me: q.get("me"),
     partner: q.get("partner"),

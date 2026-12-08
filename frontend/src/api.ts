@@ -9,6 +9,23 @@ export interface Source {
   platform: string;
   demo: boolean;
   loaded: boolean;
+  /** Connected in the app (not from .env), so it can be removed there. */
+  removable: boolean;
+}
+
+export interface ConnectOptions {
+  platforms: { platform: string; name: string; sports: Sport[]; ready: boolean }[];
+  football_season: number;
+}
+
+export interface ConnectRequest {
+  platform: string;
+  sport: Sport;
+  league_id: string;
+  label?: string;
+  espn_s2?: string | null;
+  swid?: string | null;
+  sleeper_username?: string | null;
 }
 
 export interface TeamSummary {
@@ -210,6 +227,52 @@ export interface AddDropResult {
   impact: Impact;
 }
 
+export interface CategoryNeed {
+  stat: string;
+  role: "push" | "hold" | "spare" | "punt" | "low";
+  push: number;
+  win_rate: number;
+  playoff_win_rate: number | null;
+  regular_wins: number;
+  playoff_win_change: number;
+  playoff_odds_change: number;
+  title_odds_change: number;
+  title_from_playoffs: number;
+  worth: number;
+}
+
+export interface PlayoffOpponent {
+  team_id: string;
+  name: string;
+  meet: number;
+  win: number;
+  categories: Record<string, number>;
+}
+
+export interface Fit {
+  player: Player;
+  team_id: string | null;
+  team_name: string | null;
+  fit: number;
+  expected: number;
+  surplus: number;
+  helps: string[];
+}
+
+export interface CategoryPlan {
+  team_id: string;
+  playoff_odds: number;
+  title_odds: number;
+  note: string | null;
+  needs: CategoryNeed[];
+  opponents: PlayoffOpponent[];
+  keep: Fit[];
+  sell: Fit[];
+  targets: Fit[];
+  pickups: AddDropResult[];
+  trades: TradeResult[];
+}
+
 export interface Job<R = { suggestions: TradeResult[] }> {
   id: string;
   status: "running" | "done" | "error";
@@ -275,6 +338,12 @@ export const api = {
   addDrop: (key: string, body: { me: string; add: string; drop: string | null }) =>
     post<AddDropResult>(`/leagues/${key}/add-drop`, body),
   pickups: (key: string, body: { me: string }) => post<{ job_id: string }>(`/leagues/${key}/pickups`, body),
+  categoryPlan: (key: string, body: { me: string }) => post<{ job_id: string }>(`/leagues/${key}/category-plan`, body),
+  connectOptions: () => request<ConnectOptions>("/connect/options"),
+  connect: (body: ConnectRequest) => post<{ key: string; label: string }>("/sources", body),
+  disconnect: (key: string) => request<{ ok: boolean }>(`/sources/${key}`, { method: "DELETE" }),
+  sleeperLeagues: (username: string) =>
+    request<{ id: string; name: string; teams: number | null }[]>(`/sleeper/leagues?username=${encodeURIComponent(username)}`),
   yahooAuth: () => request<YahooAuth>("/auth/yahoo"),
   yahooLogin: (code: string) => post<YahooAuth>("/auth/yahoo", { code }),
 };

@@ -86,6 +86,16 @@ def wait(client, job_id):
     raise AssertionError("job didn't finish")
 
 
+def test_category_plan_job(client):
+    job = client.post("/api/leagues/demo-basketball/category-plan", json={"me": "t0", "sims": 300}).json()
+    status = wait(client, job["job_id"])
+    assert status["status"] == "done", status["error"]
+    plan = status["result"]
+    assert len(plan["needs"]) == 9 and plan["keep"] and plan["opponents"]
+    assert all(t["mine"]["title_odds_change"] + 0.25 * t["mine"]["playoff_odds_change"] > 0 for t in plan["trades"])
+    assert client.post("/api/leagues/demo-football/category-plan", json={"me": "t0"}).status_code == 400
+
+
 def test_this_week(client):
     league = client.get("/api/leagues/demo-football").json()
     assert league["progress"]["week"] == league["current_week"]

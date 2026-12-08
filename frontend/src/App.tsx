@@ -2,28 +2,37 @@ import { useEffect, useMemo, useState } from "react";
 import { ApiError, api, type League, type PlayerUpdate } from "./api";
 import { useAsync, useUrlState, type Tab } from "./hooks";
 import { ErrorCard, Loading } from "./components/common";
+import { ConnectLeague } from "./components/ConnectLeague";
 import { LoginPanel } from "./components/LoginPanel";
 import { Standings } from "./components/Standings";
 import { TeamView } from "./components/TeamView";
 import { TradeBuilder } from "./components/TradeBuilder";
 import { ThisWeek } from "./components/ThisWeek";
 import { TradeFinder, type FinderState } from "./components/TradeFinder";
+import { SeasonPlan, type PlanState } from "./components/SeasonPlan";
 import { Waivers, type PickupsState } from "./components/Waivers";
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "standings", label: "Odds" },
   { id: "week", label: "This week" },
+  { id: "plan", label: "Season plan" },
   { id: "team", label: "Rosters" },
   { id: "waivers", label: "Waivers" },
   { id: "trade", label: "Trade builder" },
   { id: "finder", label: "Trade finder" },
 ];
 
+const CONNECT = "__connect__";
+
+/** The season plan prices categories, so it needs a category league. */
+const hasPlan = (l: League | null | undefined) => !!l && l.sport === "basketball" && l.scoring_type !== "h2h_points";
+
 export default function App() {
   const [url, setUrl] = useUrlState();
   const sources = useAsync(api.sources, []);
   const leagueKey = url.league ?? sources.data?.[0]?.key ?? null;
   const [refreshing, setRefreshing] = useState(false);
+  const [connecting, setConnecting] = useState(false);
   const league = useAsync(() => api.league(leagueKey!, refreshing), [leagueKey], leagueKey !== null);
   const source = sources.data?.find((s) => s.key === leagueKey);
 
@@ -49,12 +58,14 @@ export default function App() {
   // Finder results survive switching tabs; they belong to one league and team.
   const [finder, setFinder] = useState<FinderState | null>(null);
   const [pickups, setPickups] = useState<PickupsState | null>(null);
+  const [plan, setPlan] = useState<PlanState | null>(null);
 
   const me = useMemo(() => pickMe(league.data, url.me), [league.data, url.me]);
 
   const selectLeague = (key: string) => {
     setFinder(null);
     setPickups(null);
+    setPlan(null);
     setUrl({ league: key, team: null, me: null, partner: null, give: [], get: [], add: null, drop: null });
   };
 
@@ -62,6 +73,7 @@ export default function App() {
     if (leagueKey) localStorage.setItem(`fantasygm:me:${leagueKey}`, id);
     setFinder(null);
     setPickups(null);
+    setPlan(null);
     setUrl({ me: id, partner: url.partner === id ? null : url.partner, give: [], get: [], add: null, drop: null });
   };
 
@@ -88,11 +100,13 @@ export default function App() {
           <div className="pickers">
             <label className="picker">
               <span>League</span>
-              <select value={leagueKey ?? ""} onChange={(e) => selectLeague(e.target.value)}
+              <select value={connecting ? CONNECT : leagueKey ?? ""}
+                onChange={(e) => (e.target.value === CONNECT ? setConnecting(true) : selectLeague(e.target.value))}
                 disabled={!sources.data}>
                 {sources.data?.map((s) => (
                   <option key={s.key} value={s.key}>{s.label}</option>
                 ))}
+                <option value={CONNECT}>+ Connect a league…</option>
               </select>
             </label>
             {league.data && me && (
@@ -110,7 +124,7 @@ export default function App() {
 
         <nav className="tabs" aria-label="Views">
           <div className="tabs-inner">
-            {TABS.map((t) => (
+            {TABS.filter((t) => t.id !== "plan" || hasPlan(league.data)).map((t) => (
               <button key={t.id} className={`tab ${url.tab === t.id ? "active" : ""}`}
                 aria-current={url.tab === t.id ? "page" : undefined}
                 onClick={() => setUrl({ tab: t.id })} disabled={!league.data}>
@@ -124,10 +138,21 @@ export default function App() {
       <main className="content">
         {sources.error ? (
           <ErrorCard error={sources.error} retry={sources.reload} />
+        ) : connecting ? (
+          <ConnectLeague sources={sources.data ?? []} onCancel={() => setConnecting(false)}
+            onConnected={(key) => { setConnecting(false); sources.reload(); selectLeague(key); }}
+            onRemoved={(key) => { sources.reload(); if (key === leagueKey) selectLeague(sources.data?.[0]?.key ?? ""); }} />
         ) : loginNeeded ? (
           <LoginPanel login={(league.error as ApiError).login!} onDone={league.reload} />
         ) : league.error ? (
-          <ErrorCard error={league.error} retry={league.reload} />
+          <>
+            <ErrorCard error={league.error} retry={league.reload} />
+            {source?.removable && (
+              <div className="muted small">
+                Wrong league id or cookies? <button className="btn small" onClick={() => setConnecting(true)}>Fix the connection</button>
+              </div>
+            )}
+          </>
         ) : !league.data || !me || league.loading ? (
           <Loading
             label={source && !source.demo ? `Loading your league from ${titleCase(source.platform)}…` : "Loading league…"}
@@ -149,6 +174,13 @@ export default function App() {
             {url.tab === "week" && (
               <ThisWeek league={league.data} me={me}
                 onSeasonImpact={(add, drop) => setUrl({ tab: "waivers", add, drop })} />
+            )}
+            {url.tab === "plan" && hasPlan(league.data) && (
+              <SeasonPlan league={league.data} me={me} state={plan} setState={setPlan}
+                onOpenTrade={openTrade} onOpenPickup={(add, drop) => setUrl({ tab: "waivers", add, drop })} />
+            )}
+            {url.tab === "plan" && !hasPlan(league.data) && (
+              <div className="empty">The season plan is for category leagues.</div>
             )}
             {url.tab === "waivers" && (
               <Waivers league={league.data} me={me} add={url.add} drop={url.drop} onChange={(patch) => setUrl(patch)}

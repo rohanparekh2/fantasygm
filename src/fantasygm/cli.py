@@ -6,6 +6,7 @@
   fantasygm suggest                        search the league for trades
   fantasygm streams                        this week's pickups: what, for whom and when
   fantasygm startsit                       this week's lineup with the best chance to win
+  fantasygm plan                           the categories that decide your season, and moves that fit
   fantasygm serve                          the web app, at http://127.0.0.1:8000
 
 Common options: --sport basketball|football, --platform yahoo|espn|sleeper|fake,
@@ -192,6 +193,72 @@ def cmd_startsit(args, league: League, sport: SportModule) -> None:
             when = f"{c.day:%a}: " if c.day else ""
             print(f"  {when}{c.start.name} instead of {c.sit.name}: "
                   + (f"{c.change * 100:+.1f} pts" if pct else f"{c.change:+.2f} categories"))
+
+
+ROLE_LABELS = {"push": "push", "hold": "", "spare": "spare: won anyway", "punt": "punt: lost anyway",
+               "low": "worth little"}
+
+
+def push_label(stat: str, amount: float, sport: SportModule, league: League) -> str:
+    """One push in a category's own units: '+4.8 STL', '+1.6% FG%', '-6.8 TO'."""
+    cat = next(c for c in sport.categories(league) if c.stat == stat)
+    sign = "+" if cat.higher_is_better else "-"
+    if cat.is_ratio:
+        return f"{sign}{amount * 100:.1f}% {stat}" if cat.makes != "AST" else f"{sign}{amount:.2f} {stat}"
+    return f"{sign}{amount:.1f} {stat}"
+
+
+def cmd_plan(args, league: League, sport: SportModule) -> None:
+    """The rest-of-season category plan: which categories decide the season, and moves that fit."""
+    from fantasygm.engine import category_plan
+
+    me = find_team(league, args.me)
+
+    def progress(i: int, n: int) -> None:
+        print(f"\rSimulating moves: {i}/{n}", end="", file=sys.stderr, flush=True)
+
+    try:
+        plan = category_plan(league, sport, me.id, n_sims=args.sims, seed=args.seed, progress=progress)
+    except NotImplementedError as e:
+        raise SystemExit(str(e)) from None
+    print(file=sys.stderr)
+    print(f"{me.name}: playoffs {pct(plan.playoff_odds)}, title {pct(plan.title_odds)}")
+    if plan.note:
+        print(plan.note)
+        return
+    each = league.scoring.scoring_type is ScoringType.H2H_CATEGORIES
+    print("\nWhat a push in each category, every week left, is worth (most first). Win rates: in a typical week"
+          "\nagainst the league, and against the teams you'd likely meet in the playoffs.\n")
+    print(f"  {'push a week':<14} {'league':>6} {'playoffs':>8}  {'reg. season':>13} {'beat opp.':>9} {'title':>7}")
+    for n in plan.needs:
+        po = f"{n.playoff_win_rate:.0%}" if n.playoff_win_rate is not None else "-"
+        reg = f"{n.regular_wins:+.1f} {'cats' if each else 'wins'}"
+        print(f"  {push_label(n.stat, n.nudge, sport, league):<14} {n.win_rate:>6.0%} {po:>8}  {reg:>13}"
+              f" {n.playoff_win_change * 100:>+7.1f}pt {change(n.title_odds_change):>7}  {ROLE_LABELS[n.role]}")
+    if plan.opponents:
+        print("\nLikely playoff opponents:")
+        for o in plan.opponents[:5]:
+            print(f"  {league.team(o.team_id).name:<28} meet {o.meet:4.0%}, you'd win {o.win:4.0%}")
+    print("\nYour players by fit: worth to your team over the best free agent, a straight-line estimate in\n"
+          "title-odds points (right for ordinary swaps, too high for stars; for comparing players):")
+    for f in plan.keep:
+        flag = "  worth more to others" if f in plan.sell else ""
+        print(f"  {f.player.name:<26} {f.fit * 100:+6.1f}  ({', '.join(f.helps)}){flag}")
+    if plan.targets:
+        print("\nOn other teams, fitting you better than their value suggests:")
+        for f in plan.targets[:6]:
+            print(f"  {f.player.name:<26} {league.team(f.team_id).name[:24]:<24} {f.fit * 100:+6.1f}"
+                  f" ({', '.join(f.helps)}), {f.surplus * 100:+.1f} more than his value suggests")
+    if plan.pickups:
+        print("\nPickups (simulated):")
+        for s in plan.pickups:
+            print(f"  Add {s.add.name}, drop {s.drop.name}: title {change(s.impact.title_odds_change)},"
+                  f" playoffs {change(s.impact.playoff_odds_change)}")
+    if plan.trades:
+        print("\nTrades toward your categories (simulated; the other team gains expected wins):")
+        for s in plan.trades:
+            print(f"  {describe_trade(league, s.trade, me.id)}")
+            print(f"      title {change(s.mine.title_odds_change)}, playoffs {change(s.mine.playoff_odds_change)}")
 
 
 def cmd_evaluate(args, league: League, sport: SportModule) -> None:
@@ -403,6 +470,7 @@ def main(argv: list[str] | None = None) -> None:
     roster.add_argument("team", nargs="?")
     sub.add_parser("streams", parents=[common], help="this week's pickups: what, for whom and when")
     sub.add_parser("startsit", parents=[common], help="this week's lineup with the best chance to win")
+    sub.add_parser("plan", parents=[common], help="the categories that decide your season, and moves that fit")
     ev = sub.add_parser("evaluate", parents=[common], help="simulate one trade")
     ev.add_argument("--give", required=True, help="comma-separated players you send")
     ev.add_argument("--get", required=True, help="comma-separated players you receive")
@@ -457,7 +525,7 @@ def main(argv: list[str] | None = None) -> None:
     except ConfigError as e:
         raise SystemExit(str(e)) from None
     {"outlook": cmd_outlook, "roster": cmd_roster, "evaluate": cmd_evaluate, "suggest": cmd_suggest,
-     "streams": cmd_streams, "startsit": cmd_startsit}[args.command](
+     "streams": cmd_streams, "startsit": cmd_startsit, "plan": cmd_plan}[args.command](
         args, league, sport
     )
 

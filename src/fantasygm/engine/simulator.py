@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -26,6 +26,8 @@ class SeasonOutlook:
     n_sims: int
     seed: int
     teams: dict[str, TeamOutlook]
+    # With `track`: playoff week -> opponent id -> chance the tracked team plays them that week.
+    meetings: dict[int, dict[str, float]] = field(default_factory=dict)
 
 
 class SampleCache:
@@ -71,7 +73,9 @@ def simulate_season(
     n_sims: int = 2000,
     seed: int = 0,
     cache: SampleCache | None = None,
+    track: str | None = None,
 ) -> SeasonOutlook:
+    """Pass `track` (a team id) to record who that team plays in each playoff week."""
     if sport.sport is not league.sport:
         raise ValueError(f"{type(sport).__name__} cannot simulate a {league.sport.value} league")
 
@@ -138,11 +142,17 @@ def simulate_season(
         if tid in index:
             knocked_out[index[tid]] = True
 
+    meetings: dict[int, dict[str, float]] = {}
     for week in league.playoff_weeks():
         if len(slot_team) == 1:
             break
         ta, tb = slot_team[0::2], slot_team[1::2]
         sa, sb = slot_seed[0::2], slot_seed[1::2]
+        if track is not None and week >= league.current_week:
+            me = index[track]
+            opp = np.where(ta == me, tb, np.where(tb == me, ta, -1)).max(axis=0)  # -1: not playing
+            counts = np.bincount(opp[opp >= 0], minlength=n_teams) / n_sims
+            meetings[week] = {ids[i]: float(c) for i, c in enumerate(counts) if c > 0}
         if week < league.current_week:
             # Already played: the team still alive advances.
             a_advances = (tb < 0) | ((ta >= 0) & ~knocked_out[ta])
@@ -174,4 +184,5 @@ def simulate_season(
             )
             for tid, i in index.items()
         },
+        meetings=meetings,
     )

@@ -54,6 +54,7 @@ cp .env.example .env     # fill in credentials and league ids
 .venv/bin/fantasygm roster "Team Name"
 .venv/bin/fantasygm streams                                  # this week's pickups: what, for whom, when
 .venv/bin/fantasygm startsit                                 # this week's lineup, by chance to win
+.venv/bin/fantasygm plan                                     # categories that decide your season, moves that fit
 
 # The NFL model
 .venv/bin/fantasygm backtest-nfl --seasons 2024 2025         # score it on past weeks
@@ -63,6 +64,8 @@ cp .env.example .env     # fill in credentials and league ids
 Common options: `--sport basketball|football`, `--platform yahoo|espn|sleeper|fake`, `--league ID`, `--me TEAM`, `--sims N`, `--refresh` (league data is cached for 6 hours, NBA stats for a day).
 
 ### Connecting leagues
+
+In the web app, pick **+ Connect a league…** in the league menu. For Sleeper, type your username and pick from your leagues. For ESPN, paste the league id (or its URL) and, for a private league, the two cookies below. Connected leagues are saved in `.fantasygm/connections.json` (git-ignored, readable only by you) and can be removed from the same page. Leagues can also be set in `.env`, which the CLI uses:
 
 - **Yahoo:** create an app at <https://developer.yahoo.com/apps/> (redirect URI `oob`, Fantasy Sports read access) and put its key and secret in `.env`. The first time you open the league, the web app (or the CLI) links to Yahoo; approve access and paste the code back. Tokens are saved to `.yahoo_oauth.json` (git-ignored).
 - **ESPN:** public leagues need only the league id. Private leagues also need the `espn_s2` and `SWID` cookies from your browser while logged in to ESPN. `SWID` also tells the app which team is yours.
@@ -196,6 +199,20 @@ The usual lineup is now filled exactly (an augmenting-path assignment), where th
 
 The edge is small and within noise. In football the usual lineup is almost always right: the start/sit lineup differs about once in 15 weeks, and flipped one result in 92 such weeks. In basketball it differs more often, since crowded days are common, and the gain when it does (+0.05 categories) is in line with its prediction. Use it for close calls, not as a reason to bench a star.
 
+### Season plan (category leagues)
+
+`engine/catplan.py` answers which categories decide your season, and which players fit it. It's the Season plan tab and `fantasygm plan`.
+
+- **What each category is worth:** each one is pushed a little (half a standard deviation of a simulated week's difference with your opponent) in your simulated weeks, one category at a time. The plan counts the extra categories (or matchups) that wins in your regular-season matchups left, and the change in your chance to beat each team you could meet in the playoffs. Regular-season wins become playoff and title odds through one simulation of the season with your team pushed everywhere. Playoff wins become title odds through your chance of winning the title from each round. Categories worth clearly more than average are the ones to **push**. Those worth clearly less are **spare** if you win them anyway or **punt** if you lose them anyway: those are what to trade from.
+- **Likely playoff opponents:** the season simulation records who you play in each playoff round. The plan shows how often you'd meet each team, your chance to beat them, and each category against them.
+- **Fit:** every player in the league, free agents included, is priced for your team. That's his production in each category times what the category is worth to you, with his games in the playoff weeks counting toward the playoff part, measured against the best free agent. Players who fit you better than their overall value suggests are **targets**. Yours who fit worse are **trade chips**.
+- **Moves:** the pickups and the one-for-one and two-for-one trades (chips for targets, which the other team gains strength from) that fit best are simulated in full, like any other suggestion.
+
+Checks on the demo league:
+- **Stability:** measuring a category's worth week by week is far steadier than re-simulating the season with the push. Between two seeds, the estimate moves under 0.1 pts of title odds and re-simulation up to 1 pt. The two agree (r = 0.82 to 0.86 across categories), with re-simulation's own seed-to-seed swing as the margin.
+- **Push size:** the analytic weekly moments understate the simulated spread in points and rebounds by a third but in steals and blocks by only 3%, so pushes are sized from the simulated weeks. Sizing them analytically had made steals look like everyone's top category.
+- **Fit:** on 300 random pickups and one-for-one trades across five teams, the difference in fit predicts the simulated change in odds (title plus a quarter of playoff) with r = 0.90 and a slope of 1.15 (rank correlation 0.86). The generic strength screen that pickups and the trade finder use scores r = 0.85 (rank 0.82). Fit is a straight line, so it is too high for stars; the page shows it as a score for comparing players and leaves odds to the simulated moves.
+
 ### Injury news
 
 While the web app is open it reloads your platform leagues every 30 minutes (`FANTASYGM_REFRESH_MINUTES`). nflverse's injury report and depth charts refresh on the same schedule. Each reload compares every player's status with the last load. Changes show up as injury news, with your team's first, and the page offers the updated odds.
@@ -238,13 +255,14 @@ src/fantasygm/
     lineup.py        Exact slot filling with multi-position slots (FLEX, G, F, UTIL, ...)
     scoring.py       Category and points matchup scoring, vectorized over simulations
   engine/
-    simulator.py     Rest-of-season + playoff bracket Monte Carlo
+    simulator.py     Rest-of-season + playoff bracket Monte Carlo (optionally tracking playoff opponents)
     trades.py        execute_trade (with roster balancing), evaluate_trade
     search.py        find_trades
     moves.py         Add/drop judged by season odds (find_pickups)
     week.py          This week's matchup: odds per line, leverage, punts
     streaming.py     Pickup plans: streaming spots, timing, pickup limits, football lookahead
     startsit.py      This week's lineup, by chance to win
+    catplan.py       Season plan: what each category is worth, playoff opponents, player fit
   web/
     app.py           FastAPI: leagues, odds, rosters, trade evaluation, trade search jobs, Yahoo login
     store.py         Loaded leagues, cached baseline simulations, background jobs
@@ -265,4 +283,9 @@ src/fantasygm/
 - Injured players are assumed out for a fixed number of weeks by status (ESPN basketball uses real return dates).
 - Standings ties are broken randomly instead of by platform rules; playoff rounds are one week each (two-week rounds are simulated as one).
 - Roto leagues aren't supported. In basketball, a starter who sits a game isn't replaced by a bench player that day in the simulation (lineups are set before the draws).
-- The web app is built for one user on their own computer: leagues, simulations and jobs live in memory, and credentials come from `.env`. Hosting it for other people needs accounts and per-user credential storage.
+- The web app is built for one user on their own computer: leagues, simulations and jobs live in memory, and credentials sit in `.env` or `.fantasygm/connections.json` as plain text. Hosting it for other people needs:
+  - **Accounts:** each person's leagues and credentials kept apart, behind a login.
+  - **Sleeper:** nothing more. It's public, and a username finds a person's leagues.
+  - **ESPN:** ESPN has no public login for apps, so hosted tools ask for the `espn_s2`/`SWID` cookies (pasted, or read by a small browser extension). They work like a password for the person's ESPN account, so they must be encrypted at rest and never logged.
+  - **Yahoo:** the proper OAuth flow: a redirect URI on the app's own domain instead of pasting a code, and each person's tokens stored with their account.
+  - **Work:** simulations moved off the web process (a job queue), and league data cached per league rather than per process.

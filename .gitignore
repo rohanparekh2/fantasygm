@@ -1,5 +1,6 @@
 # secrets
 .env
+.fantasygm/
 *oauth*.json
 
 # python

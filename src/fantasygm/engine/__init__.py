@@ -1,3 +1,4 @@
+from fantasygm.engine.catplan import CategoryNeed, CategoryPlan, Fit, PlayoffOpponent, category_plan
 from fantasygm.engine.moves import PickupSuggestion, evaluate_add_drop, execute_add_drop, find_pickups
 from fantasygm.engine.search import TradeSuggestion, find_trades, screen_trades
 from fantasygm.engine.simulator import SampleCache, SeasonOutlook, TeamOutlook, simulate_season
@@ -7,8 +8,8 @@ from fantasygm.engine.trades import RosterAdjustment, TradeImpact, apply_trade, 
 from fantasygm.engine.week import MatchupOutlook, StatOdds, matchup_outlook
 
 __all__ = [
-    "MatchupOutlook", "PickupSuggestion", "RosterAdjustment", "SampleCache", "SeasonOutlook", "StatOdds",
+    "CategoryNeed", "CategoryPlan", "Fit", "MatchupOutlook", "PlayoffOpponent", "PickupSuggestion", "RosterAdjustment", "SampleCache", "SeasonOutlook", "StatOdds",
     "StartSit", "StreamOption", "StreamPlan", "Swap", "TeamOutlook", "TradeImpact", "TradeSuggestion",
-    "apply_trade", "evaluate_add_drop", "evaluate_trade", "execute_add_drop", "execute_trade", "find_pickups",
+    "apply_trade", "category_plan", "evaluate_add_drop", "evaluate_trade", "execute_add_drop", "execute_trade", "find_pickups",
     "find_trades", "matchup_outlook", "replaceable_players", "screen_trades", "simulate_season", "start_sit", "stream_plan",
 ]

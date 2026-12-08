@@ -344,3 +344,28 @@ button, select, input { font: inherit; color: inherit; }
 .lineup-head { display: flex; align-items: flex-end; gap: 18px; flex-wrap: wrap; margin-bottom: 10px; }
 .reasons.changes { margin-bottom: 10px; color: var(--ink); }
 .close-calls { margin-top: 8px; }
+
+/* Season plan */
+.plan-head { display: flex; gap: 24px; margin-bottom: 12px; color: var(--ink-2); }
+.plan-head b { color: var(--ink); font-variant-numeric: tabular-nums; }
+.plan-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 24px; }
+.plan-sub { font-size: 0.85rem; margin: 0 0 8px; }
+.table td.cat-cell.up { color: var(--good); }
+.table td.cat-cell.down { color: var(--bad); }
+.table tr.row-flag td { background: var(--surface-2); }
+
+/* Connect a league */
+.connect { display: flex; flex-direction: column; gap: 14px; max-width: 760px; }
+.connect-row { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
+.field { display: flex; flex-direction: column; gap: 4px; font-size: 0.78rem; font-weight: 600; color: var(--ink-2); }
+.field.grow { flex: 1 1 240px; }
+.field small { font-weight: 400; }
+.field input, .field select {
+  font: inherit; font-size: 0.9rem; font-weight: 500; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; min-width: 160px;
+}
+.field input:focus-visible, .field select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.connect-found { display: flex; flex-direction: column; gap: 4px; }
+.connect-espn p { margin: 0 0 8px; max-width: 70ch; }
+.connected { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.connected li { display: flex; justify-content: space-between; align-items: center; gap: 12px; }

@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from fantasygm.engine import (
-    MatchupOutlook, PickupSuggestion, SeasonOutlook, StartSit, StreamOption, StreamPlan, Swap, TeamOutlook,
+    CategoryPlan, Fit, MatchupOutlook, PickupSuggestion, SeasonOutlook, StartSit, StreamOption, StreamPlan, Swap, TeamOutlook,
     TradeImpact,
 )
 from fantasygm.models import League, Player, ScoringType, Trade
@@ -241,3 +241,43 @@ def add_drop(
 
 def pickup(s: PickupSuggestion, league: League, after: League, sport: SportModule) -> dict:
     return add_drop(league, after, sport, s.add, s.drop, s.impact, s.score)
+
+
+def _fit(f: Fit, sport: SportModule, league: League) -> dict:
+    return {
+        "player": player(f.player, sport, league),
+        "team_id": f.team_id,
+        "team_name": league.team(f.team_id).name if f.team_id else None,
+        "fit": r(f.fit), "expected": r(f.expected), "surplus": r(f.surplus),
+        "helps": list(f.helps),
+    }
+
+
+def category_plan(p: CategoryPlan, sport: SportModule, league: League) -> dict:
+    from fantasygm.engine.moves import execute_add_drop
+    from fantasygm.engine.trades import execute_trade
+
+    return {
+        "team_id": p.team_id,
+        "playoff_odds": r(p.playoff_odds), "title_odds": r(p.title_odds),
+        "note": p.note,
+        "needs": [{
+            "stat": n.stat, "role": n.role, "push": r(n.nudge, 4),
+            "win_rate": r(n.win_rate),
+            "playoff_win_rate": r(n.playoff_win_rate) if n.playoff_win_rate is not None else None,
+            "regular_wins": r(n.regular_wins, 3), "playoff_win_change": r(n.playoff_win_change),
+            "playoff_odds_change": r(n.playoff_odds_change), "title_odds_change": r(n.title_odds_change),
+            "title_from_playoffs": r(n.title_from_playoffs), "worth": r(n.worth),
+        } for n in p.needs],
+        "opponents": [{
+            "team_id": o.team_id, "name": league.team(o.team_id).name, "meet": r(o.meet), "win": r(o.win),
+            "categories": {s: r(v) for s, v in o.categories.items()},
+        } for o in p.opponents],
+        "keep": [_fit(f, sport, league) for f in p.keep],
+        "sell": [_fit(f, sport, league) for f in p.sell],
+        "targets": [_fit(f, sport, league) for f in p.targets],
+        "pickups": [pickup(s, league, execute_add_drop(league, p.team_id, s.add.id, s.drop.id), sport)
+                    for s in p.pickups],
+        "trades": [trade_result(league, execute_trade(league, s.trade, sport)[0], sport, s.trade, s.impacts,
+                                p.team_id, s.score) for s in p.trades],
+    }
