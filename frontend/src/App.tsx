@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ApiError, api, type League } from "./api";
+import { ApiError, api, type League, type PlayerUpdate } from "./api";
 import { useAsync, useUrlState, type Tab } from "./hooks";
 import { ErrorCard, Loading } from "./components/common";
 import { LoginPanel } from "./components/LoginPanel";
@@ -30,6 +30,21 @@ export default function App() {
   useEffect(() => {
     if (!league.loading) setRefreshing(false);
   }, [league.loading]);
+
+  // The server reloads platform leagues in the background (injury news, live scores).
+  // Check now and then, and offer the new data rather than swapping numbers mid-read.
+  const [newer, setNewer] = useState<League | null>(null);
+  const shown = league.data;
+  useEffect(() => {
+    setNewer(null);
+    if (!shown || shown.demo) return;
+    const id = window.setInterval(() => {
+      api.league(shown.key).then((l) => {
+        if (l.loaded_at !== shown.loaded_at) setNewer(l);
+      }, () => {});
+    }, POLL_MS);
+    return () => window.clearInterval(id);
+  }, [shown]);
 
   // Finder results survive switching tabs; they belong to one league and team.
   const [finder, setFinder] = useState<FinderState | null>(null);
@@ -122,6 +137,11 @@ export default function App() {
           <>
             <LeagueBanner league={league.data} demo={source?.demo ?? false}
               onRefresh={() => { setRefreshing(true); league.reload(); }} />
+            {newer && (
+              <NewDataNotice since={league.data} newer={newer} me={me} onShow={league.reload} />
+            )}
+            <InjuryNews league={league.data} me={me} />
+            <div key={league.data.loaded_at ?? ""} className="view">
             {url.tab === "standings" && (
               <Standings league={league.data} me={me} onTeam={(id) => setUrl({ tab: "team", team: id })} />
             )}
@@ -150,6 +170,7 @@ export default function App() {
               <TradeFinder league={league.data} me={me} state={finder} setState={setFinder}
                 onOpen={(r) => openTrade(r.partner, r.give.map((p) => p.id), r.get.map((p) => p.id))} />
             )}
+            </div>
           </>
         )}
       </main>
@@ -186,6 +207,66 @@ function LeagueBanner({ league, demo, onRefresh }: { league: League; demo: boole
     </div>
   );
 }
+
+const POLL_MS = 2 * 60 * 1000;
+const NEWS_HOURS = 24;
+
+/** Updates since the version on screen, mine first. */
+function NewDataNotice({ since, newer, me, onShow }: { since: League; newer: League; me: string; onShow: () => void }) {
+  const seen = new Set(since.updates.map(updateKey));
+  const fresh = sortUpdates(newer.updates.filter((u) => !seen.has(updateKey(u))), me);
+  return (
+    <div className="notice" role="status">
+      <div>
+        <strong>New data from {titleCase(newer.platform)}</strong>
+        {fresh.length > 0 ? (
+          <ul className="update-list">
+            {fresh.slice(0, 4).map((u) => <UpdateLine key={updateKey(u)} u={u} league={newer} me={me} />)}
+            {fresh.length > 4 && <li className="muted">and {fresh.length - 4} more</li>}
+          </ul>
+        ) : (
+          <span className="muted"> · scores and projections refreshed</span>
+        )}
+      </div>
+      <button className="btn primary small" onClick={onShow}>Show updated odds</button>
+    </div>
+  );
+}
+
+/** Injury news from the last day, collapsed; players on my team first. */
+function InjuryNews({ league, me }: { league: League; me: string }) {
+  const cutoff = Date.now() - NEWS_HOURS * 3600 * 1000;
+  const recent = sortUpdates(league.updates.filter((u) => Date.parse(u.at) >= cutoff), me);
+  if (recent.length === 0) return null;
+  const mine = recent.filter((u) => u.team_id === me).length;
+  return (
+    <details className="news">
+      <summary>
+        {recent.length} injury {recent.length === 1 ? "update" : "updates"} today
+        {mine > 0 && <span className="badge warn">{mine} on your team</span>}
+      </summary>
+      <ul className="update-list">
+        {recent.map((u) => <UpdateLine key={updateKey(u)} u={u} league={league} me={me} />)}
+      </ul>
+    </details>
+  );
+}
+
+function UpdateLine({ u, league, me }: { u: PlayerUpdate; league: League; me: string }) {
+  const team = u.team_id === me ? "your team" : league.teams.find((t) => t.id === u.team_id)?.name ?? "free agent";
+  const time = new Date(u.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return (
+    <li>
+      <span className={u.team_id === me ? "strong" : undefined}>{u.name}</span>{" "}
+      <span className="muted">({team})</span>: {u.kind === "team" ? "moved " : ""}{u.before} → <strong>{u.after}</strong>{" "}
+      <span className="muted small">{time}</span>
+    </li>
+  );
+}
+
+const updateKey = (u: PlayerUpdate) => `${u.player_id}|${u.at}|${u.kind}`;
+const sortUpdates = (list: PlayerUpdate[], me: string) =>
+  [...list].sort((a, b) => Number(b.team_id === me) - Number(a.team_id === me) || Date.parse(b.at) - Date.parse(a.at));
 
 function pickMe(league: League | null, fromUrl: string | null): string | null {
   if (!league) return null;

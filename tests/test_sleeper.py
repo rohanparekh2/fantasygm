@@ -5,7 +5,7 @@ import pytest
 from tradesim.adapters.sleeper import SleeperAdapter, parse_brackets, parse_slots, playoff_seeds, to_player
 from tradesim.data import nfl as nfl_data
 from tradesim.data.nfl import (
-    PLAYER_COLUMNS, TEAM_COLUMNS, NflProjections, defense_game_points, player_game_points, points_allowed_bin,
+    PLAYER_COLUMNS, TEAM_COLUMNS, NflProjections, defense_game_points, player_game_points, points_allowed_points,
     weighted_projection,
 )
 from tradesim.engine import simulate_season
@@ -44,7 +44,12 @@ def test_fantasy_points_in_league_scoring():
     assert player_game_points(kicker, nfl_data.DEFAULT_SCORING) == pytest.approx(4 + 5 + 3 - 1)
 
     d = team_row("KC", 1, def_sacks=3, def_interceptions=1, def_tds=1)
-    assert points_allowed_bin(0) == "pts_allow_0" and points_allowed_bin(14) == "pts_allow_14_20"
+    sc = nfl_data.DEFAULT_SCORING
+    assert points_allowed_points(0, sc) == 10 and points_allowed_points(14, sc) == 1
+    assert points_allowed_points(40, sc) == -4
+    espn_tiers = nfl_data.league_scoring({"pts_allow_14_17": 1, "pts_allow_18_21": 0, "pts_allow_46p": -5})
+    assert points_allowed_points(19, espn_tiers) == 0 and points_allowed_points(50, espn_tiers) == -5
+    assert "pts_allow_14_20" not in espn_tiers
     assert defense_game_points(d, 10, nfl_data.DEFAULT_SCORING) == pytest.approx(3 + 2 + 6 + 4)
 
 
@@ -59,22 +64,37 @@ def test_recent_games_count_more_and_last_season_is_a_prior():
 
 def fake_nfl() -> NflProjections:
     n = NflProjections(SEASON)
+    opp = {"KC": "BUF", "BUF": "KC", "SF": "LA", "LA": "SF"}
+
+    def row(gsis, pos, team, w, **stats):
+        return player_row(gsis, pos, team, w, opponent_team=opp[team], **stats)
+
+    qb = dict(attempts=35, completions=23, passing_yards=260, passing_tds=2, passing_interceptions=1)
     n.player_games = [
-        player_row("g-qb1", "QB", "KC", w, passing_yards=300, passing_tds=2) for w in (1, 2, 3)
+        row("g-qb1", "QB", "KC", w, **qb) for w in (1, 2, 3)
     ] + [
-        player_row("g-qb2", "QB", "BUF", w, passing_yards=200, passing_tds=1) for w in (1, 2, 3)
+        row("g-qb2", "QB", "BUF", w, **qb) for w in (1, 2, 3)
     ] + [
-        player_row("g-wr1", "WR", "KC", w, receptions=6, receiving_yards=90) for w in (1, 2, 3)
+        row("g-wr1", "WR", "KC", w, targets=10, receptions=7, receiving_yards=90) for w in (1, 2, 3)
     ] + [
-        player_row("g-wr2", "WR", "BUF", w, receptions=4, receiving_yards=50) for w in (1, 2, 3)
+        row("g-wr4", "WR", "KC", w, targets=6, receptions=4, receiving_yards=50) for w in (1, 2, 3)
     ] + [
-        player_row("g-wr3", "WR", "SF", w, receptions=8, receiving_yards=110, receiving_tds=1) for w in (1, 2, 3)
-    ] + [player_row("g-wr2", "WR", "BUF", w, season=SEASON - 1, receptions=4, receiving_yards=50) for w in (1, 2)]
+        row("g-rb1", "RB", "KC", w, carries=18, rushing_yards=80, rushing_tds=1, targets=3, receptions=2,
+            receiving_yards=15) for w in (1, 2, 3)
+    ] + [
+        row("g-wr2", "WR", "BUF", w, targets=8, receptions=5, receiving_yards=60) for w in (1, 2, 3)
+    ] + [
+        row("g-wr3", "WR", "SF", w, targets=9, receptions=7, receiving_yards=100, receiving_tds=1) for w in (1, 2, 3)
+    ] + [
+        player_row("g-wr2", "WR", "BUF", w, season=SEASON - 1, opponent_team="KC", targets=8, receptions=5,
+                   receiving_yards=60) for w in (1, 2)
+    ]
     n.team_games = [team_row(t, w, def_sacks=2) for t in ("KC", "BUF", "SF", "LA") for w in (1, 2, 3)]
     n.games = [game(w, a, h, 17, 20) for w in (1, 2, 3) for a, h in (("KC", "BUF"), ("SF", "LA"))]
     n.games += [game(4, "KC", "BUF", 24, 21), game(4, "SF", "LA")]  # week 4: KC-BUF final, SF-LA to come
     n.games += [game(5, "SF", "LA")]  # KC and BUF on bye in week 5
-    n.ids = {"sleeper": {"101": "g-qb1", "102": "g-qb2", "201": "g-wr1", "202": "g-wr2", "203": "g-wr3"}}
+    n.ids = {"sleeper": {"101": "g-qb1", "102": "g-qb2", "201": "g-wr1", "202": "g-wr2", "203": "g-wr3",
+                         "204": "g-wr4"}}
     return n
 
 
@@ -87,12 +107,29 @@ def test_projections_for_platform_players():
         Player("sleeper:999", "Rookie", Sport.FOOTBALL, ("WR",), "SF"),
     ]
     proj = n.build(players, "sleeper", {"rec": 1.0}, current_week=4)
-    assert proj.weekly_stats["sleeper:101"]["FPTS"] == pytest.approx(300 * 0.04 + 2 * 4)
-    assert proj.weekly_stats["sleeper:202"]["FPTS"] == pytest.approx(4 + 5)
+    assert 12 < proj.weekly_stats["sleeper:101"]["FPTS"] < 25  # 260 yards and 2 TDs a game, regressed
+    assert 8 < proj.weekly_stats["sleeper:202"]["FPTS"] < 20  # BUF's only receiver: ~10 targets a game, PPR
     assert proj.weekly_stats["sleeper:LAR"]["FPTS"] > 0
     assert "sleeper:999" not in proj.weekly_stats
+    assert (("sleeper:101", 4) in proj.overrides) and (("sleeper:101", 5) not in proj.overrides)  # bye
     assert 5 in proj.byes["KC"] and 5 not in proj.byes["LAR"]
     assert n.current_week() == 4 and n.finished_teams(4) == {"KC", "BUF"}
+
+
+def test_teammates_absorb_an_injured_players_volume():
+    n = fake_nfl()
+    wr1 = Player("sleeper:201", "WR One", Sport.FOOTBALL, ("WR",), "KC")
+    wr4 = Player("sleeper:204", "WR Four", Sport.FOOTBALL, ("WR",), "KC")
+    healthy = n.build([wr1, wr4], "sleeper", {"rec": 1.0}, current_week=4)
+    hurt = Player("sleeper:201", "WR One", Sport.FOOTBALL, ("WR",), "KC", out_until_week=6)
+    injured = n.build([hurt, wr4], "sleeper", {"rec": 1.0}, current_week=4)
+    before, after = healthy.overrides[("sleeper:204", 4)]["FPTS"], injured.overrides[("sleeper:204", 4)]["FPTS"]
+    assert after > before * 1.3
+    assert ("sleeper:201", 4) not in injured.overrides
+    # The official injury report rules a player out this week too.
+    n.injuries[(4, "g-wr1")] = "Out"
+    reported = n.build([wr1, wr4], "sleeper", {"rec": 1.0}, current_week=4)
+    assert reported.overrides[("sleeper:204", 4)]["FPTS"] == pytest.approx(after)
 
 
 # --- A 4-team Sleeper league in week 4, the first playoff week (2 teams make it) ---
@@ -182,7 +219,7 @@ def test_sleeper_league_loads(sleeper_league):
 
     wr2 = next(p for p in league.team("2").roster if p.id == "sleeper:202")
     assert not wr2.available(4)  # on IR
-    assert [p.id for p in league.free_agents] == ["sleeper:203", "sleeper:LAR"]  # no projection-less or retired
+    assert {p.id for p in league.free_agents} == {"sleeper:203", "sleeper:LAR"}  # no projection-less or retired
 
     p = league.progress
     assert p.week == 4 and p.team_stats["1"]["FPTS"] == pytest.approx(37.5)

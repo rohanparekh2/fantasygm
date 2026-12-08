@@ -60,17 +60,32 @@ Common options: `--sport basketball|football`, `--platform yahoo|espn|sleeper|fa
 
 - **Yahoo:** create an app at <https://developer.yahoo.com/apps/> (redirect URI `oob`, Fantasy Sports read access) and put its key and secret in `.env`. The first time you open the league, the web app (or the CLI) links to Yahoo; approve access and paste the code back. Tokens are saved to `.yahoo_oauth.json` (git-ignored).
 - **ESPN:** public leagues need only the league id. Private leagues also need the `espn_s2` and `SWID` cookies from your browser while logged in to ESPN. `SWID` also tells the app which team is yours.
-- **Sleeper** (football): no login; set `SLEEPER_NFL_LEAGUE_ID` (the number in the league's URL) and `SLEEPER_USERNAME` (so the app knows your team). Sleeper's API has no projections, so they're built from nflverse box scores in your league's scoring (below).
+- **Sleeper** (football): no login; set `SLEEPER_NFL_LEAGUE_ID` (the number in the league's URL) and `SLEEPER_USERNAME` (so the app knows your team). Sleeper's API has no projections, so they come from tradesim's own NFL model (below).
 
 ## How it works
 
 1. **Load** the league through a platform adapter into one shared model (`models.py`): rosters, schedule, standings, scoring and lineup slots, free agents. Nothing past this point knows which platform the league came from.
-2. **Project** players. Basketball uses NBA.com stats via `nba_api`: this season's per-game numbers, shrunk toward last season when the sample is small and blended with the last 15 games. Football uses ESPN's own season average and projections, in your league's scoring; for Sleeper, nflverse box scores scored with your league's settings (kickers and team defenses included), weighting recent games more and shrinking toward last season when the sample is small.
+2. **Project** players. Basketball uses NBA.com stats via `nba_api`: this season's per-game numbers, shrunk toward last season when the sample is small and blended with the last 15 games. Football uses tradesim's NFL model (next section), in your league's scoring. For ESPN leagues it's averaged with ESPN's own projections by default (`FOOTBALL_PROJECTIONS=blend`, or `model` / `espn`).
 3. **Simulate** each remaining week, starting from what's already been scored in the current one. Every player's performance is drawn at random around their projection. In basketball, FG% and FT% come from simulated makes and attempts, and **daily lineup limits** are applied using the real NBA schedule, so a bench player only counts on days a starter has no game. In football, the best lineup is picked each week around bye weeks. Then the playoff bracket is played out.
 4. **Compare** with and without the trade, using the *same random draws for every player* in both runs (common random numbers). The difference comes from the trade, not from simulation noise.
 5. **Search** (`engine/search.py`) runs in three stages. It enumerates deals up to N-for-N, skips ones the other manager would see as lopsided by player value, and screens the rest with a fast analytic estimate of weekly strength. It then fully simulates a shortlist, keeps trades where the partner doesn't get worse, and drops trades padded with players that add nothing.
 
 Uneven trades are balanced automatically. A team left with too many players drops its least valuable one, and a team left short picks up the best free agent.
+
+### The NFL projection model
+
+`data/nflmodel.py` projects every player for every remaining week from nflverse box scores:
+
+- **Opportunity:** team volume (targets, carries, pass attempts per game) times the player's share of it. Shares come from a usage model fitted across games: each player's share of a game is his usage strength over the total strength of the teammates who played in it. Players who filled in for an injured starter don't keep inflated shares when he returns, and a returning star gets his role back.
+- **Injuries:** players ruled out (by the platform's status or the official injury report) are dropped, and their volume goes to the teammates who are playing, mostly at the same position. The starting QB comes from the latest depth chart.
+- **Efficiency:** catch rate, yards and touchdowns per opportunity, shrunk toward the position average when the sample is small.
+- **Matchup:** yardage is scaled by how the opponent defends that position. Touchdowns are scaled by the team's implied points from the betting line when there is one, otherwise from offense and defense ratings. Kickers scale with implied points. Team defenses come from their sack and turnover rates, the opponent's tendencies, and points-allowed tiers scored over the opponent's whole points distribution.
+
+`tradesim backtest-nfl --seasons 2025 2026 --ppr 1` projects past weeks using only earlier data and compares the model with each player's recency-weighted average. Over 2025 and 2026 (weeks 4+, full PPR, 6,563 player-games), mean absolute error falls 3.9% (5.06 vs 5.27 points) and the correlation with actual points rises from 0.51 to 0.56. QBs improve most (−7.7%), then defenses (−5.5%) and RBs (−4.7%). Both methods are told who played each week, as if injury news were known before kickoff.
+
+### Injury news
+
+While the web app is open it reloads your platform leagues every 30 minutes (`TRADESIM_REFRESH_MINUTES`). nflverse's injury report and depth charts refresh on the same schedule. Each reload compares every player's status with the last load. Changes show up as injury news, with your team's first, and the page offers the updated odds.
 
 ## Frontend development
 
@@ -90,7 +105,8 @@ src/tradesim/
   randomness.py      Per-player random streams (common random numbers)
   adapters/          yahoo.py, espn.py (both sports), sleeper.py (football): platform -> shared model
   data/nba.py        NBA projections + schedule from nba_api, cached daily
-  data/nfl.py        NFL projections from nflverse box scores in any league's scoring
+  data/nfl.py        nflverse data, scoring rules, per-week projections for any platform's players
+  data/nflmodel.py   NFL projection model (usage, efficiency, matchup, injuries) and its backtest
   data/static.py     In-memory projections (tests, fake leagues, ESPN football)
   sports/
     base.py          The SportModule interface the engine uses
@@ -116,7 +132,7 @@ src/tradesim/
 
 - **Not yet run against live Yahoo or ESPN leagues.** The adapters are written against the libraries' source and tested on payloads shaped like their responses, but the first run on a real league may need fixes. The Sleeper adapter has run against Sleeper's public sample league, which is from a finished season.
 - Yahoo football has no projection source yet. The nflverse projections Sleeper uses would cover it, given a map from Yahoo's scoring stat ids.
-- nflverse projections ignore matchups and depth-chart changes, and players with no NFL games yet (rookies before their debut) have no projection.
+- The NFL model has no projection for players with no NFL games yet (rookies before their debut), and scoring rules it doesn't model (yardage bonuses, yards allowed) are left out. Its backtest knows who played each week, so live projections, where injury news can be wrong, will do somewhat worse.
 - The week in progress counts stats already scored (Yahoo and ESPN basketball, ESPN and Sleeper football) and simulates the rest. ESPN basketball reports only FG% and FT% so far, not makes and attempts, so the attempts are estimated from the games played.
 - Simulations include game-to-game randomness but not uncertainty in the projections themselves, so the odds are probably overconfident: small roster changes can move them more than they should. Backtesting against past seasons would calibrate this.
 - Injured players are assumed out for a fixed number of weeks by status (ESPN basketball uses real return dates).

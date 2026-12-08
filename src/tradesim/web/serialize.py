@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from tradesim.engine import MatchupOutlook, PickupSuggestion, SeasonOutlook, StreamOption, TeamOutlook, TradeImpact
 from tradesim.models import League, Player, ScoringType, Trade
 from tradesim.sports import SportModule
@@ -24,11 +26,17 @@ def player(p: Player, sport: SportModule, league: League) -> dict:
     }
 
 
-def league_summary(key: str, league: League, demo: bool) -> dict:
+def league_summary(key: str, league: League, demo: bool, loaded_at: float = 0.0, updates=()) -> dict:
     cats = [c.stat for c in league.scoring.categories]
     return {
         "key": key,
         "demo": demo,
+        "loaded_at": datetime.fromtimestamp(loaded_at, timezone.utc).isoformat() if loaded_at else None,
+        "updates": [
+            {"at": datetime.fromtimestamp(u.at, timezone.utc).isoformat(), "player_id": u.player_id, "name": u.name,
+             "team_id": u.team_id, "pro_team": u.pro_team, "before": u.before, "after": u.after, "kind": u.kind}
+            for u in updates
+        ],
         "id": league.id,
         "name": league.name,
         "sport": league.sport.value,

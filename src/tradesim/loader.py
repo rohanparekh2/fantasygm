@@ -35,7 +35,7 @@ def make_adapter(platform: Platform, settings: Settings, interactive: bool = Tru
         return YahooAdapter(settings.yahoo_consumer_key, settings.yahoo_consumer_secret, interactive=interactive)
     if platform is Platform.ESPN:
         from tradesim.adapters.espn import ESPNAdapter
-        return ESPNAdapter(settings.espn_s2, settings.espn_swid)
+        return ESPNAdapter(settings.espn_s2, settings.espn_swid, settings.football_projections)
     if platform is Platform.SLEEPER:
         from tradesim.adapters.sleeper import SleeperAdapter
         return SleeperAdapter(settings.sleeper_username)
@@ -57,6 +57,7 @@ def load(
     refresh: bool = False,
     settings: Settings | None = None,
     interactive: bool = True,
+    refresh_stats: bool | None = None,
 ) -> tuple[League, SportModule]:
     """Load a league and its projections. With interactive=False, a platform
     login raises NeedsLogin instead of prompting in the terminal."""
@@ -86,7 +87,8 @@ def load(
         return league, FootballModule(football)
 
     from tradesim.data.nba import NbaProjections
-    projections = NbaProjections(league.season, league.week_dates, refresh=refresh).load()
+    refresh_stats = refresh if refresh_stats is None else refresh_stats  # NBA stats are cached for a day
+    projections = NbaProjections(league.season, league.week_dates, refresh=refresh_stats).load()
     unmatched = projections.attach(league.all_players)
     rostered_unmatched = [p.name for p in unmatched if p not in league.free_agents]
     if rostered_unmatched:

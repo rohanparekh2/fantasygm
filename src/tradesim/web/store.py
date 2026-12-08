@@ -7,6 +7,8 @@ runs one request at a time.
 
 from __future__ import annotations
 
+import logging
+import os
 import threading
 import time
 import uuid
@@ -16,10 +18,54 @@ from typing import Any, Callable
 
 from tradesim.config import Settings, load_settings
 from tradesim.engine import SampleCache, SeasonOutlook, simulate_season
-from tradesim.models import League, Platform, Sport
+from tradesim.models import League, Platform, Player, Sport
 from tradesim.sports import SportModule
 
 Builder = Callable[[bool], tuple[League, SportModule]]  # refresh -> (league, sport)
+
+log = logging.getLogger(__name__)
+MAX_UPDATES = 50
+
+
+@dataclass(frozen=True)
+class PlayerUpdate:
+    """A change in a player's status or NFL/NBA team between two loads of a league."""
+
+    at: float
+    player_id: str
+    name: str
+    team_id: str | None  # fantasy team, None for a free agent
+    pro_team: str | None
+    before: str  # e.g. "Healthy", "Questionable", "Out", "IR"
+    after: str
+    kind: str = "status"  # "status" or "team" (traded, signed or released)
+
+
+def status_label(p: Player) -> str:
+    s = (p.injury_status or "").strip()
+    if not s or s.upper() in ("ACTIVE", "NORMAL", "NA", "HEALTHY"):
+        return "Healthy"
+    return {"O": "Out", "OUT": "Out", "Q": "Questionable", "D": "Doubtful", "DTD": "Day-to-day",
+            "GTD": "Game-time decision", "INJURY_RESERVE": "IR", "SUS": "Suspended", "SUSP": "Suspended",
+            "SUSPENSION": "Suspended"}.get(s.upper(), s.title() if s.isupper() and len(s) > 3 else s)
+
+
+def player_updates(old: League, new: League, at: float | None = None) -> list[PlayerUpdate]:
+    """Status and team changes for players in both versions of the league (rostered or free agents)."""
+    at = at or time.time()
+    before = {p.id: p for p in old.all_players}
+    owner = {p.id: t.id for t in new.teams for p in t.roster}
+    out = []
+    for p in new.all_players:
+        q = before.get(p.id)
+        if q is None:
+            continue
+        if status_label(q) != status_label(p):
+            out.append(PlayerUpdate(at, p.id, p.name, owner.get(p.id), p.pro_team, status_label(q), status_label(p)))
+        if (q.pro_team or "") != (p.pro_team or ""):
+            out.append(PlayerUpdate(at, p.id, p.name, owner.get(p.id), p.pro_team, q.pro_team or "No team",
+                                    p.pro_team or "No team", "team"))
+    return out
 
 
 @dataclass(frozen=True)
@@ -38,6 +84,7 @@ class LoadedLeague:
     league: League
     sport: SportModule
     loaded_at: float = field(default_factory=time.time)
+    updates: list[PlayerUpdate] = field(default_factory=list)  # newest first, across reloads
     lock: threading.RLock = field(default_factory=threading.RLock)
     _baselines: dict[tuple[int, int], tuple[SeasonOutlook, SampleCache]] = field(default_factory=dict)
 
@@ -92,7 +139,7 @@ def default_sources(settings: Settings | None = None) -> list[Source]:
 def _platform_builder(platform: Platform, sport: Sport, settings: Settings) -> Builder:
     def build(refresh: bool) -> tuple[League, SportModule]:
         from tradesim.loader import load
-        return load(sport, platform, refresh=refresh, settings=settings, interactive=False)
+        return load(sport, platform, refresh=refresh, settings=settings, interactive=False, refresh_stats=False)
     return build
 
 
@@ -112,8 +159,28 @@ class Store:
         with self._load_locks[key]:
             if refresh or key not in self.leagues:
                 league, sport = source.build(refresh)
-                self.leagues[key] = LoadedLeague(source, league, sport)
+                old = self.leagues.get(key)
+                updates = []
+                if old is not None:
+                    updates = (player_updates(old.league, league) + old.updates)[:MAX_UPDATES]
+                self.leagues[key] = LoadedLeague(source, league, sport, updates=updates)
             return self.leagues[key]
+
+    def start_auto_refresh(self, minutes: float) -> None:
+        """Reload every open platform league every `minutes`, so injury news and live scores show up."""
+        def loop() -> None:
+            while True:
+                time.sleep(minutes * 60)
+                for key in list(self.leagues):
+                    if self.sources[key].demo:
+                        continue
+                    try:
+                        self.get(key, refresh=True)
+                    except Exception as e:  # keep serving the last good copy
+                        log.warning("Auto-refresh of %s failed: %s", key, e)
+
+        if minutes > 0:
+            threading.Thread(target=loop, name="tradesim-refresh", daemon=True).start()
 
     def start_job(self, work: Callable[[Job], Any]) -> Job:
         job = Job(uuid.uuid4().hex[:12])

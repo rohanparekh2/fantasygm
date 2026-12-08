@@ -17,6 +17,7 @@ nflverse player ids are linked to platform ids through its ff_playerids table
 from __future__ import annotations
 
 import logging
+import math
 import pickle
 import time
 from collections import defaultdict
@@ -53,6 +54,7 @@ PLAYER_STATS: dict[str, Callable[[dict], float]] = {
     "pass_int": lambda r: r["passing_interceptions"],
     "pass_2pt": lambda r: r["passing_2pt_conversions"],
     "pass_cmp": lambda r: r["completions"],
+    "pass_inc": lambda r: r["attempts"] - r["completions"],
     "pass_att": lambda r: r["attempts"],
     "rush_yd": lambda r: r["rushing_yards"],
     "rush_td": lambda r: r["rushing_tds"],
@@ -64,6 +66,8 @@ PLAYER_STATS: dict[str, Callable[[dict], float]] = {
     "rec_2pt": lambda r: r["receiving_2pt_conversions"],
     "rec_tgt": lambda r: r["targets"],
     "bonus_rec_te": lambda r: r["receptions"] if r["position"] == "TE" else 0.0,
+    "bonus_rec_wr": lambda r: r["receptions"] if r["position"] == "WR" else 0.0,
+    "bonus_rec_rb": lambda r: r["receptions"] if r["position"] in ("RB", "FB") else 0.0,
     "fum_lost": lambda r: r["sack_fumbles_lost"] + r["rushing_fumbles_lost"] + r["receiving_fumbles_lost"],
     "st_td": lambda r: r["special_teams_tds"],
     "fgm_0_19": lambda r: r["fg_made_0_19"],
@@ -71,19 +75,25 @@ PLAYER_STATS: dict[str, Callable[[dict], float]] = {
     "fgm_30_39": lambda r: r["fg_made_30_39"],
     "fgm_40_49": lambda r: r["fg_made_40_49"],
     "fgm_50p": lambda r: r["fg_made_50_59"] + r["fg_made_60_"],
+    "fgm_50_59": lambda r: r["fg_made_50_59"],
+    "fgm_60p": lambda r: r["fg_made_60_"],
     "fgmiss": lambda r: r["fg_missed"],
     "xpm": lambda r: r["pat_made"],
     "xpmiss": lambda r: r["pat_missed"],
 }
 
 PLAYER_COLUMNS = [
-    "player_id", "player_display_name", "position", "team", "season", "week", "season_type",
+    "player_id", "player_display_name", "position", "team", "opponent_team", "season", "week", "season_type",
     "passing_yards", "passing_tds", "passing_interceptions", "passing_2pt_conversions", "completions", "attempts",
     "rushing_yards", "rushing_tds", "rushing_2pt_conversions", "carries",
     "receptions", "receiving_yards", "receiving_tds", "receiving_2pt_conversions", "targets",
-    "sack_fumbles_lost", "rushing_fumbles_lost", "receiving_fumbles_lost", "special_teams_tds",
+    "sacks_suffered", "sack_fumbles_lost", "rushing_fumbles_lost", "receiving_fumbles_lost", "special_teams_tds",
     "fg_made_0_19", "fg_made_20_29", "fg_made_30_39", "fg_made_40_49", "fg_made_50_59", "fg_made_60_",
     "fg_missed", "pat_made", "pat_missed",
+]
+GAME_COLUMNS = [
+    "season", "game_type", "week", "gameday", "away_team", "home_team", "away_score", "home_score",
+    "spread_line", "total_line", "away_qb_id", "home_qb_id",
 ]
 TEAM_COLUMNS = [
     "team", "season", "week", "season_type", "def_sacks", "def_interceptions", "fumble_recovery_opp",
@@ -95,6 +105,52 @@ TEAM_COLUMNS = [
 TEAM_ALIASES = {"LAR": "LA", "JAC": "JAX", "WSH": "WAS", "OAK": "LV", "SD": "LAC", "STL": "LA"}
 
 
+def league_scoring(scoring: dict[str, float] | None) -> dict[str, float]:
+    """The league's scoring over the defaults, without counting 50+ yard field goals twice."""
+    scoring = dict(scoring or {})
+    if ("fgm_50_59" in scoring or "fgm_60p" in scoring) and "fgm_50p" not in scoring:
+        scoring["fgm_50p"] = 0.0
+    defaults = DEFAULT_SCORING
+    if any(k.startswith("pts_allow_") for k in scoring):  # the league's own tiers, not a mix
+        defaults = {k: v for k, v in defaults.items() if not k.startswith("pts_allow_")}
+    return {**defaults, **scoring}
+
+
+def load_nflverse(seasons: list[int], current: int | None = None) -> dict:
+    """Regular-season rows from nflverse for `seasons`; for the `current` season also
+    the latest depth charts (starting QBs, who's on each team) and the injury report."""
+    import nflreadpy as nfl
+    import polars as pl
+
+    players = nfl.load_player_stats(seasons, summary_level="week").select(PLAYER_COLUMNS)
+    teams = nfl.load_team_stats(seasons, summary_level="week").select(TEAM_COLUMNS)
+    games = nfl.load_schedules(seasons).select(GAME_COLUMNS)
+    out = {
+        "player_games": [r for r in players.to_dicts() if r["season_type"] == "REG"],
+        "team_games": [r for r in teams.to_dicts() if r["season_type"] == "REG"],
+        "games": [g for g in games.to_dicts() if g["game_type"] == "REG"],
+        "starting_qbs": {}, "team_of": {}, "injuries": {},
+    }
+    if current is None:
+        return out
+    try:
+        dc = nfl.load_depth_charts([current])
+        latest = dc.filter(pl.col("dt") == pl.col("dt").max().over("team")).filter(pl.col("gsis_id").is_not_null())
+        for r in latest.select(["team", "gsis_id", "pos_abb", "pos_rank"]).to_dicts():
+            out["team_of"][r["gsis_id"]] = r["team"]
+            if r["pos_abb"] == "QB" and r["pos_rank"] == 1:
+                out["starting_qbs"][r["team"]] = r["gsis_id"]
+    except Exception as e:  # depth charts sharpen QB picks; the model works without them
+        log.warning("Couldn't load nflverse depth charts: %s", e)
+    try:
+        inj = nfl.load_injuries([current]).filter(pl.col("game_type") == "REG")
+        for r in inj.select(["week", "gsis_id", "report_status", "practice_status"]).to_dicts():
+            out["injuries"][(r["week"], r["gsis_id"])] = r["report_status"] or ""
+    except Exception as e:
+        log.warning("Couldn't load the nflverse injury report: %s", e)
+    return out
+
+
 def nflverse_team(abbr: str | None) -> str | None:
     if not abbr:
         return None
@@ -102,14 +158,31 @@ def nflverse_team(abbr: str | None) -> str | None:
     return TEAM_ALIASES.get(up, up)
 
 
-def points_allowed_bin(points: float) -> str:
-    if points <= 0:
-        return "pts_allow_0"
-    for hi, key in ((6, "pts_allow_1_6"), (13, "pts_allow_7_13"), (20, "pts_allow_14_20"),
-                    (27, "pts_allow_21_27"), (34, "pts_allow_28_34")):
-        if points <= hi:
-            return key
-    return "pts_allow_35p"
+def points_allowed_tiers(scoring: dict[str, float]) -> list[tuple[float, float, float]]:
+    """(low, high, points) from keys like pts_allow_0, pts_allow_7_13 and pts_allow_35p."""
+    tiers = []
+    for key, pts in scoring.items():
+        if not key.startswith("pts_allow_"):
+            continue
+        parts = key[len("pts_allow_"):].split("_")
+        try:
+            if len(parts) == 1 and parts[0].endswith("p"):
+                tiers.append((float(parts[0][:-1]), math.inf, pts))
+            elif len(parts) == 1:
+                tiers.append((float(parts[0]), float(parts[0]), pts))
+            else:
+                tiers.append((float(parts[0]), float(parts[1]), pts))
+        except ValueError:
+            continue
+    return tiers
+
+
+def points_allowed_points(points: float, scoring: dict[str, float]) -> float:
+    """Fantasy points for a defense that allowed `points`, under the league's tiers."""
+    for lo, hi, pts in points_allowed_tiers(scoring):
+        if lo <= points <= hi:
+            return pts
+    return 0.0
 
 
 def _clean(row: dict) -> dict:
@@ -131,7 +204,7 @@ def defense_game_points(row: dict, points_allowed: float | None, scoring: dict[s
     }
     pts = sum(scoring.get(k, 0.0) * float(v) for k, v in stats.items())
     if points_allowed is not None:
-        pts += scoring.get(points_allowed_bin(points_allowed), 0.0)
+        pts += points_allowed_points(points_allowed, scoring)
     return pts
 
 
@@ -148,6 +221,9 @@ def weighted_projection(games: list[tuple[int, float]], current_week: int, prior
     return total / weight if weight else None
 
 
+CACHED = ("player_games", "team_games", "games", "ids", "starting_qbs", "team_of", "injuries")
+
+
 class NflProjections:
     """Load nflverse data once, then build projections for any league's players and scoring."""
 
@@ -159,6 +235,9 @@ class NflProjections:
         self.team_games: list[dict] = []
         self.games: list[dict] = []  # this season's schedule
         self.ids: dict[str, dict[str, str]] = {}  # platform ("sleeper", "espn", "yahoo") -> platform id -> gsis id
+        self.starting_qbs: dict[str, str] = {}  # team -> gsis id of its QB1 on the latest depth chart
+        self.team_of: dict[str, str] = {}  # gsis id -> team, from the latest depth charts
+        self.injuries: dict[tuple[int, str], str] = {}  # (week, gsis id) -> official report status
 
     def load(self) -> "NflProjections":
         path = self.cache_dir / f"nflverse-{self.season}.pkl"
@@ -169,17 +248,8 @@ class NflProjections:
 
         import nflreadpy as nfl
 
-        seasons = [self.season - 1, self.season]
-        players = nfl.load_player_stats(seasons, summary_level="week").select(PLAYER_COLUMNS)
-        teams = nfl.load_team_stats(seasons, summary_level="week").select(TEAM_COLUMNS)
-        games = nfl.load_schedules([self.season - 1, self.season]).select(
-            ["season", "game_type", "week", "gameday", "away_team", "home_team", "away_score", "home_score"]
-        )
+        self.__dict__.update(load_nflverse([self.season - 1, self.season], current=self.season))
         ids = nfl.load_ff_playerids().select(["gsis_id", "sleeper_id", "espn_id", "yahoo_id"])
-
-        self.player_games = [r for r in players.to_dicts() if r["season_type"] == "REG"]
-        self.team_games = [r for r in teams.to_dicts() if r["season_type"] == "REG"]
-        self.games = [g for g in games.to_dicts() if g["game_type"] == "REG"]
         for r in ids.to_dicts():
             for platform in ("sleeper", "espn", "yahoo"):
                 pid = r[f"{platform}_id"]
@@ -188,7 +258,7 @@ class NflProjections:
 
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         with path.open("wb") as f:
-            pickle.dump({k: getattr(self, k) for k in ("player_games", "team_games", "games", "ids")}, f)
+            pickle.dump({k: getattr(self, k) for k in CACHED}, f)
         return self
 
     # --- Schedule ---
@@ -248,32 +318,66 @@ class NflProjections:
         scoring: dict[str, float] | None = None,
         current_week: int | None = None,
     ) -> StaticFootballProjections:
-        """Projections for `players` (ids like "sleeper:4046"; team defenses by team, position DST)."""
-        rules = {**DEFAULT_SCORING, **(scoring or {})}
-        week = current_week or self.current_week()
-        by_player, by_defense = self.player_points(rules), self.defense_points(rules)
-        id_map = self.ids.get(platform, {})
+        """Week-by-week projections for `players` (ids like "sleeper:4046"; team defenses have position DST)
+        for the rest of the NFL regular season, from the matchup model (tradesim.data.nflmodel).
 
-        def project(history: dict[int, list[tuple[int, float]]] | None) -> float | None:
-            if not history:
-                return None
-            this = [(w, p) for w, p in history.get(self.season, []) if w <= week]
-            last = history.get(self.season - 1, [])
-            prior = sum(p for _, p in last) / len(last) if last else None
-            return weighted_projection(this, week, prior)
+        Who plays each week: platform injury statuses (out_until_week), this week's official
+        injury report (Out or Doubtful), and the latest depth charts for who's on each team.
+        A player out for a week has his share spread to his teammates that week.
+        """
+        from tradesim.data.nflmodel import NflModel, project_week, week_games
+
+        players = list(players)
+        rules = league_scoring(scoring)
+        week = current_week or self.current_week()
+        id_map = self.ids.get(platform, {})
+        gsis_of = {p.id: id_map.get(p.id.split(":", 1)[-1]) for p in players if "DST" not in p.positions}
+        known = {g: p for p in players if (g := gsis_of.get(p.id))}
+        # Who's on which team: the latest depth charts, overridden by the platform (fresher after moves).
+        team_of = dict(self.team_of)
+        team_of.update({g: nflverse_team(p.pro_team) or "FA" for g, p in known.items()})
+
+        def available(w: int) -> Callable[[str], bool | None]:
+            """Platform status for players it reports on (depth charts still list injured
+            players); for the rest, the official injury report, else whether they've played lately."""
+            def check(gsis: str) -> bool | None:
+                if w == week and self.injuries.get((w, gsis)) in ("Out", "Doubtful"):
+                    return False
+                p = known.get(gsis)
+                return p.available(w) if p is not None else None
+            return check
+
+        model = NflModel(self.player_games, self.team_games, self.games, rules)
+        now = model.as_of(self.season, week)  # before this week's games
+        later = model.as_of(self.season, week + 1)  # including this week's finished games
+        last_week = max((g["week"] for g in self.games if g["season"] == self.season), default=REGULAR_WEEKS)
+        by_week: dict[int, dict[str, float]] = {}
+        for w in range(week, last_week + 1):
+            state = now if w == week else later
+            by_week[w] = project_week(
+                state, week_games(self.games, self.season, w), available(w), team_of,
+                self.starting_qbs if w <= week + 1 else None,
+            )
 
         weekly: dict[str, StatLine] = {}
+        overrides: dict[tuple[str, int], StatLine] = {}
+        fallback = None
         missing = 0
         for p in players:
-            if "DST" in p.positions:
-                pts = project(by_defense.get(nflverse_team(p.pro_team) or ""))
-            else:
-                gsis = id_map.get(p.id.split(":", 1)[-1])
-                pts = project(by_player.get(gsis)) if gsis else None
-            if pts is None:
-                missing += 1
+            key = ("DST:" + (nflverse_team(p.pro_team) or "")) if "DST" in p.positions else gsis_of.get(p.id)
+            pts = {w: proj[key] for w, proj in by_week.items() if key in proj}
+            if pts:
+                for w, v in pts.items():
+                    overrides[(p.id, w)] = {"FPTS": round(max(v, 0.0), 2)}
+                weekly[p.id] = {"FPTS": round(max(sum(pts.values()) / len(pts), 0.0), 2)}
                 continue
-            weekly[p.id] = {"FPTS": round(max(pts, 0.0), 2)}
+            # Not expected to play this season per the model (no team, or out): fall back to his average.
+            fallback = fallback or self._simple(rules, week)
+            v = fallback(p, key)
+            if v is None:
+                missing += 1
+            else:
+                weekly[p.id] = {"FPTS": round(max(v, 0.0), 2)}
         if missing:
             log.info("No nflverse history for %d players (rookies without games, or unmatched ids)", missing)
 
@@ -283,5 +387,20 @@ class NflProjections:
             t = nflverse_team(p.pro_team)
             if p.pro_team and t in byes:
                 team_byes[p.pro_team] = byes[t]
-        return StaticFootballProjections(weekly, team_byes)
+        return StaticFootballProjections(weekly, team_byes, overrides)
+
+    def _simple(self, rules: dict[str, float], week: int) -> Callable[[Player, str | None], float | None]:
+        """The recency-weighted average of a player's games (the backtest's baseline)."""
+        by_player, by_defense = self.player_points(rules), self.defense_points(rules)
+
+        def project(p: Player, key: str | None) -> float | None:
+            if key is None:
+                return None
+            history = by_defense.get(key[4:]) if key.startswith("DST:") else by_player.get(key)
+            if not history:
+                return None
+            this = [(w, pts) for w, pts in history.get(self.season, []) if w <= week]
+            last = history.get(self.season - 1, [])
+            return weighted_projection(this, week, sum(pts for _, pts in last) / len(last) if last else None)
+        return project
 

@@ -1,6 +1,7 @@
 """The web API, end to end on the demo leagues (synthetic players, so no network)."""
 
 import time
+from dataclasses import replace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -126,3 +127,27 @@ def test_week_not_started_shows_no_live_stats():
     assert not m.in_progress and all(s.mine_now is None for s in m.stats)
     league.progress.as_of += timedelta(days=2)
     assert matchup_outlook(league, sport, "t0", n_sims=200).in_progress
+
+
+def test_reloads_report_injury_news():
+    """A reload that changes a player's status shows up in the league summary as an update."""
+    loads = {"n": 0}
+
+    def build(refresh):
+        league, sport = demo_football()
+        if loads["n"]:
+            star = league.teams[0].roster[0]
+            league.teams[0].roster[0] = replace(star, injury_status="OUT", out_until_week=league.current_week + 1)
+        loads["n"] += 1
+        return league, sport
+
+    source = Source("real-football", "My football league", Sport.FOOTBALL, Platform.ESPN, False, build)
+    c = TestClient(create_app(Store([source], NO_CREDENTIALS)))
+    first = c.get("/api/leagues/real-football").json()
+    assert first["updates"] == [] and first["loaded_at"]
+    second = c.get("/api/leagues/real-football?refresh=true").json()
+    [u] = second["updates"]
+    assert (u["before"], u["after"], u["kind"]) == ("Healthy", "Out", "status")
+    assert u["team_id"] == first["teams"][0]["id"] and second["loaded_at"] != first["loaded_at"]
+    # Updates accumulate across reloads.
+    assert c.get("/api/leagues/real-football?refresh=true").json()["updates"] == second["updates"]

@@ -23,6 +23,7 @@ class Settings:
     espn_s2: str | None
     espn_swid: str | None
     sleeper_username: str | None = None
+    football_projections: str = "blend"  # ESPN football: "blend" (model + ESPN), "model" or "espn"
 
     @staticmethod
     def league_id(platform: Platform, sport: Sport) -> str | None:
@@ -38,4 +39,5 @@ def load_settings() -> Settings:
         espn_s2=os.getenv("ESPN_S2") or None,
         espn_swid=os.getenv("ESPN_SWID") or None,
         sleeper_username=os.getenv("SLEEPER_USERNAME") or None,
+        football_projections=(os.getenv("FOOTBALL_PROJECTIONS") or "blend").lower(),
     )

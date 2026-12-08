@@ -182,6 +182,24 @@ def cmd_serve(args) -> None:
     uvicorn.run("tradesim.web.app:create_app", factory=True, host=args.host, port=args.port, reload=args.reload)
 
 
+def cmd_backtest_nfl(args) -> None:
+    """Score the NFL projection model against the simple average on past weeks."""
+    try:
+        from tradesim.data.nfl import load_nflverse
+        from tradesim.data.nflmodel import NflModel, backtest
+    except ImportError:
+        raise SystemExit("The NFL model needs: pip install -e '.[nfl]'") from None
+    seasons = args.seasons
+    print(f"Loading nflverse {seasons[0] - 1}-{seasons[-1]}...")
+    data = load_nflverse([seasons[0] - 1, *seasons])
+    scoring = {"rec": args.ppr}
+    model = NflModel(data["player_games"], data["team_games"], data["games"], scoring)
+    weeks = [(s, w) for s in seasons for w in range(args.first_week, 19)]
+    print(f"Projecting weeks {args.first_week}+ of {', '.join(map(str, seasons))} with only earlier data "
+          f"({args.ppr:g} PPR)...")
+    print(backtest(model, weeks).summary())
+
+
 def main(argv: list[str] | None = None) -> None:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--sport", choices=[s.value for s in Sport], default="basketball")
@@ -211,7 +229,14 @@ def main(argv: list[str] | None = None) -> None:
     sv.add_argument("--port", type=int, default=8000)
     sv.add_argument("--reload", action="store_true", help="restart on code changes (development)")
 
+    bt = sub.add_parser("backtest-nfl", help="measure the NFL projection model on past weeks")
+    bt.add_argument("--seasons", type=int, nargs="+", default=[2025], help="seasons to test (default 2025)")
+    bt.add_argument("--ppr", type=float, default=0.5, help="points per reception (default 0.5)")
+    bt.add_argument("--first-week", type=int, default=4, help="first week projected (default 4)")
+
     args = parser.parse_args(argv)
+    if args.command == "backtest-nfl":
+        return cmd_backtest_nfl(args)
     if args.command == "serve":
         logging.basicConfig(level=logging.INFO, format="%(message)s")
         return cmd_serve(args)

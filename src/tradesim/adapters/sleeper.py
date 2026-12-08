@@ -257,6 +257,7 @@ class SleeperAdapter(PlatformAdapter):
         keep = {p.id for p in everyone if p not in candidates} | {p.id for p in free_agents}
         self._football = StaticFootballProjections(
             {k: v for k, v in projections.weekly_stats.items() if k in keep}, projections.byes,
+            {k: v for k, v in projections.overrides.items() if k[0] in keep},
         )
 
         league = League(

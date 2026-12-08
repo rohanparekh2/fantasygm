@@ -35,6 +35,20 @@ export interface League {
   my_team_id: string | null;
   teams: TeamSummary[];
   progress: { week: number; as_of: string | null } | null;
+  loaded_at: string | null;
+  updates: PlayerUpdate[];
+}
+
+/** A player's injury status or pro team changed between two loads of the league. */
+export interface PlayerUpdate {
+  at: string;
+  player_id: string;
+  name: string;
+  team_id: string | null;
+  pro_team: string | null;
+  before: string;
+  after: string;
+  kind: "status" | "team";
 }
 
 export interface TeamOutlook {

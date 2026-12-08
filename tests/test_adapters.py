@@ -3,6 +3,8 @@
 from datetime import date
 from types import SimpleNamespace
 
+import pytest
+
 from tradesim.adapters.base import out_until_week
 from tradesim.adapters.espn import ESPNAdapter, parse_schedule, scoring_type
 from tradesim.adapters.yahoo import parse_game_weeks, parse_matchups, parse_players, parse_roster_slots, to_player
@@ -172,3 +174,30 @@ def test_espn_playoff_schedule():
         (14, "1", "2", "regular"), (15, "3", "6", "playoff"), (15, "7", "8", "consolation"), (16, "1", "3", "playoff"),
     ]
     assert parse_eliminated(raw, regular_weeks=14) == {"6"}
+
+
+def test_espn_scoring_maps_to_model_keys():
+    from tradesim.adapters.espn import espn_football_scoring
+
+    fmt = [{"id": 3, "points": 0.04}, {"id": 4, "points": 4}, {"id": 53, "points": 1}, {"id": 42, "points": 0.1},
+           {"id": 80, "points": 3}, {"id": 92, "points": 1}, {"id": 121, "points": 0}, {"id": 999, "points": 7},
+           {"id": 48, "points": 1}]
+    sc = espn_football_scoring(fmt)
+    assert sc["pass_yd"] == 0.04 and sc["pass_td"] == 4 and sc["rec"] == 1
+    assert sc["rec_yd"] == pytest.approx(0.1 + 0.1)  # per yard plus "1 point every 10 yards"
+    assert sc["fgm_0_19"] == sc["fgm_30_39"] == 3 and sc["pts_allow_14_17"] == 1
+    assert sc["rush_td"] == 0.0  # not scored in this league, so no default
+
+
+def test_model_and_espn_projections_blend():
+    from tradesim.adapters.espn import blend_projections
+    from tradesim.data.static import StaticFootballProjections
+
+    espn = StaticFootballProjections({"a": {"FPTS": 10.0}, "b": {"FPTS": 8.0}}, {"KC": {10}}, {("a", 5): {"FPTS": 12.0}})
+    model = StaticFootballProjections({"a": {"FPTS": 14.0}, "c": {"FPTS": 5.0}}, {}, {("a", 5): {"FPTS": 16.0},
+                                                                                      ("a", 6): {"FPTS": 6.0}})
+    out = blend_projections(espn, model, 0.5)
+    assert out.weekly_stats == {"a": {"FPTS": 12.0}, "b": {"FPTS": 8.0}, "c": {"FPTS": 5.0}}
+    assert out.overrides[("a", 5)] == {"FPTS": 14.0}  # both weekly numbers
+    assert out.overrides[("a", 6)] == {"FPTS": 8.0}  # model's week 6 with ESPN's average
+    assert out.byes == {"KC": {10}}

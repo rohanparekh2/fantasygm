@@ -328,3 +328,12 @@ button, select, input { font: inherit; color: inherit; }
   .spinner { animation-duration: 2.4s; }
   .progress-fill, .tip { transition: none; }
 }
+
+/* Background data updates and injury news */
+.notice { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin: 12px 0 0; padding: 10px 14px; border-radius: 10px; background: var(--accent-wash); border: 1px solid var(--border); }
+.news { margin: 12px 0 0; font-size: 0.88rem; }
+.news summary { cursor: pointer; color: var(--ink-2); display: inline-flex; gap: 8px; align-items: center; }
+.news summary .badge { margin-left: 4px; }
+.update-list { margin: 6px 0 0; padding-left: 18px; font-size: 0.88rem; line-height: 1.6; }
+.update-list .strong { font-weight: 600; }
+.update-list .small { font-size: 0.78rem; }

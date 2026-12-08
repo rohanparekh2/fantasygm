@@ -8,6 +8,7 @@ page polls for progress.
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -66,7 +67,10 @@ class LoginRequest(BaseModel):
 
 def create_app(store: Store | None = None) -> FastAPI:
     app = FastAPI(title="tradesim", version="0.1.0")
-    store = store or Store()
+    if store is None:
+        store = Store()
+        # Reload open platform leagues in the background so injury news shows up on its own.
+        store.start_auto_refresh(float(os.getenv("TRADESIM_REFRESH_MINUTES", "30")))
     app.state.store = store
 
     # --- Errors: setup problems become messages the page can show ---
@@ -110,7 +114,7 @@ def create_app(store: Store | None = None) -> FastAPI:
     @app.get("/api/leagues/{key}")
     def league(key: str, refresh: bool = False):
         ll = loaded(key, refresh)
-        return serialize.league_summary(key, ll.league, ll.source.demo)
+        return serialize.league_summary(key, ll.league, ll.source.demo, ll.loaded_at, ll.updates)
 
     @app.get("/api/leagues/{key}/outlook")
     def outlook(key: str, sims: int = Query(2000, ge=100, le=20000)):
