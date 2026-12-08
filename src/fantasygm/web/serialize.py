@@ -183,6 +183,7 @@ def stream(o: StreamOption, sport: SportModule, league: League) -> dict:
         "drop_games": o.drop_games,
         "weeks": [{"week": w, "win_change": r(c)} for w, c in o.weeks],
         "score": r(o.total, 6),
+        "headline": o.headline,
         "reasons": list(o.reasons),
     }
 

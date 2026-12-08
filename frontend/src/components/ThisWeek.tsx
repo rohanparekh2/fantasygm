@@ -1,70 +1,41 @@
 import { api, type League, type LineupSwap, type Matchup, type StartSit, type StatOdds, type StreamOption, type StreamPlan } from "../api";
 import { pct, pts, signed } from "../format";
-import { useAsync } from "../hooks";
+import { useShared } from "../hooks";
 import { Meter } from "./charts";
 import { ErrorCard, Loading, PlayerName, Section } from "./common";
 
-interface Props {
-  league: League;
-  me: string;
-  onSeasonImpact: (add: string, drop: string) => void;
-}
+// This week, split in two views: Lineup (the matchup and start/sit) and Pickups (streams).
+// Home shows the same data, so requests are shared (useShared) rather than repeated.
 
-export function ThisWeek({ league, me, onSeasonImpact }: Props) {
-  const matchup = useAsync(() => api.matchup(league.key, me), [league.key, me]);
-  const streams = useAsync(() => api.streams(league.key, me), [league.key, me]);
-  const lineup = useAsync(() => api.startSit(league.key, me), [league.key, me]);
+const keyOf = (league: League, me: string, what: string) => `${league.key}|${league.loaded_at ?? ""}|${me}|${what}`;
+export const useMatchup = (league: League, me: string) =>
+  useShared(keyOf(league, me, "matchup"), () => api.matchup(league.key, me));
+export const useStartSit = (league: League, me: string) =>
+  useShared(keyOf(league, me, "startsit"), () => api.startSit(league.key, me));
+export const useStreams = (league: League, me: string) =>
+  useShared(keyOf(league, me, "streams"), () => api.streams(league.key, me));
+
+export function LineupView({ league, me }: { league: League; me: string }) {
+  const matchup = useMatchup(league, me);
+  const lineup = useStartSit(league, me);
 
   if (matchup.error) return <ErrorCard error={matchup.error} retry={matchup.reload} />;
   if (!matchup.data) return <Loading label="Simulating this week's matchup…" />;
   const m = matchup.data.matchup;
-  if (!m) {
-    return (
-      <div className="state-card">
-        <div>
-          <div className="state-title">No matchup for you this week</div>
-          <div className="muted">{matchup.data.reason}</div>
-        </div>
-      </div>
-    );
-  }
-
   const categories = league.sport === "basketball";
   return (
     <>
-      <MatchupHero league={league} m={m} />
-
-      <Section
-        title={categories ? "Category by category" : "Score"}
-        sub={m.in_progress
-          ? "Scored so far, where each team is projected to finish, and your chance to win each line. Only the rest of the week is simulated."
-          : "Projected totals and your chance to win each line."}>
-        <div className="table-wrap">
-          <table className="table matchup">
-            <thead>
-              <tr>
-                <th>{categories ? "Category" : ""}</th>
-                {m.in_progress && <th className="num">You so far</th>}
-                <th className="num">You (proj.)</th>
-                {m.in_progress && <th className="num">Them so far</th>}
-                <th className="num">Them (proj.)</th>
-                <th>Your chance to win it</th>
-                {categories && <th className="num" title="How much a small push in this category alone (about one good game) moves your chance to win the week">In play</th>}
-                <th aria-label="Outlook" />
-              </tr>
-            </thead>
-            <tbody>
-              {m.stats.map((s) => <StatRow key={s.stat} s={s} inProgress={m.in_progress} categories={categories} />)}
-            </tbody>
-          </table>
+      {m ? <MatchupHero league={league} m={m} /> : (
+        <div className="state-card">
+          <div>
+            <div className="state-title">No matchup for you this week</div>
+            <div className="muted">{matchup.data.reason}</div>
+          </div>
         </div>
-      </Section>
+      )}
 
-      <Section
-        title="Start/sit"
-        sub={categories
-          ? "Who to sit on days more of your players have games than you have spots: chosen to win the most categories this week, not by season value alone."
-          : "The lineup with the best chance to beat your opponent. Usually that's the highest projections; when it isn't, here's why (an underdog wants upside, a favorite wants a steady week)."}>
+      <Section title="Start/sit"
+        sub={categories ? "Who to sit on days you have more players with games than spots." : "The lineup with the best chance to beat your opponent."}>
         {lineup.error ? <ErrorCard error={lineup.error} retry={lineup.reload} /> : !lineup.data ? (
           <Loading label="Simulating your lineup options…" />
         ) : (
@@ -72,19 +43,51 @@ export function ThisWeek({ league, me, onSeasonImpact }: Props) {
         )}
       </Section>
 
-      <Section
-        title="Pickups for this week"
-        sub={categories
-          ? "Free agents who'd most improve this week's matchup, the best player to drop for each, and when to make the move. Only players in your streaming spots are offered as drops."
-          : "Free agents who'd most raise your title odds over this week and the next two (playoffs included), each with the best player to drop. Kickers and defenses are swapped like for like; injured-reserve players are never drops."}>
-        {streams.error ? <ErrorCard error={streams.error} retry={streams.reload} /> : !streams.data ? (
-          <Loading label="Trying every free agent in your lineup…" />
-        ) : (
-          <Streams p={streams.data} categories={categories} regularWeeks={league.regular_season_weeks}
-            onSeasonImpact={onSeasonImpact} />
-        )}
-      </Section>
+      {m && (
+        <Section title={categories ? "Category by category" : "Score"}
+          sub={m.in_progress ? "So far, projected finish, and your chance to win each line." : "Projected totals and your chance to win each line."}>
+          <div className="table-wrap">
+            <table className="table matchup">
+              <thead>
+                <tr>
+                  <th>{categories ? "Category" : ""}</th>
+                  {m.in_progress && <th className="num">You so far</th>}
+                  <th className="num">You (proj.)</th>
+                  {m.in_progress && <th className="num">Them so far</th>}
+                  <th className="num">Them (proj.)</th>
+                  <th>Your chance to win it</th>
+                  {categories && <th className="num" title="How much a small push in this category alone (about one good game) moves your chance to win the week">In play</th>}
+                  <th aria-label="Outlook" />
+                </tr>
+              </thead>
+              <tbody>
+                {m.stats.map((s) => <StatRow key={s.stat} s={s} inProgress={m.in_progress} categories={categories} />)}
+              </tbody>
+            </table>
+          </div>
+        </Section>
+      )}
     </>
+  );
+}
+
+export function PickupsView({ league, me, onSeasonImpact }: {
+  league: League; me: string; onSeasonImpact: (add: string, drop: string) => void;
+}) {
+  const streams = useStreams(league, me);
+  const categories = league.sport === "basketball";
+  return (
+    <Section title="Pickups for this week"
+      sub={categories
+        ? "Free agents who'd most improve this week's matchup, who to drop, and when."
+        : "Free agents who'd most raise your title odds over the next three weeks, and who to drop."}>
+      {streams.error ? <ErrorCard error={streams.error} retry={streams.reload} /> : !streams.data ? (
+        <Loading label="Trying every free agent in your lineup…" />
+      ) : (
+        <Streams p={streams.data} categories={categories} regularWeeks={league.regular_season_weeks}
+          onSeasonImpact={onSeasonImpact} />
+      )}
+    </Section>
   );
 }
 
@@ -249,9 +252,7 @@ function Streams({ p, categories, regularWeeks, onSeasonImpact }: {
   return (
     <>
       <div className="muted small stream-rules">
-        Pickups: {p.rules}
-        {p.adds_left !== null && <> · <strong>{p.adds_left} left</strong></>}
-        {p.replaceable.length > 0 && <> · Streaming spots: {p.replaceable.map((x) => x.name).join(", ")}</>}
+        {p.adds_left !== null ? <><strong>{p.adds_left} pickups left</strong> · {p.rules}</> : <>Pickups: {p.rules}</>}
       </div>
       {p.objective === "title" && p.stakes.length > 0 && (
         <div className="stakes" aria-label="What winning each week is worth">
@@ -332,9 +333,13 @@ function StreamRow({ o, categories, planned, regularWeeks, title, onSeasonImpact
             ))}
           </div>
         )}
-        <ul className="reasons">
-          {o.reasons.map((r) => <li key={r}>{r}</li>)}
-        </ul>
+        {o.headline && !categories && <div className="headline">{o.headline}</div>}
+        <details className="why">
+          <summary>Why?</summary>
+          <ul className="reasons">
+            {o.reasons.map((r) => <li key={r}>{r}</li>)}
+          </ul>
+        </details>
       </div>
       <button className="btn ghost small" onClick={onSeasonImpact}>Season impact</button>
     </li>

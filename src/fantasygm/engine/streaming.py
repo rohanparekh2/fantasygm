@@ -71,6 +71,7 @@ class StreamOption:
     weeks: tuple[tuple[int, float], ...] = ()  # football: (week, change in the chance to win it)
     total: float = 0.0  # what the options are ranked by
     reasons: tuple[str, ...] = ()  # the suggestion in words
+    headline: str = ""  # the main reason, in one line
 
     @property
     def score(self) -> float:
@@ -295,7 +296,8 @@ def _basketball_options(league: League, sport: BasketballModule, me: Team, drops
         o = StreamOption(add, drop, games, win - base_win, exp_change, changes, start,
                          None if start is None else start - timedelta(days=league.rules.add_delay_days), kept,
                          total=exp_change if category_league else win - base_win)
-        return replace(o, reasons=tuple(_basketball_reasons(o, counted.get(add.id, (0, None))[1], league)))
+        return replace(o, reasons=tuple(_basketball_reasons(o, counted.get(add.id, (0, None))[1], league)),
+                       headline=_basketball_headline(o, league))
 
     pairs = []
     for add in league.free_agents:
@@ -355,6 +357,15 @@ def _basketball_reasons(o: StreamOption, days: list[date] | None, league: League
     out.append(f"Assumes {scoring_words(league)}. {o.drop.name} is in a streaming spot; "
                "check Season impact before dropping anyone you'd miss later.")
     return out
+
+
+def _basketball_headline(o: StreamOption, league: League) -> str:
+    detail = _lines(o.stat_changes)
+    if detail:
+        return detail[0].upper() + detail[1:] + "."
+    if league.scoring.scoring_type is ScoringType.H2H_CATEGORIES:
+        return f"{o.expected_wins_change:+.2f} categories expected this week."
+    return f"{o.win_change * 100:+.0f} pts chance to win this week."
 
 
 # --- Football ---
@@ -476,7 +487,8 @@ def _football_options(league: League, sport: FootballModule, me: Team, drops: li
             changes = [simulated(team) - base_now, *changes[1:]]
         total = sum(c * a for c, a in zip(changes, alive))
         o = StreamOption(add, drop, None, changes[0], 0.0, [], weeks=tuple(zip(weeks, changes)), total=total)
-        options.append(replace(o, reasons=tuple(_football_reasons(o, league, sport, me, team, stakes))))
+        options.append(replace(o, reasons=tuple(_football_reasons(o, league, sport, me, team, stakes)),
+                               headline=_football_headline(o, league, sport, me, team, stakes)))
     return options
 
 
@@ -489,6 +501,30 @@ def _fits(league: League, sport: FootballModule, me: Team, add: Player, drop: Pl
 def _pts(x: float) -> str:
     """A probability change in percentage points, with a second decimal when it's small."""
     return f"{x * 100:+.2f}" if abs(x) < 0.001 else f"{x * 100:+.1f}"
+
+
+def _lineup_effect(o: StreamOption, week: int, league: League, sport: FootballModule, me: Team, after: Team) -> str:
+    """What the pickup does to that week's lineup, in words ("" if he doesn't start)."""
+    before = {p.id: (p, pts) for p, pts in sport.week_lineup(me, week, league)}
+    now = {p.id: (p, pts) for p, pts in sport.week_lineup(after, week, league)}
+    starts = now.get(o.add.id)
+    if not starts:
+        return ""
+    pos = "/".join(o.add.positions)
+    replaced = [b for pid, b in before.items() if pid not in now]
+    if replaced:
+        p, pts = replaced[0]
+        return f"starts at {pos} ({starts[1]:.1f} pts) over {p.name} ({pts:.1f})"
+    return f"fills an empty {pos} spot ({starts[1]:.1f} pts; a bye or injury)"
+
+
+def _football_headline(o: StreamOption, league: League, sport: FootballModule, me: Team, after: Team,
+                       stakes: Stakes) -> str:
+    """The week where the move counts most, and what it does there."""
+    w, change = max(o.weeks, key=lambda x: x[1] * stakes.weight[x[0]])
+    label = f"Week {w}{' (playoffs)' if w > league.regular_season_weeks else ''}"
+    what = _lineup_effect(o, w, league, sport, me, after)
+    return f"{label}: {what}." if what else f"{label}: {change * 100:+.0f} pts chance to win."
 
 
 def _football_reasons(o: StreamOption, league: League, sport: FootballModule, me: Team, after: Team,
@@ -505,18 +541,8 @@ def _football_reasons(o: StreamOption, league: League, sport: FootballModule, me
     for w, change in o.weeks:
         if abs(change) < 0.005:
             continue
-        before = {p.id: (p, pts) for p, pts in sport.week_lineup(me, w, league)}
-        now = {p.id: (p, pts) for p, pts in sport.week_lineup(after, w, league)}
-        starts = now.get(o.add.id)
-        what = ""
-        if starts:
-            pos = "/".join(o.add.positions)
-            replaced = [b for pid, b in before.items() if pid not in now]
-            if replaced:
-                p, pts = replaced[0]
-                what = f": starts at {pos} ({starts[1]:.1f} pts) over {p.name} ({pts:.1f})"
-            else:
-                what = f": fills an empty {pos} spot ({starts[1]:.1f} pts; a bye or injury)"
+        what = _lineup_effect(o, w, league, sport, me, after)
+        what = f": {what}" if what else ""
         playoff = w > league.regular_season_weeks
         if title:
             when = " (playoffs)" if playoff else ""

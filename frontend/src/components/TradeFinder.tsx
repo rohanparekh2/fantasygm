@@ -68,7 +68,7 @@ export function TradeFinder({ league, me, state, setState, onOpen }: Props) {
   return (
     <>
       <Section title="Find trades"
-        sub="Searches every deal with every team for trades that raise your title odds without costing the other team projected wins, so they have a real chance of being accepted.">
+        sub="Deals that raise your title odds and don't cost the other team, so they might say yes.">
         <div className="finder-controls">
           <label className="picker inline">
             <span>Trade with</span>
@@ -132,8 +132,9 @@ export function Progress({ job, stages = STAGES }: { job: Job<unknown>; stages?:
 }
 
 function Suggestion({ rank, result, league, onOpen }: { rank: number; result: TradeResult; league: League; onOpen: () => void }) {
-  const [open, setOpen] = useState(rank === 1);
+  const [open, setOpen] = useState(false);
   const { mine, theirs } = result;
+  const reason = mine.explanation[0]?.replace(" -> ", " → ");
   return (
     <article className="card suggestion">
       <div className="suggestion-head">
@@ -145,9 +146,10 @@ function Suggestion({ rank, result, league, onOpen }: { rank: number; result: Tr
           <Stat label={`Their ${league.wins_label}`} value={signed(theirs.expected_wins_change)} good={theirs.expected_wins_change >= 0} />
         </div>
       </div>
+      {reason && <p className="headline">{reason}</p>}
       <div className="suggestion-actions">
         <button className="btn ghost small" onClick={() => setOpen(!open)} aria-expanded={open}>
-          {open ? "Hide details" : "Show details"}
+          {open ? "Hide" : "Why?"}
         </button>
         <button className="btn small" onClick={onOpen}>Open in builder</button>
         {!open && <ShareButton result={result} small />}

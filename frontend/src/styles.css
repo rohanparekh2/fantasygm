@@ -538,3 +538,64 @@ button, select, input { font: inherit; color: inherit; }
 .stakes .tile-label { margin-right: 2px; }
 .stake { background: var(--surface-2); border-radius: 6px; padding: 2px 8px; font-variant-numeric: tabular-nums; }
 .stake.quiet { color: var(--ink-3); }
+
+/* Home: the week at a glance */
+.home-top { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.home-card.dark {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 4px; text-align: left; font: inherit; cursor: pointer;
+  border: 0; border-radius: var(--radius); padding: 22px 24px; color: var(--chrome-ink); min-height: 168px;
+  background: radial-gradient(500px 200px at 0% 0%, rgba(37, 99, 235, 0.32), transparent 70%), linear-gradient(135deg, var(--chrome-2), var(--chrome));
+  box-shadow: 0 10px 30px rgba(5, 10, 18, 0.18); transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+.home-card.dark:hover { transform: translateY(-1px); box-shadow: 0 14px 34px rgba(5, 10, 18, 0.24); }
+.home-card.dark:focus-visible { outline: 3px solid var(--volt); outline-offset: 2px; }
+.home-card .eyebrow, .home-card .muted { color: var(--chrome-ink-2); }
+.home-figure { font-family: var(--display); font-size: 3.6rem; font-weight: 800; line-height: 1; margin: 6px 0 4px; color: var(--volt); font-variant-numeric: tabular-nums; }
+.home-sub { color: var(--chrome-ink-2); font-size: 0.9rem; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.home-link { margin-top: auto; padding-top: 12px; font-size: 0.82rem; font-weight: 700; color: var(--chrome-ink); }
+.live-dot { display: inline-flex; align-items: center; gap: 5px; font-size: 0.7rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: var(--volt); }
+.live-dot::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--volt); animation: pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.3; } }
+.skeleton { width: 140px; height: 52px; margin: 8px 0; border-radius: 8px; background: linear-gradient(90deg, rgba(255,255,255,0.06), rgba(255,255,255,0.14), rgba(255,255,255,0.06)); background-size: 200% 100%; animation: shimmer 1.3s linear infinite; }
+@keyframes shimmer { to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .live-dot::before, .skeleton { animation: none; } .home-card.dark { transition: none; } }
+
+/* Home: this week's to-do list */
+.todo h2 { margin-bottom: 6px; }
+.todo-list { list-style: none; margin: 0; padding: 0; }
+.todo-item { display: flex; align-items: center; gap: 14px; padding: 14px 0; border-top: 1px solid var(--hairline); }
+.todo-item:first-child { border-top: 0; }
+.todo-icon { flex: 0 0 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 0.85rem; background: var(--chrome); color: var(--volt); }
+.todo-item.done .todo-icon { background: var(--good-wash); color: var(--good); }
+.todo-item.error .todo-icon { background: var(--bad-wash); color: var(--bad); }
+.todo-item.idle .todo-icon, .todo-item.loading .todo-icon { background: var(--surface-2); color: var(--ink-2); }
+.todo-body { flex: 1; min-width: 0; }
+.todo-title { font-weight: 700; }
+.todo-text { font-size: 0.88rem; color: var(--ink); margin-top: 2px; }
+.todo-item.done .todo-text { color: var(--ink-2); }
+.todo-item .btn { flex: none; }
+
+/* One line, then "Why?" for the rest */
+.headline { margin: 4px 0 0; font-size: 0.88rem; color: var(--ink-2); }
+.why { margin-top: 4px; }
+.why summary { cursor: pointer; display: inline-block; font-size: 0.8rem; font-weight: 700; color: var(--accent); list-style: none; }
+.why summary::-webkit-details-marker { display: none; }
+.why summary::after { content: " ▾"; }
+.why[open] summary::after { content: " ▴"; }
+.why[open] summary { margin-bottom: 4px; }
+
+/* The switch between a tab's two views */
+.subnav.segmented.big { align-self: flex-start; padding: 3px; }
+.subnav.segmented.big button { padding: 8px 16px; font-size: 0.88rem; }
+.notice.warn { background: var(--warn-bg); color: var(--warn-ink); border-color: transparent; }
+
+@media (max-width: 860px) {
+  .home-top { grid-template-columns: 1fr; }
+  .home-figure { font-size: 3rem; }
+  .todo-item { flex-wrap: wrap; }
+  .todo-item .btn { margin-left: 44px; }
+}
+@media (prefers-color-scheme: dark) {
+  .home-card.dark { box-shadow: inset 0 0 0 1px var(--chrome-line); }
+  .todo-icon { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14); }
+}

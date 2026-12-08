@@ -8,19 +8,20 @@ import { LoginPanel } from "./components/LoginPanel";
 import { Standings } from "./components/Standings";
 import { TeamView } from "./components/TeamView";
 import { TradeBuilder } from "./components/TradeBuilder";
-import { ThisWeek } from "./components/ThisWeek";
+import { LineupView, PickupsView } from "./components/ThisWeek";
+import { Home, MyInjuries } from "./components/Home";
 import { TradeFinder, type FinderState } from "./components/TradeFinder";
 import { SeasonPlan, type PlanState } from "./components/SeasonPlan";
 import { Waivers, type PickupsState } from "./components/Waivers";
 
-const TABS: { id: Tab; label: string }[] = [
-  { id: "standings", label: "Odds" },
-  { id: "week", label: "This week" },
-  { id: "plan", label: "Season plan" },
-  { id: "team", label: "Rosters" },
-  { id: "waivers", label: "Waivers" },
-  { id: "trade", label: "Trade builder" },
-  { id: "finder", label: "Trade finder" },
+/** The nav: one item per job. Items with two views get a switch at the top of the page. */
+const NAV: { label: string; tabs: Tab[]; views?: [Tab, string][]; plan?: boolean }[] = [
+  { label: "Home", tabs: ["home"] },
+  { label: "Lineup", tabs: ["lineup"] },
+  { label: "Pickups", tabs: ["pickups", "waivers"], views: [["pickups", "This week"], ["waivers", "Rest of season"]] },
+  { label: "Trades", tabs: ["finder", "trade"], views: [["finder", "Suggested deals"], ["trade", "Build your own"]] },
+  { label: "League", tabs: ["standings", "team"], views: [["standings", "Power rankings"], ["team", "Rosters"]] },
+  { label: "Season plan", tabs: ["plan"], plan: true },
 ];
 
 /** The season plan prices categories, so it needs a category league. */
@@ -157,13 +158,16 @@ export default function App() {
       {!connecting && (
         <nav className="tabs" aria-label="Views">
           <div className="tabs-inner">
-            {TABS.filter((t) => t.id !== "plan" || hasPlan(league.data)).map((t) => (
-              <button key={t.id} className={`tab ${url.tab === t.id ? "active" : ""}`}
-                aria-current={url.tab === t.id ? "page" : undefined}
-                onClick={() => setUrl({ tab: t.id })} disabled={!league.data}>
-                {t.label}
-              </button>
-            ))}
+            {NAV.filter((n) => !n.plan || hasPlan(league.data)).map((n) => {
+              const active = n.tabs.includes(url.tab);
+              return (
+                <button key={n.label} className={`tab ${active ? "active" : ""}`}
+                  aria-current={active ? "page" : undefined}
+                  onClick={() => setUrl({ tab: n.tabs[0] })} disabled={!league.data}>
+                  {n.label}
+                </button>
+              );
+            })}
           </div>
         </nav>
       )}
@@ -194,14 +198,16 @@ export default function App() {
           />
         ) : (
           <>
-            {source?.demo && <DemoBanner hasOwn={ownLeagues.length > 0} onConnect={() => setConnecting(true)} />}
             {newer && (
               <NewDataNotice since={league.data!} newer={newer} me={me!} onShow={league.reload} />
             )}
-            <InjuryNews league={league.data!} me={me!} />
-            <ScoringNotes notes={league.data!.scoring_notes ?? []} />
+            <SubNav tab={url.tab} go={(tab) => setUrl({ tab })} />
             <ViewSwitch league={league.data!} me={me!} url={url} setUrl={setUrl} openTrade={openTrade}
-              finder={finder} setFinder={setFinder} pickups={pickups} setPickups={setPickups} plan={plan} setPlan={setPlan} />
+              finder={finder} setFinder={setFinder} pickups={pickups} setPickups={setPickups} plan={plan} setPlan={setPlan}>
+              {source?.demo && <DemoBanner hasOwn={ownLeagues.length > 0} onConnect={() => setConnecting(true)} />}
+              <InjuryNews league={league.data!} me={me!} />
+              <ScoringNotes notes={league.data!.scoring_notes ?? []} />
+            </ViewSwitch>
           </>
         )}
       </main>
@@ -231,17 +237,40 @@ interface ViewProps {
   setPickups: (s: PickupsState | null) => void;
   plan: PlanState | null;
   setPlan: (s: PlanState | null) => void;
+  /** Home's extras: the demo banner, injury news, scoring notes. */
+  children?: React.ReactNode;
 }
 
-function ViewSwitch({ league, me, url, setUrl, openTrade, finder, setFinder, pickups, setPickups, plan, setPlan }: ViewProps) {
+/** The switch between a nav item's two views (This week / Rest of season, and so on). */
+function SubNav({ tab, go }: { tab: Tab; go: (tab: Tab) => void }) {
+  const item = NAV.find((n) => n.tabs.includes(tab));
+  if (!item?.views) return null;
+  return (
+    <div className="subnav segmented big" role="tablist" aria-label={item.label}>
+      {item.views.map(([id, label]) => (
+        <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? "on" : ""} onClick={() => go(id)}>
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function ViewSwitch({ league, me, url, setUrl, openTrade, finder, setFinder, pickups, setPickups, plan, setPlan, children }: ViewProps) {
   return (
     <div key={league.loaded_at ?? ""} className="view">
+      {url.tab === "home" && (
+        <Home league={league} me={me} finder={finder} go={(tab) => setUrl({ tab })}>
+          <MyInjuries league={league} me={me} />
+          {children}
+        </Home>
+      )}
+      {url.tab === "lineup" && <LineupView league={league} me={me} />}
+      {url.tab === "pickups" && (
+        <PickupsView league={league} me={me} onSeasonImpact={(add, drop) => setUrl({ tab: "waivers", add, drop })} />
+      )}
       {url.tab === "standings" && (
         <Standings league={league} me={me} onTeam={(id) => setUrl({ tab: "team", team: id })} />
-      )}
-      {url.tab === "week" && (
-        <ThisWeek league={league} me={me}
-          onSeasonImpact={(add, drop) => setUrl({ tab: "waivers", add, drop })} />
       )}
       {url.tab === "plan" && hasPlan(league) && (
         <SeasonPlan league={league} me={me} state={plan} setState={setPlan}

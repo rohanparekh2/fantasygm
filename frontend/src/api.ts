@@ -181,6 +181,8 @@ export interface StreamOption {
   weeks: { week: number; win_change: number }[];
   score: number;
   reasons: string[];
+  /** The main reason, in one line. */
+  headline: string;
 }
 
 export interface StreamPlan {

@@ -83,7 +83,7 @@ function BestPickups({ league, me, state, setState, onOpen }: {
   const found = job?.status === "done" ? job.result?.suggestions ?? [] : null;
   return (
     <Section title="Best pickups"
-      sub="Every free agent, paired with each of your most droppable players, judged by how much the move raises your title and playoff odds for the rest of the season."
+      sub="The free-agent moves that most help your title odds over the rest of the season."
       actions={<button className="btn primary" onClick={start} disabled={running}>{running ? "Searching…" : found ? "Search again" : "Find best pickups"}</button>}>
       {running && job && <Progress job={job} stages={STAGES} />}
       {error != null && <ErrorCard error={error} />}
@@ -149,7 +149,7 @@ function Evaluator({ league, me, add, drop, onChange }: {
   const dropPlayer = mine.data?.players.find((p) => p.id === drop);
 
   return (
-    <Section title="Evaluate a pickup" sub="Choose a free agent and who you'd drop to see how the move changes your season.">
+    <Section title="Evaluate a pickup" sub="Have someone in mind? Check a specific add/drop.">
       <div className="builder">
         <div className="builder-col">
           <div className="col-head">

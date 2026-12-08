@@ -7,6 +7,28 @@ export interface Async<T> {
   reload: () => void;
 }
 
+const shared = new Map<string, Promise<unknown>>();
+
+/**
+ * Like useAsync, but views asking for the same `key` share one request (Home and Lineup both show
+ * this week's matchup). Put whatever makes the answer change (league load time, team) in the key.
+ */
+export function useShared<T>(key: string, fn: () => Promise<T>): Async<T> {
+  const fnRef = useRef(fn);
+  fnRef.current = fn;
+  const result = useAsync(() => {
+    let p = shared.get(key) as Promise<T> | undefined;
+    if (!p) {
+      p = fnRef.current();
+      shared.set(key, p);
+      p.catch(() => shared.delete(key)); // let a retry ask again
+    }
+    return p;
+  }, [key]);
+  const reload = result.reload;
+  return { ...result, reload: () => { shared.delete(key); reload(); } };
+}
+
 /** Run `fn` whenever `deps` change; stale responses are ignored. Pass `enabled=false` to wait. */
 export function useAsync<T>(fn: () => Promise<T>, deps: unknown[], enabled = true): Async<T> {
   const [state, setState] = useState<{ data: T | null; error: unknown; loading: boolean }>({
@@ -36,7 +58,12 @@ export function useAsync<T>(fn: () => Promise<T>, deps: unknown[], enabled = tru
   return { ...state, reload };
 }
 
-export type Tab = "standings" | "week" | "plan" | "team" | "waivers" | "trade" | "finder";
+/** Views. The nav groups them: Home, Lineup, Pickups (pickups, waivers), Trades (finder, trade),
+ * League (standings, team), and Season plan in category leagues. */
+export type Tab = "home" | "lineup" | "pickups" | "waivers" | "finder" | "trade" | "standings" | "team" | "plan";
+const TABS: Tab[] = ["home", "lineup", "pickups", "waivers", "finder", "trade", "standings", "team", "plan"];
+/** Links from before the redesign keep working. */
+const OLD_TABS: Record<string, Tab> = { week: "lineup" };
 
 export interface UrlState {
   league: string | null;
@@ -53,10 +80,11 @@ export interface UrlState {
 function read(): UrlState {
   const q = new URLSearchParams(window.location.search);
   const list = (k: string) => (q.get(k) ? q.get(k)!.split(",").filter(Boolean) : []);
-  const tab = q.get("tab") as Tab | null;
+  const raw = q.get("tab");
+  const tab = (raw && OLD_TABS[raw]) || (raw as Tab | null);
   return {
     league: q.get("league"),
-    tab: tab && ["standings", "week", "plan", "team", "waivers", "trade", "finder"].includes(tab) ? tab : "standings",
+    tab: tab && TABS.includes(tab) ? tab : "home",
     team: q.get("team"),
     me: q.get("me"),
     partner: q.get("partner"),
@@ -70,7 +98,7 @@ function read(): UrlState {
 export function urlFor(s: UrlState): string {
   const q = new URLSearchParams();
   if (s.league) q.set("league", s.league);
-  if (s.tab !== "standings") q.set("tab", s.tab);
+  if (s.tab !== "home") q.set("tab", s.tab);
   if (s.team) q.set("team", s.team);
   if (s.me) q.set("me", s.me);
   if (s.partner) q.set("partner", s.partner);
