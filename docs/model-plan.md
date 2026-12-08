@@ -395,6 +395,25 @@ Findings:
 - **Calibration** by projected band is within about 0.3 points. Players averaging 15+ are
   projected about 0.6 low, a mild over-regression to revisit in M6.
 
+**M3 (basketball core): done, 2026-12-07.** `data/nbalogs.py` loads one request per season
+(about 26,000 player-games). `data/nbamodel.py` projects minutes × per-minute rates with
+shooting split into attempts and shrunk percentages. Held-out 2025–26, compared with the
+current blend:
+
+| | 9-cat RMSE | Points-league RMSE | Minutes MAE |
+|---|---|---|---|
+| Per game | 1.0% better | 1.8% better | 4.95 vs 5.33 |
+| Per week | 2.5% better | 3.9% better | 10.05 vs 11.10 |
+
+Results this season so far agree: per week, 9-cat 2.9% better. Findings:
+
+- Tuning barely moves anything except minutes memory. Shrinkage strengths are flat within ±0.3%
+  because three seasons of careers dominate the priors.
+- Minutes want very short memory (half-life of 2 games, mixed 50/50 with 20 games). That points
+  to context, meaning teammates out and blowouts, as the real driver, which is M4's job.
+- On blocks per game, MAE favors the blend while RMSE favors the model. Blocks are skewed, so
+  MAE rewards predicting the median; the simulator needs the mean.
+
 **M1 (foundation): partly done.** Done: the realistic harness with RMSE, bias and calibration
 bands; projection logging against ESPN with `tradesim compare-projections`; and unmodeled
 scoring rules listed per league. Still open: a general `LeagueRules` type across sports (comes

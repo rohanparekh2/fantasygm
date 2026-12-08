@@ -69,7 +69,7 @@ Common options: `--sport basketball|football`, `--platform yahoo|espn|sleeper|fa
 ## How it works
 
 1. **Load** the league through a platform adapter into one shared model (`models.py`): rosters, schedule, standings, scoring and lineup slots, free agents. Nothing past this point knows which platform the league came from.
-2. **Project** players. Basketball uses NBA.com stats via `nba_api`: this season's per-game numbers, shrunk toward last season when the sample is small and blended with the last 15 games. Football uses tradesim's NFL model (next section), in your league's scoring. For ESPN leagues it's averaged with ESPN's own projections by default (`FOOTBALL_PROJECTIONS=blend`, or `model` / `espn`).
+2. **Project** players. Basketball uses tradesim's NBA model (below), built from every game of the last three seasons via `nba_api`. Football uses tradesim's NFL model (next section), in your league's scoring. For ESPN leagues it's averaged with ESPN's own projections by default (`FOOTBALL_PROJECTIONS=blend`, or `model` / `espn`).
 3. **Simulate** each remaining week, starting from what's already been scored in the current one. Every player's performance is drawn at random around their projection. In basketball, FG% and FT% come from simulated makes and attempts, and **daily lineup limits** are applied using the real NBA schedule, so a bench player only counts on days a starter has no game. In football, the best lineup is picked each week around bye weeks. Then the playoff bracket is played out.
 4. **Compare** with and without the trade, using the *same random draws for every player* in both runs (common random numbers). The difference comes from the trade, not from simulation noise.
 5. **Search** (`engine/search.py`) runs in three stages. It enumerates deals up to N-for-N, skips ones the other manager would see as lopsided by player value, and screens the rest with a fast analytic estimate of weekly strength. It then fully simulates a shortlist, keeps trades where the partner doesn't get worse, and drops trades padded with players that add nothing.
@@ -103,6 +103,22 @@ ESPN leagues blend the model 50/50 with ESPN's own projections. Each time the le
 
 Scoring rules the model doesn't project, such as yardage bonuses, first downs or yards-allowed tiers, are read from the league and listed in the web app, so they aren't silently ignored.
 
+### The NBA projection model
+
+`data/nbamodel.py` projects each player's box score for a game as **minutes × per-minute rates**:
+
+- **Minutes:** a fast recency-weighted average (half-life of two games) mixed 50/50 with a slower one (20 games). Roles change quickly, but single games are noisy. A game he left early and then missed the next games for counts as an injury exit, not a smaller role.
+- **Rates:** each stat per minute, recency-weighted and shrunk toward his position group (guard, forward, center) by its own amount. Shooting is split into attempts per minute and make percentage. Recent makes are shrunk toward his career percentage, which is shrunk toward his position's. Points come from makes (2 × FGM + 3PM + FTM), so they stay consistent with the shooting categories.
+
+`tradesim backtest-nba --seasons 2025` replays every game of a season in order and projects each one with only earlier games. It compares the model with the previous production blend and with season averages. Settings were tuned on 2023–24 and 2024–25, and 2025–26 was held out:
+
+| 2025–26, held out | 9-cat error | Points-league error | Minutes error |
+|---|---|---|---|
+| Per game (24,801 player-games) | 1.0% lower than the blend | 1.8% lower | 4.95 vs 5.33 |
+| Per week (9,397 player-weeks) | 2.5% lower | 3.9% lower | 10.05 vs 11.10 |
+
+Errors are RMSE except minutes, which is mean absolute error. The 9-cat error is each category's error divided by its spread, then averaged; FG% and FT% are scored by impact (makes above league-average shooting). A single game is mostly noise, so per-game gains are small. Most of what's predictable is left for the next milestone: teammates' injuries, opponents, pace and rest.
+
 ### Injury news
 
 While the web app is open it reloads your platform leagues every 30 minutes (`TRADESIM_REFRESH_MINUTES`). nflverse's injury report and depth charts refresh on the same schedule. Each reload compares every player's status with the last load. Changes show up as injury news, with your team's first, and the page offers the updated odds.
@@ -125,6 +141,8 @@ src/tradesim/
   randomness.py      Per-player random streams (common random numbers)
   adapters/          yahoo.py, espn.py (both sports), sleeper.py (football): platform -> shared model
   data/nba.py        NBA projections + schedule from nba_api, cached daily
+  data/nbalogs.py    NBA game logs (one row per player-game), past seasons cached for good
+  data/nbamodel.py   NBA projection model (minutes x rates) and its backtest
   data/nfl.py        nflverse data, scoring rules, per-week projections for any platform's players
   data/nflmodel.py   NFL projection model (usage, efficiency, matchup, injuries) and its backtest
   data/nflavail.py   Chance an injury-report player plays, and his role if he does

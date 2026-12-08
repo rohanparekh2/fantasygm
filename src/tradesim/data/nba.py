@@ -1,10 +1,9 @@
 """NBA projections and schedule from nba_api, cached daily under .cache/nba/.
 
-Projection = this season's per-game stats, shrunk toward last season when
-the sample is small, then blended with the last 15 games to catch role
-changes. Simple, but it beats season averages alone, and it's easy to swap
-for a better model later because the rest of the app only sees the
-BasketballProjections interface.
+Projections come from the minutes x per-minute-rates model (tradesim.data.nbamodel), fed with
+every game of the last few seasons. If the game logs can't be loaded, the older blend is used:
+this season's per-game stats shrunk toward last season, blended with the last 15 games.
+The rest of the app only sees the BasketballProjections interface.
 """
 
 from __future__ import annotations
@@ -45,6 +44,7 @@ PRIOR_GAMES = 10  # weight of last season, in games, when shrinking this season'
 RECENT_WEIGHT = 0.3  # weight of the last-15-games sample
 MIN_RECENT_GAMES = 5
 REQUEST_PAUSE = 0.6  # seconds between nba_api requests
+MODEL_SEASONS = 3  # seasons of game logs behind the model (careers for shooting, priors for rates)
 
 
 def season_string(start_year: int) -> str:
@@ -106,6 +106,7 @@ class NbaProjections:
         self.names: dict[int, str] = {}
         self.team_dates: dict[str, list[date]] = defaultdict(list)
         self.player_map: dict[str, int] = {}  # our player id -> nba id
+        self.source = "model"  # or "blend" when the game logs couldn't be loaded
 
     # --- Loading ---
 
@@ -123,6 +124,25 @@ class NbaProjections:
         from nba_api.stats.endpoints import leaguedashplayerstats, scheduleleaguev2
 
         cur, prev = season_string(self.season), season_string(self.season - 1)
+        schedule = self._cached(
+            f"schedule-{cur}",
+            lambda: scheduleleaguev2.ScheduleLeagueV2(season=cur, timeout=60).get_data_frames()[0][
+                ["gameDateEst", "weekNumber", "homeTeam_teamTricode", "awayTeam_teamTricode"]
+            ],
+        )
+        regular = schedule[schedule["weekNumber"] > 0]  # week 0 is preseason
+        for r in regular.to_dict("records"):
+            day = datetime.fromisoformat(str(r["gameDateEst"])[:10]).date()
+            for team in (r["homeTeam_teamTricode"], r["awayTeam_teamTricode"]):
+                if isinstance(team, str) and team:
+                    self.team_dates[team].append(day)
+
+        try:
+            self._load_model()
+            return self
+        except Exception as e:  # the model needs the game logs; the blend needs only season stats
+            log.warning("Couldn't build the NBA model from game logs, using season averages: %s", e)
+            self.source = "blend"
 
         def stats(season: str, **kw) -> Callable[[], pd.DataFrame]:
             return lambda: leaguedashplayerstats.LeagueDashPlayerStats(
@@ -132,12 +152,6 @@ class NbaProjections:
         current = _rows(self._cached(f"stats-{cur}", stats(cur)))
         recent = _rows(self._cached(f"stats-{cur}-last15", stats(cur, last_n_games=15)))
         prior = _rows(self._cached(f"stats-{prev}", stats(prev)))
-        schedule = self._cached(
-            f"schedule-{cur}",
-            lambda: scheduleleaguev2.ScheduleLeagueV2(season=cur, timeout=60).get_data_frames()[0][
-                ["gameDateEst", "weekNumber", "homeTeam_teamTricode", "awayTeam_teamTricode"]
-            ],
-        )
 
         for nba_id in set(current) | set(prior):
             cur_row, prior_row, recent_row = current.get(nba_id), prior.get(nba_id), recent.get(nba_id)
@@ -152,14 +166,33 @@ class NbaProjections:
             self.projections[nba_id] = proj
             self.names[nba_id] = row[0]
             self.team_of[nba_id] = row[1]
-
-        regular = schedule[schedule["weekNumber"] > 0]  # week 0 is preseason
-        for r in regular.to_dict("records"):
-            day = datetime.fromisoformat(str(r["gameDateEst"])[:10]).date()
-            for team in (r["homeTeam_teamTricode"], r["awayTeam_teamTricode"]):
-                if isinstance(team, str) and team:
-                    self.team_dates[team].append(day)
         return self
+
+    def _load_model(self) -> None:
+        from tradesim.data.nbalogs import load_game_logs, load_positions
+        from tradesim.data.nbamodel import NbaModel
+
+        seasons = list(range(self.season - MODEL_SEASONS + 1, self.season + 1))
+        rows = load_game_logs(seasons, current=self.season, cache_dir=self.cache_dir, refresh=self.refresh)
+        if not rows:
+            raise ValueError("no game logs")
+        positions = load_positions(seasons, cache_dir=self.cache_dir)
+        team_days: dict[str, set[date]] = defaultdict(set)
+        for r in rows:
+            team_days[r.team].add(r.day)
+        for team, days in self.team_dates.items():
+            team_days[team].update(days)
+        model = NbaModel(positions, {t: sorted(d) for t, d in team_days.items()})
+        for r in rows:
+            model.update(r)
+            self.names[r.player_id] = r.name
+            self.team_of[r.player_id] = r.team
+        for nba_id in model.players:
+            proj = model.project(nba_id)
+            if proj is not None:
+                proj.pop("MIN", None)
+                self.projections[nba_id] = proj
+        self.model = model
 
     def load_positions(self) -> dict[int, tuple[str, ...]]:
         """NBA id -> fantasy positions, from NBA.com's player index (used to build demo leagues)."""

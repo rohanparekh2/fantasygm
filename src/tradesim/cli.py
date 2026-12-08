@@ -209,6 +209,22 @@ def cmd_backtest_nfl(args) -> None:
     print(backtest(model, weeks, realistic=realistic, injuries=injuries, snaps=snaps).summary())
 
 
+def cmd_backtest_nba(args) -> None:
+    """Score the NBA projection model against the current blend and season averages on past games."""
+    from tradesim.data.nbalogs import load_game_logs, load_positions
+    from tradesim.data.nbamodel import backtest
+    from tradesim.loader import current_season
+
+    seasons = sorted(args.seasons)
+    first = seasons[0] - 2  # two earlier seasons: careers and last-season priors
+    current = current_season(Sport.BASKETBALL)
+    print(f"Loading NBA game logs {first}-{seasons[-1]}...")
+    rows = load_game_logs(list(range(first, seasons[-1] + 1)), current=current)
+    positions = load_positions(list(range(first, seasons[-1] + 1)))
+    print(f"Projecting every game of {', '.join(map(str, seasons))} from November 1 on, with only earlier games...")
+    print(backtest(rows, seasons, positions).summary())
+
+
 def cmd_compare_projections(args) -> None:
     """Score our logged football projections against ESPN's, once the games are final."""
     from tradesim.adapters.espn import PROJECTION_LOG_DIR
@@ -261,12 +277,17 @@ def main(argv: list[str] | None = None) -> None:
     bt.add_argument("--known-actives", action="store_true",
                     help="tell both methods who played, instead of only that week's injury report")
 
+    bn = sub.add_parser("backtest-nba", help="measure the NBA projection model on past games")
+    bn.add_argument("--seasons", type=int, nargs="+", default=[2025], help="season start years (default 2025)")
+
     cp = sub.add_parser("compare-projections", help="score our football projections against ESPN's so far")
     cp.add_argument("--league", help="only this league id")
 
     args = parser.parse_args(argv)
     if args.command == "compare-projections":
         return cmd_compare_projections(args)
+    if args.command == "backtest-nba":
+        return cmd_backtest_nba(args)
     if args.command == "backtest-nfl":
         return cmd_backtest_nfl(args)
     if args.command == "serve":
