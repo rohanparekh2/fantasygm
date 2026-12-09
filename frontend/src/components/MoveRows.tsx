@@ -1,0 +1,104 @@
+import { useState } from "react";
+import type { ReactNode } from "react";
+import type { AddDropResult, League, Player, TradeResult } from "../api";
+import { pts, signed } from "../format";
+import { PlayerName, Stat } from "./common";
+import { ShareButton } from "./ShareCard";
+import { TradeResultView } from "./TradeResult";
+
+/** A suggested move as one compact row (rank, what comes in, what goes out, a note, the gain) that opens on click. */
+export function MoveRow({ rank, get, give, chip, gain, children }: {
+  rank?: number;
+  get: ReactNode;
+  give: ReactNode;
+  chip?: { text: string; tone?: "good" | "bad" } | null;
+  gain: [string, string];
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <li className={`pickrow ${open ? "open" : ""}`}>
+      <button className="pick-head" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span className="pick-grid">
+          <span className={`pick-rank ${rank ? "" : "none"}`} aria-hidden>{rank ?? ""}</span>
+          <span className="pick-move">
+            <span className="pick-player add"><span className="pick-sign" aria-label="In">+</span>{get}</span>
+            <span className="pick-player drop"><span className="pick-sign" aria-label="Out">−</span>{give}</span>
+          </span>
+          <span className={`pick-when ${chip?.tone === "bad" ? "cost" : chip?.tone === "good" ? "fair" : ""}`}>{chip?.text ?? ""}</span>
+          <span className="pick-gain"><b>{gain[0]}</b><small>{gain[1]}</small></span>
+          <span className="pick-chev" aria-hidden>›</span>
+        </span>
+      </button>
+      {open && <div className="pick-body">{children}</div>}
+    </li>
+  );
+}
+
+/** The headline gain: title odds, or playoff odds when the title doesn't move. */
+function gainOf(title: number, playoff: number): [string, string] {
+  return title !== 0 || playoff === 0
+    ? [pts(title).replace(" pts", ""), "pts title odds"]
+    : [pts(playoff).replace(" pts", ""), "pts playoff odds"];
+}
+
+/** The first explanation line that shows a change ("4.8 -> 4.8" says nothing). */
+const firstLine = (lines: string[]) =>
+  lines.find((l) => !/(\S+) -> \1(?!\S)/.test(l))?.replace(" -> ", " → ");
+
+/** A season-long pickup (add/drop), as a row. */
+export function PickupRow({ rank, s, league, onOpen }: { rank: number; s: AddDropResult; league: League; onOpen: () => void }) {
+  const { impact } = s;
+  const playoffs = Math.abs(impact.playoff_odds_change) >= 0.0005 && impact.title_odds_change !== 0;
+  return (
+    <MoveRow rank={rank} get={<PlayerName player={s.add} />} give={s.drop ? <PlayerName player={s.drop} /> : <span className="muted">Open roster spot</span>}
+      chip={playoffs ? { text: `Playoffs ${pts(impact.playoff_odds_change)}`, tone: impact.playoff_odds_change > 0 ? "good" : "bad" } : null}
+      gain={gainOf(impact.title_odds_change, impact.playoff_odds_change)}>
+      <div className="deal-stats">
+        <Stat label="Title odds" value={pts(impact.title_odds_change)} good={impact.title_odds_change >= 0} />
+        <Stat label="Playoff odds" value={pts(impact.playoff_odds_change)} good={impact.playoff_odds_change >= 0} />
+        <Stat label={`Proj. ${league.wins_label}`} value={signed(impact.expected_wins_change)} good={impact.expected_wins_change >= 0} />
+      </div>
+      {firstLine(impact.explanation) && <p className="headline">{firstLine(impact.explanation)}</p>}
+      <div className="pick-foot">
+        <span />
+        <button className="btn small" onClick={onOpen}>Full impact →</button>
+      </div>
+    </MoveRow>
+  );
+}
+
+const names = (ps: Player[]) => (ps.length ? ps.map((p) => p.name).join(" + ") : "Nothing");
+const positions = (ps: Player[]) => ps.map((p) => `${p.positions.join("/")}${p.pro_team ? ` · ${p.pro_team}` : ""}`).join("  ·  ");
+
+/** A suggested trade, as a row. */
+export function TradeRow({ rank, result, league, onOpen }: { rank: number; result: TradeResult; league: League; onOpen: () => void }) {
+  const [full, setFull] = useState(false);
+  const { mine, theirs } = result;
+  const cost = theirs.title_odds_change < -0.0005;
+  return (
+    <MoveRow rank={rank}
+      get={<span className="player-name"><span className="pn" title={names(result.get)}>{names(result.get)}</span><span className="pn-sub">from {result.partner_name}</span></span>}
+      give={<span className="player-name"><span className="pn" title={names(result.give)}>{names(result.give)}</span><span className="pn-sub">{positions(result.give)}</span></span>}
+      chip={{ text: cost ? `Costs them ${pts(-theirs.title_odds_change).replace("+", "")}` : "No cost to them", tone: cost ? "bad" : "good" }}
+      gain={gainOf(mine.title_odds_change, mine.playoff_odds_change)}>
+      <div className="deal-stats">
+        <Stat label="Your title odds" value={pts(mine.title_odds_change)} good={mine.title_odds_change >= 0} />
+        <Stat label="Your playoff odds" value={pts(mine.playoff_odds_change)} good={mine.playoff_odds_change >= 0} />
+        <Stat label={`Their ${league.wins_label}`} value={signed(theirs.expected_wins_change)} good={theirs.expected_wins_change >= 0} />
+        <Stat label="Their title odds" value={pts(theirs.title_odds_change)} good={!cost} />
+      </div>
+      {firstLine(mine.explanation) && <p className="headline">{firstLine(mine.explanation)}</p>}
+      {full && <TradeResultView result={result} league={league} />}
+      <div className="pick-foot">
+        <button className="btn ghost small" onClick={() => setFull(!full)} aria-expanded={full}>
+          {full ? "Hide full breakdown" : "Full breakdown"}
+        </button>
+        <span className="deal-actions">
+          {!full && <ShareButton result={result} small />}
+          <button className="btn small" onClick={onOpen}>Open in builder →</button>
+        </span>
+      </div>
+    </MoveRow>
+  );
+}

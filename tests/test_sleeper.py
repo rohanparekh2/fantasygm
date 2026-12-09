@@ -307,3 +307,24 @@ def test_unmodeled_scoring_rules_are_listed():
     assert not any("IDP" in n for n in notes)  # no defensive-player slots in this league
     assert any("IDP" in n for n in unmodeled_rules(scoring, ["QB", "DL", "LB"]))
     assert unmodeled_rules({"rec": 0.5, "pass_td": 4, "fgm_50p": 5, "pts_allow_7_13": 4}) == []
+
+
+def test_trade_deadline_week(monkeypatch, tmp_path):
+    def get(self, path):
+        if path.startswith("league/L1/matchups/"):
+            return week_entries(int(path.rsplit("/", 1)[1]))
+        return ROUTES[path]
+
+    monkeypatch.setitem(LEAGUE["settings"], "trade_deadline", 2)  # trades allowed through week 2
+    monkeypatch.setattr(SleeperAdapter, "get", get)
+    monkeypatch.setattr(SleeperAdapter, "all_players", lambda self: PLAYERS)
+    monkeypatch.setattr(NflProjections, "load", lambda self: fake_nfl())
+    league = SleeperAdapter("user2", cache_dir=tmp_path).load_league("L1", Sport.FOOTBALL)
+    assert league.rules.trade_deadline_week == 2
+    assert league.rules.trades_closed(league.current_week)  # week 4 now
+    assert not league.rules.trades_closed(2)
+
+
+def test_no_trade_deadline(sleeper_league):
+    league, _ = sleeper_league
+    assert league.rules.trade_deadline_week is None and not league.rules.trades_closed(league.current_week)

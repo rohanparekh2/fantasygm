@@ -14,7 +14,7 @@ Canonical conventions adapters must normalize to:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, timezone
 from enum import Enum
 
 StatLine = dict[str, float]
@@ -121,6 +121,14 @@ class LeagueRules:
     # "today" leagues), 1 if from tomorrow (Yahoo's default for daily leagues).
     add_delay_days: int = 0
     recent_adds: dict[str, list[tuple[str, date]]] = field(default_factory=dict)  # team -> (player id, day)
+    # When trades lock: a moment (ESPN, Yahoo), or the last week trades are allowed (Sleeper).
+    trade_deadline: datetime | None = None
+    trade_deadline_week: int | None = None
+
+    def trades_closed(self, current_week: int, now: datetime | None = None) -> bool:
+        if self.trade_deadline is not None and (now or datetime.now(timezone.utc)) >= self.trade_deadline:
+            return True
+        return self.trade_deadline_week is not None and current_week > self.trade_deadline_week
 
     def adds_left(self, team_id: str) -> int | None:
         """Pickups the team can still make this week (None: unlimited)."""

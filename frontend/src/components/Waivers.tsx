@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type AddDropResult, type Job, type League, type Player } from "../api";
-import { pct, pts, signed, stat } from "../format";
+import { pct, stat } from "../format";
 import { useAsync } from "../hooks";
 import { ProfileChange } from "./charts";
 import { ErrorCard, Loading, PlayerName, Section } from "./common";
 import { ImpactCard } from "./TradeResult";
-import { Progress, Stat } from "./TradeFinder";
+import { PickupRow } from "./MoveRows";
+import { Progress } from "./TradeFinder";
 
 export interface PickupsState {
   me: string;
@@ -91,23 +92,14 @@ function BestPickups({ league, me, state, setState, onOpen }: {
       {!job && <div className="empty">Search the waiver wire for moves that raise your odds.</div>}
       {found && found.length === 0 && <div className="empty">No free agent would raise your odds. Your roster is in good shape.</div>}
       {found && found.length > 0 && (
-        <ol className="pickups">
+        <ul className="pick-list">
           {found.map((s, i) => (
-            <li key={s.add.id} className="pickup">
-              <div className="rank">{i + 1}</div>
-              <div className="pickup-move">
-                <div><span className="tag good">Add</span> <PlayerName player={s.add} /></div>
-                <div><span className="tag weak">Drop</span> {s.drop && <PlayerName player={s.drop} />}</div>
-              </div>
-              <div className="suggestion-stats">
-                <Stat label="Title odds" value={pts(s.impact.title_odds_change)} good={s.impact.title_odds_change >= 0} />
-                <Stat label="Playoff odds" value={pts(s.impact.playoff_odds_change)} good={s.impact.playoff_odds_change >= 0} />
-                <Stat label={`Proj. ${league.wins_label}`} value={signed(s.impact.expected_wins_change)} good={s.impact.expected_wins_change >= 0} />
-              </div>
-              <button className="btn small" onClick={() => onOpen(s.add.id, s.drop!.id)}>Details</button>
-            </li>
+            <PickupRow key={s.add.id} rank={i + 1} s={s} league={league} onOpen={() => onOpen(s.add.id, s.drop!.id)} />
           ))}
-        </ol>
+        </ul>
+      )}
+      {found && found.length > 0 && (
+        <p className="muted small pick-hint">Ranked by title odds, plus a share of playoff odds. Click a move for the details.</p>
       )}
     </Section>
   );
@@ -163,7 +155,7 @@ function Evaluator({ league, me, add, drop, onChange }: {
           <div className="col-head"><span className="side-label">Drop from your roster</span></div>
           {mine.error ? <ErrorCard error={mine.error} /> : !mine.data ? <Loading label="Loading your roster…" /> : (
             <ul className="picker-list">
-              {[...mine.data.players].reverse().map((p) => (
+              {[...mine.data.players].reverse().filter((p) => !p.injured_slot).map((p) => (
                 <li key={p.id}>
                   <label className={`pick ${drop === p.id ? "on" : ""}`}>
                     <input type="radio" name="drop" checked={drop === p.id} onChange={() => onChange({ drop: p.id })} />

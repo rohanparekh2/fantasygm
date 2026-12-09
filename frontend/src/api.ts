@@ -56,6 +56,10 @@ export interface League {
   updates: PlayerUpdate[];
   /** Scoring rules the league uses that the projections leave out. */
   scoring_notes: string[];
+  /** When trades lock (ESPN, Yahoo), or the last week they're allowed (Sleeper). */
+  trade_deadline: string | null;
+  trade_deadline_week: number | null;
+  trades_closed: boolean;
 }
 
 /** A player's injury status or pro team changed between two loads of the league. */
@@ -91,6 +95,8 @@ export interface Player {
   pro_team: string | null;
   injury_status: string | null;
   out_until_week: number | null;
+  /** In an IR slot: can't be dropped for a pickup. */
+  injured_slot: boolean;
   value: number;
   stats: Record<string, number>;
 }
@@ -183,6 +189,10 @@ export interface StreamOption {
   reasons: string[];
   /** The main reason, in one line. */
   headline: string;
+  /** Football: the weeks ahead, week by week. */
+  schedule: ScheduleWeek[];
+  /** Basketball: the week day by day, when the schedule is known. */
+  days: StreamDay[];
 }
 
 export interface StreamPlan {
@@ -202,6 +212,33 @@ export interface LineupPick {
   slot: string;
   player: Player;
   projection: number;
+}
+
+export interface PlayerWeek {
+  opponent: string | null; // null on a bye
+  points: number | null; // null when he doesn't play
+  usual: number | null; // his typical week
+  starts: boolean;
+}
+
+/** counts: a game in the lineup; bench: a game but no lineup spot; off: no game;
+ * away: a game, but not on your team that day; past: the day is over. */
+export type DayState = "counts" | "bench" | "off" | "away" | "past";
+
+export interface StreamDay {
+  day: string;
+  add: DayState;
+  drop: DayState;
+}
+
+export interface ScheduleWeek {
+  week: number;
+  round_name: string | null;
+  counts: boolean; // false: your bye, or out of the playoffs by then
+  worth: number;
+  win_change: number | null;
+  add: PlayerWeek;
+  drop: PlayerWeek;
 }
 
 export interface LineupSwap {
@@ -336,7 +373,7 @@ export const api = {
   team: (key: string, teamId: string) => request<TeamDetail>(`/leagues/${key}/teams/${teamId}`),
   evaluate: (key: string, body: { me: string; partner: string; give: string[]; get: string[] }) =>
     post<TradeResult>(`/leagues/${key}/evaluate`, body),
-  search: (key: string, body: { me: string; partner: string | null; max_players: number }) =>
+  search: (key: string, body: { me: string; partner: string | null; max_players: number; protect_partner_title: boolean }) =>
     post<{ job_id: string }>(`/leagues/${key}/search`, body),
   job: <R,>(id: string) => request<Job<R>>(`/jobs/${id}`),
   matchup: (key: string, team: string) => request<{ matchup: Matchup | null; reason: string | null }>(`/leagues/${key}/matchup?team=${team}`),

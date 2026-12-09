@@ -14,3 +14,12 @@ export const stat = (key: string, v: number | undefined) =>
 
 /** Threshold below which a change is shown as no change. */
 export const NOISE = 0.0005;
+
+/** "The deadline was Dec 2." for a league whose trades have closed. */
+export function tradeDeadline(league: { trade_deadline: string | null; trade_deadline_week: number | null }) {
+  if (league.trade_deadline) {
+    const d = new Date(league.trade_deadline);
+    return `The deadline was ${d.toLocaleDateString(undefined, { month: "short", day: "numeric" })}.`;
+  }
+  return league.trade_deadline_week ? `The deadline was week ${league.trade_deadline_week}.` : "";
+}

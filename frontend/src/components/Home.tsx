@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
-import { api, type League, type PlayerUpdate } from "../api";
-import { pct, pts, record } from "../format";
+import { api, type League, type LineupSwap, type PlayerUpdate } from "../api";
+import { pct, pts, record, tradeDeadline } from "../format";
 import { useShared, type Tab } from "../hooks";
 
 import { useMatchup, useStartSit, useStreams } from "./ThisWeek";
@@ -70,7 +70,7 @@ export function Home({ league, me, finder, go, children }: Props) {
             state={lineup.error ? "error" : !lineup.data ? "loading" : lineup.data.changes.length > 0 ? "todo" : "done"}>
             {lineup.error ? "Couldn't check your lineup." : !lineup.data ? "Checking every lineup…" :
               lineup.data.changes.length > 0
-                ? <>{lineup.data.changes.length} change{lineup.data.changes.length === 1 ? "" : "s"}: {lineup.data.changes[0].reason || `start ${lineup.data.changes[0].start.name} over ${lineup.data.changes[0].sit.name}`}</>
+                ? <>{lineup.data.changes.length} change{lineup.data.changes.length === 1 ? "" : "s"}: {swapLine(lineup.data.changes[0])}{lineup.data.changes.length > 1 && <span className="muted"> · and {lineup.data.changes.length - 1} more</span>}</>
                 : lineup.data.note && lineup.data.lineup.length === 0 && lineup.data.days.length === 0
                   ? lineup.data.note : "Your lineup is already the best one."}
           </Todo>
@@ -87,10 +87,16 @@ export function Home({ league, me, finder, go, children }: Props) {
               ) : streams.data.note ?? "No pickup is worth making right now."}
           </Todo>
 
-          <Todo icon="3" title="Look for a trade" onClick={() => go("finder")} action="Trades"
-            state={finderState(finder, me)}>
-            {finderLine(finder, me)}
-          </Todo>
+          {league.trades_closed ? (
+            <Todo icon="–" title="Look for a trade" onClick={() => go("finder")} action="Trades" state="idle">
+              <span className="muted">Trades are closed. {tradeDeadline(league)}</span>
+            </Todo>
+          ) : (
+            <Todo icon="3" title="Look for a trade" onClick={() => go("finder")} action="Trades"
+              state={finderState(finder, me)}>
+              {finderLine(finder, me)}
+            </Todo>
+          )}
         </ol>
       </section>
 
@@ -132,6 +138,11 @@ function finderLine(f: FinderState | null, me: string): ReactNode {
   if (!best) return "No trade found that helps you without hurting them.";
   const names = (ps: { name: string }[]) => ps.map((p) => p.name).join(" + ");
   return <><b>Give {names(best.give)}, get {names(best.get)}</b> <span className="muted">from {best.partner_name} · {pts(best.mine.title_odds_change)} title odds</span></>;
+}
+
+function swapLine(s: LineupSwap) {
+  const day = s.day ? new Date(`${s.day}T12:00:00`).toLocaleDateString(undefined, { weekday: "short" }) + ": " : "";
+  return `${day}start ${s.start.name} over ${s.sit.name}`;
 }
 
 function Skeleton() {

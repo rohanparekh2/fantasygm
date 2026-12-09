@@ -288,6 +288,9 @@ class SleeperAdapter(PlatformAdapter):
                  for tr in self.get(f"league/{league_id}/transactions/{w}") or []])
         except Exception as e:  # recent pickups only mark streaming spots
             log.warning("Couldn't read Sleeper transactions: %s", e)
+        deadline = settings.get("trade_deadline")  # the last week trades are allowed; 99 means none
+        if isinstance(deadline, int) and 0 < deadline < 99:
+            league.rules.trade_deadline_week = deadline
         if current_week >= playoff_start and winners:
             league.playoff_seeds = playoff_seeds(winners, records, points_for)
             league.eliminated = eliminated

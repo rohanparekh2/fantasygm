@@ -4,7 +4,7 @@ import pytest
 
 from fantasygm.data.static import StaticBasketballProjections
 from fantasygm.engine import execute_trade, find_trades, screen_trades
-from fantasygm.engine.search import _drop_padded
+from fantasygm.engine.search import PER_TARGET, _drop_padded
 from fantasygm.fake import fake_basketball_league, fake_football_league
 from fantasygm.models import Player, Sport, Team, Trade
 from fantasygm.sports import BasketballModule, FootballModule
@@ -100,3 +100,75 @@ def test_dropped_players_are_not_picked_up_by_the_other_side():
     assert len(adj[a.id].dropped) == 1 and adj[b.id].added == ()
     assert len(after.team(b.id).roster) == len(b.roster) - 1  # plays short rather than claim a fresh drop
     assert adj[a.id].dropped[0] in after.free_agents
+
+
+class CountingLock:
+    def __init__(self):
+        self.entered = self.held = 0
+
+    def __enter__(self):
+        assert not self.held  # never nested: let go between trades
+        self.entered += 1
+        self.held = 1
+
+    def __exit__(self, *exc):
+        self.held = 0
+
+
+def test_search_takes_the_lock_a_trade_at_a_time():
+    league, proj = fake_football_league(seed=7)
+    sport = FootballModule(proj)
+    lock = CountingLock()
+    progress = []
+    find_trades(league, sport, "t0", n_sims=200, shortlist=6, top_k=3, lock=lock,
+                progress=lambda i, n: progress.append(n))
+    # Screening, the baseline, then one turn per shortlisted trade.
+    assert lock.entered == 2 + (progress[-1] if progress else 0)
+
+
+def test_shortlist_varies_what_i_get(monkeypatch):
+    import fantasygm.engine.search as search
+
+    league, proj = fake_football_league(seed=7)
+    sport = FootballModule(proj)
+    simulated = []
+    real = search.evaluate_trade
+
+    def spy(league, sport, trade, *a, **k):
+        simulated.append(frozenset(m.player_id for m in trade.moves if m.to_team == "t0"))
+        return real(league, sport, trade, *a, **k)
+
+    monkeypatch.setattr(search, "evaluate_trade", spy)
+    find_trades(league, sport, "t0", n_sims=200, shortlist=12, top_k=3)
+    assert simulated
+    assert max(simulated.count(t) for t in simulated) <= PER_TARGET
+
+
+def test_tiny_gains_are_not_suggested():
+    league, proj = fake_football_league(seed=7)
+    sport = FootballModule(proj)
+    found = find_trades(league, sport, "t0", n_sims=300, shortlist=12, top_k=5, min_score=0.0)
+    assert found
+    floor = sorted(s.score for s in found)[len(found) // 2]
+    kept = find_trades(league, sport, "t0", n_sims=300, shortlist=12, top_k=5, min_score=floor)
+    assert kept and all(s.score >= floor for s in kept)
+    assert len(kept) < len(found) or min(s.score for s in found) >= floor
+
+
+def test_partner_title_odds_can_be_protected():
+    league, proj = fake_football_league(seed=7)
+    sport = FootballModule(proj)
+    loose = find_trades(league, sport, "t0", n_sims=300, shortlist=12, top_k=10)
+    strict = find_trades(league, sport, "t0", n_sims=300, shortlist=12, top_k=10, protect_partner_title=True)
+    assert all(s.partner.title_odds_change >= 0 for s in strict)
+    assert {s.trade for s in strict} <= {s.trade for s in loose} or len(strict) <= len(loose)
+    assert all(s.partner.expected_wins_change >= 0 for s in loose)  # projections still protect them
+
+
+def test_one_suggestion_per_set_of_players_i_get():
+    league, proj = fake_football_league(seed=7)
+    sport = FootballModule(proj)
+    found = find_trades(league, sport, "t0", n_sims=300, shortlist=12, top_k=10)
+    targets = [frozenset(m.player_id for m in s.trade.moves if m.to_team == "t0") for s in found]
+    assert len(targets) == len(set(targets))
+    assert [s.score for s in found] == sorted((s.score for s in found), reverse=True)

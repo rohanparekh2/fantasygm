@@ -24,6 +24,7 @@ def player(p: Player, sport: SportModule, league: League) -> dict:
         "pro_team": p.pro_team,
         "injury_status": p.injury_status,
         "out_until_week": p.out_until_week,
+        "injured_slot": p.injured_slot,
         "value": r(sport.player_value(p, league), 2),
         "stats": {k: r(v, 3) for k, v in sport.display_stats(p, league).items()},
     }
@@ -49,6 +50,9 @@ def league_summary(key: str, league: League, demo: bool, loaded_at: float = 0.0,
         "regular_season_weeks": league.regular_season_weeks,
         "playoff_teams": league.playoff_teams,
         "scoring_notes": list(league.scoring_notes),
+        "trade_deadline": league.rules.trade_deadline.isoformat() if league.rules.trade_deadline else None,
+        "trade_deadline_week": league.rules.trade_deadline_week,
+        "trades_closed": league.rules.trades_closed(league.current_week),
         "scoring_type": league.scoring.scoring_type.value,
         "categories": cats,
         "wins_label": "category wins" if cats and league.scoring.scoring_type is ScoringType.H2H_CATEGORIES else "wins",
@@ -139,16 +143,21 @@ def trade_result(
     }
 
 
-def matchup(m: MatchupOutlook, league: League) -> dict:
-    rnd = league.playoff_round(m.week)
+def round_name(league: League, week: int) -> str | None:
+    """The playoff round a week is, by name; None in the regular season."""
+    rnd = league.playoff_round(week)
+    if rnd is None:
+        return None
     rounds = (league.playoff_teams - 1).bit_length()
+    return "Championship" if rnd == rounds else "Semifinals" if rnd == rounds - 1 else f"Round {rnd}"
+
+
+def matchup(m: MatchupOutlook, league: League) -> dict:
     return {
         "week": m.week,
         "kind": m.kind,
-        "round": rnd,
-        "round_name": None if rnd is None else (
-            "Championship" if rnd == rounds else "Semifinals" if rnd == rounds - 1 else f"Round {rnd}"
-        ),
+        "round": league.playoff_round(m.week),
+        "round_name": round_name(league, m.week),
         "opponent_id": m.opponent_id,
         "opponent_name": league.team(m.opponent_id).name,
         "n_sims": m.n_sims,
@@ -185,6 +194,17 @@ def stream(o: StreamOption, sport: SportModule, league: League) -> dict:
         "score": r(o.total, 6),
         "headline": o.headline,
         "reasons": list(o.reasons),
+        "schedule": [
+            {
+                "week": s.week, "round_name": round_name(league, s.week), "counts": s.counts, "worth": r(s.worth),
+                "win_change": None if s.win_change is None else r(s.win_change),
+                **{side: {"opponent": pw.opponent, "points": None if pw.points is None else round(pw.points, 1),
+                          "usual": None if pw.usual is None else round(pw.usual, 1), "starts": pw.starts}
+                   for side, pw in (("add", s.add), ("drop", s.drop))},
+            }
+            for s in o.schedule
+        ],
+        "days": [{"day": d.day.isoformat(), "add": d.add, "drop": d.drop} for d in o.days],
     }
 
 

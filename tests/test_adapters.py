@@ -245,3 +245,21 @@ def test_espn_nba_points_expand_misses():
              {"statId": 9, "points": -1}, {"statId": 37, "points": 3}]
     points, unmapped = nba_points(items, names)
     assert points == {"FGM": 3.0, "FGA": -1.0, "TO": -2.0, "DD": 3.0} and unmapped == ["PF"]
+
+
+def test_trade_deadlines():
+    from datetime import datetime, timezone
+
+    from fantasygm.adapters.espn import parse_rules as espn_rules
+    from fantasygm.adapters.yahoo import _trade_deadline
+
+    rules = espn_rules({"settings": {"tradeSettings": {"deadlineDate": 1796230800000}}}, 14)
+    assert rules.trade_deadline == datetime(2026, 12, 2, 17, tzinfo=timezone.utc)
+    assert rules.trades_closed(14, now=datetime(2026, 12, 8, tzinfo=timezone.utc))
+    assert not rules.trades_closed(14, now=datetime(2026, 12, 1, tzinfo=timezone.utc))
+    assert espn_rules({"settings": {"tradeSettings": {"deadlineDate": 0}}}, 14).trade_deadline is None
+    assert espn_rules({}, 14).trade_deadline is None
+
+    # Yahoo's date is the last day trades are allowed.
+    assert _trade_deadline("2027-03-05") == datetime(2027, 3, 5, 23, 59, 59, tzinfo=timezone.utc)
+    assert _trade_deadline(None) is None and _trade_deadline("") is None

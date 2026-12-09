@@ -67,6 +67,24 @@ def test_stream_timing_keeps_the_dropped_players_games():
     assert plan.plan == [best]
 
 
+def test_basketball_pickups_come_with_a_day_by_day_strip():
+    league, sport, drop, fa = _bball()
+    best = stream_plan(league, sport, "t0", n_sims=1000, today=MON).options[0]
+    days = {d.day: d for d in best.days}
+    assert len(days) == 7 and min(days) == MON
+    # Each player's games that count match the move's numbers, and fall on his side of the move.
+    assert sum(d.drop == "counts" for d in best.days) == best.drop_games
+    assert sum(d.add == "counts" for d in best.days) == best.games_left
+    assert all(d.day < best.start for d in best.days if d.drop == "counts")
+    assert all(d.day >= best.start for d in best.days if d.add == "counts")
+    # Games on the wrong side of the move aren't his team's.
+    for d in best.days:
+        if d.day < best.start:
+            assert d.add in ("off", "away")
+        else:
+            assert d.drop in ("off", "away")
+
+
 def test_pickups_play_from_the_next_day_when_the_league_says_so():
     league, sport, drop, fa = _bball()
     league.rules = LeagueRules(add_delay_days=1)
@@ -116,6 +134,21 @@ def test_football_lookahead_covers_a_bye():
     weeks = dict(o.weeks)
     assert list(weeks) == [10, 11, 12] and weeks[11] > 0.02 and abs(weeks[10]) < 0.02
     assert any("Week 11" in r and "empty K" in r for r in o.reasons)
+
+
+def test_football_pickups_come_with_a_week_by_week_schedule():
+    league, sport, k, fa_k = _football()
+    o = next(o for o in stream_plan(league, sport, "t0", n_sims=1000).options if o.add == fa_k)
+    by_week = {s.week: s for s in o.schedule}
+    assert list(by_week) == [10, 11, 12] and all(s.counts for s in o.schedule)
+    bye = by_week[11]  # your kicker's bye: the pickup fills the empty K spot
+    assert bye.add.starts and bye.add.points and bye.win_change == dict(o.weeks)[11]
+    assert sport.week_points(k, 11, league) is None
+    for s in o.schedule:
+        for p, pw in ((o.add, s.add), (o.drop, s.drop)):
+            assert pw.points == sport.week_points(p, s.week, league)
+            assert pw.usual == pytest.approx(sport.projections.weekly_stats[p.id]["FPTS"])
+            assert pw.opponent == sport.projections.opponent(p.pro_team, s.week)
 
 
 def test_football_games_already_over_dont_count():

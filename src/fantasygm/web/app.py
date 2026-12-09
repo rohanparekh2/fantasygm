@@ -48,6 +48,8 @@ class SearchRequest(BaseModel):
     max_players: int = Field(2, ge=1, le=3)
     top: int = Field(8, ge=1, le=25)
     sims: int = Field(2000, ge=100, le=10000)
+    # Only deals that don't lower the partner's title odds (off: their projected points are the bar).
+    protect_partner_title: bool = False
 
 
 class AddDropRequest(BaseModel):
@@ -263,21 +265,23 @@ def create_app(store: Store | None = None) -> FastAPI:
             check_team(ll, body.partner)
 
         def work(job: Job) -> dict:
+            league, sport = ll.league, ll.sport
+            job.stage = "baseline"
+            baseline, cache = ll.baseline(body.sims)
+            job.stage = "screening"
+
+            def progress(i: int, n: int) -> None:
+                job.stage, job.progress, job.total = "simulating", i, n
+
+            # Takes the league's lock a trade at a time, so the rest of the app stays responsive.
+            suggestions = find_trades(
+                league, sport, body.me, max_players_per_side=body.max_players,
+                partner_ids=[body.partner] if body.partner else None, top_k=body.top,
+                n_sims=body.sims, progress=progress, baseline=baseline, cache=cache, lock=ll.lock,
+                protect_partner_title=body.protect_partner_title,
+            )
+            job.stage = "done"
             with ll.lock:
-                league, sport = ll.league, ll.sport
-                job.stage = "baseline"
-                baseline, cache = ll.baseline(body.sims)
-                job.stage = "screening"
-
-                def progress(i: int, n: int) -> None:
-                    job.stage, job.progress, job.total = "simulating", i, n
-
-                suggestions = find_trades(
-                    league, sport, body.me, max_players_per_side=body.max_players,
-                    partner_ids=[body.partner] if body.partner else None, top_k=body.top,
-                    n_sims=body.sims, progress=progress, baseline=baseline, cache=cache,
-                )
-                job.stage = "done"
                 return {
                     "suggestions": [
                         with_card(ll, serialize.trade_result(

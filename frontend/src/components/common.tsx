@@ -105,3 +105,13 @@ export function Section({ title, sub, actions, children }: { title: string; sub?
     </section>
   );
 }
+
+/** A change with an arrow: "▲ +3.5 pts" over its label. */
+export function Stat({ label, value, good }: { label: string; value: string; good: boolean }) {
+  return (
+    <div className="mini-stat">
+      <div className={`mini-value ${good ? "up" : "down"}`}><span aria-hidden>{good ? "▲" : "▼"}</span> {value}</div>
+      <div className="mini-label">{label}</div>
+    </div>
+  );
+}

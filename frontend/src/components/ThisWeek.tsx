@@ -1,8 +1,9 @@
-import { api, type League, type LineupSwap, type Matchup, type StartSit, type StatOdds, type StreamOption, type StreamPlan } from "../api";
-import { pct, pts, signed } from "../format";
+import { api, type League, type LineupSwap, type Matchup, type StartSit, type StatOdds } from "../api";
+import { pct, signed } from "../format";
 import { useShared } from "../hooks";
 import { Meter } from "./charts";
 import { ErrorCard, Loading, PlayerName, Section } from "./common";
+import { PickupList } from "./PickupList";
 
 // This week, split in two views: Lineup (the matchup and start/sit) and Pickups (streams).
 // Home shows the same data, so requests are shared (useShared) rather than repeated.
@@ -84,8 +85,7 @@ export function PickupsView({ league, me, onSeasonImpact }: {
       {streams.error ? <ErrorCard error={streams.error} retry={streams.reload} /> : !streams.data ? (
         <Loading label="Trying every free agent in your lineup…" />
       ) : (
-        <Streams p={streams.data} categories={categories} regularWeeks={league.regular_season_weeks}
-          onSeasonImpact={onSeasonImpact} />
+        <PickupList p={streams.data} categories={categories} onSeasonImpact={onSeasonImpact} />
       )}
     </Section>
   );
@@ -243,119 +243,4 @@ function Lineup({ s, categories }: { s: StartSit; categories: boolean }) {
 
 function SwapLine({ c }: { c: LineupSwap }) {
   return <>{c.reason || `Start ${c.start.name} over ${c.sit.name}`}</>;
-}
-
-function Streams({ p, categories, regularWeeks, onSeasonImpact }: {
-  p: StreamPlan; categories: boolean; regularWeeks: number; onSeasonImpact: (add: string, drop: string) => void;
-}) {
-  const inPlan = new Set(p.plan.map((o) => o.add.id));
-  return (
-    <>
-      <div className="muted small stream-rules">
-        {p.adds_left !== null ? <><strong>{p.adds_left} pickups left</strong> · {p.rules}</> : <>Pickups: {p.rules}</>}
-      </div>
-      {p.objective === "title" && p.stakes.length > 0 && (
-        <div className="stakes" aria-label="What winning each week is worth">
-          <span className="tile-label">Ranked by title odds. A win is worth</span>
-          {p.stakes.map((s) => (
-            <span key={s.week} className={`stake ${s.worth < 0.002 ? "quiet" : ""}`}>
-              Wk {s.week}{s.week > regularWeeks ? " (playoffs)" : ""}: <b>{titlePts(s.worth).slice(1)}</b>
-            </span>
-          ))}
-        </div>
-      )}
-      {p.note && p.options.length === 0 ? (
-        <div className="empty">{p.note}</div>
-      ) : (
-        <>
-          {p.plan.length > 0 && (
-            <div className="stream-plan">
-              <div className="tile-label">The plan{p.plan.length > 1 ? `: ${p.plan.length} moves` : ""}</div>
-              <ol>
-                {p.plan.map((o) => <li key={o.add.id}>{o.reasons[0]}</li>)}
-              </ol>
-            </div>
-          )}
-          <ul className="streams">
-            {p.options.map((o) => (
-              <StreamRow key={o.add.id} o={o} categories={categories} planned={inPlan.has(o.add.id)} regularWeeks={regularWeeks}
-                title={p.objective === "title"}
-                onSeasonImpact={() => onSeasonImpact(o.add.id, o.drop.id)} />
-            ))}
-          </ul>
-        </>
-      )}
-    </>
-  );
-}
-
-function when(o: StreamOption) {
-  if (!o.move_on) return null;
-  return new Date(`${o.move_on}T12:00:00`).toLocaleDateString(undefined, { weekday: "short" });
-}
-
-function StreamRow({ o, categories, planned, regularWeeks, title, onSeasonImpact }: {
-  o: StreamOption; categories: boolean; planned: boolean; regularWeeks: number; title: boolean; onSeasonImpact: () => void;
-}) {
-  return (
-    <li className="stream">
-      <div className="stream-move">
-        <div>
-          <span className="tag good">Add</span> <PlayerName player={o.add} />
-          {o.games_left !== null && <span className="games">{o.games_left} game{o.games_left === 1 ? "" : "s"} that count</span>}
-          {when(o) && <span className="games">move {when(o)}</span>}
-          {planned && <span className="tag good">In the plan</span>}
-        </div>
-        <div>
-          <span className="tag weak">Drop</span> <PlayerName player={o.drop} />
-        </div>
-      </div>
-      <div className="stream-effect">
-        {categories ? (
-          <div className="mini-value up"><span aria-hidden>▲</span> {signed(o.expected_wins_change, 2)} categories</div>
-        ) : title ? (
-          <div className="mini-value up"><span aria-hidden>▲</span> {titlePts(o.score)}</div>
-        ) : (
-          <div className="mini-value up"><span aria-hidden>▲</span> {pts(o.weeks.length > 1 ? o.score : o.win_change)}</div>
-        )}
-        <div className="mini-label">
-          {categories ? "expected this week"
-            : title ? `title odds, ${o.weeks.length > 1 ? weekSpan(o, regularWeeks) : `week ${o.weeks[0].week}`}`
-            : o.weeks.length > 1 ? `chance to win, ${weekSpan(o, regularWeeks)}` : "chance to win this week"}
-        </div>
-        {o.stat_changes.length > 0 && categories && (
-          <div className="flips">
-            {o.stat_changes.slice(0, 3).map((c) => (
-              <span key={c.stat} className={`flip ${c.after > c.before ? "up" : "down"}`}>
-                {c.stat} {pct(c.before, 0)} → {pct(c.after, 0)}
-                {c.before < 0.5 !== c.after < 0.5 && <strong> flips</strong>}
-              </span>
-            ))}
-          </div>
-        )}
-        {o.headline && !categories && <div className="headline">{o.headline}</div>}
-        <details className="why">
-          <summary>Why?</summary>
-          <ul className="reasons">
-            {o.reasons.map((r) => <li key={r}>{r}</li>)}
-          </ul>
-        </details>
-      </div>
-      <button className="btn ghost small" onClick={onSeasonImpact}>Season impact</button>
-    </li>
-  );
-}
-
-/** "weeks 14–16 (incl. playoffs)", or "weeks 14, 16" when a bye week is skipped. */
-function weekSpan(o: StreamOption, regularWeeks: number) {
-  const ws = o.weeks.map((w) => w.week);
-  const runs = ws.every((w, i) => i === 0 || w === ws[i - 1] + 1);
-  const span = runs ? `weeks ${ws[0]}–${ws[ws.length - 1]}` : `weeks ${ws.join(", ")}`;
-  return ws.some((w) => w > regularWeeks) ? `${span} (incl. playoffs)` : span;
-}
-
-/** Title odds in percentage points, with a second decimal when small: "+0.04 pts", "+1.3 pts". */
-function titlePts(x: number) {
-  const v = x * 100;
-  return `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(Math.abs(v) < 0.1 ? 2 : 1)} pts`;
 }

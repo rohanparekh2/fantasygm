@@ -77,6 +77,18 @@ def test_search_job(client):
     assert all(s["theirs"]["expected_wins_change"] >= 0 for s in suggestions)
 
 
+def test_search_can_protect_partner_title_odds(client):
+    body = {"me": "t0", "sims": 300, "top": 5, "protect_partner_title": True}
+    job = client.post("/api/leagues/demo-football/search", json=body).json()
+    for _ in range(300):
+        status = client.get(f"/api/jobs/{job['job_id']}").json()
+        if status["status"] != "running":
+            break
+        time.sleep(0.1)
+    assert status["status"] == "done", status["error"]
+    assert all(s["theirs"]["title_odds_change"] >= 0 for s in status["result"]["suggestions"])
+
+
 def test_yahoo_login_without_credentials(client):
     assert client.get("/api/auth/yahoo").json() == {"configured": False, "authorized": False, "url": None}
     assert client.post("/api/auth/yahoo", json={"code": "abc"}).status_code == 400

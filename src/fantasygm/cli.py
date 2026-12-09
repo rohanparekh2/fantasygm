@@ -291,10 +291,12 @@ def cmd_suggest(args, league: League, sport: SportModule) -> None:
     suggestions = find_trades(
         league, sport, me.id, max_players_per_side=args.max_players, partner_ids=partner_ids,
         top_k=args.top, n_sims=args.sims, seed=args.seed, progress=progress,
+        protect_partner_title=args.protect_partner_title,
     )
     print(file=sys.stderr)
     if not suggestions:
-        print("No trades found that help you without hurting the other team. Try --max-players 3 or more --sims.")
+        print("No trades found that help you without hurting the other team's projections. "
+              "Try --max-players 3 or more --sims.")
         return
     for i, s in enumerate(suggestions, 1):
         print(f"\n{i}. {describe_trade(league, s.trade, me.id)}")
@@ -476,6 +478,8 @@ def main(argv: list[str] | None = None) -> None:
     ev.add_argument("--get", required=True, help="comma-separated players you receive")
     sg = sub.add_parser("suggest", parents=[common], help="search the league for trades")
     sg.add_argument("--max-players", type=int, default=2, help="most players per side (default 2)")
+    sg.add_argument("--protect-partner-title", action="store_true",
+                    help="only deals that don't lower the other team's title odds")
     sg.add_argument("--partner", help="only trade with this team")
     sg.add_argument("--top", type=int, default=5)
     sv = sub.add_parser("serve", help="run the web app")

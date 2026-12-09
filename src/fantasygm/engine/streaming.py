@@ -58,6 +58,39 @@ DAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
 
 @dataclass(frozen=True)
+class PlayerWeek:
+    """One player's week, for the pickup's schedule."""
+
+    opponent: str | None  # NFL opponent; None on a bye
+    points: float | None  # projected points; None if he doesn't play
+    usual: float | None  # his projection for a typical week, to grade the matchup against
+    starts: bool  # in the team's best lineup that week (the add after the move, the drop before it)
+
+
+@dataclass(frozen=True)
+class ScheduleWeek:
+    """A week ahead, for the pickup's schedule: both players' matchups and what the move does."""
+
+    week: int
+    counts: bool  # False: the team doesn't play it (a bye, or out of the playoffs by then)
+    worth: float  # what winning it is worth: title odds, or the chance the team plays it
+    win_change: float | None  # the move's change in the chance to win it
+    add: PlayerWeek
+    drop: PlayerWeek
+
+
+@dataclass(frozen=True)
+class StreamDay:
+    """A day of the week, for a basketball pickup's strip. Each player's day is one of: "counts" (a game
+    in the lineup), "bench" (a game, but no lineup spot), "off" (no game), "away" (a game, but he isn't
+    on the team that day: before the pickup, or after the drop) or "past" (the day is over)."""
+
+    day: date
+    add: str
+    drop: str
+
+
+@dataclass(frozen=True)
 class StreamOption:
     add: Player
     drop: Player
@@ -72,6 +105,8 @@ class StreamOption:
     total: float = 0.0  # what the options are ranked by
     reasons: tuple[str, ...] = ()  # the suggestion in words
     headline: str = ""  # the main reason, in one line
+    schedule: tuple[ScheduleWeek, ...] = ()  # football: the weeks ahead, week by week
+    days: tuple[StreamDay, ...] = ()  # basketball: the week day by day, when the schedule is known
 
     @property
     def score(self) -> float:
@@ -297,7 +332,8 @@ def _basketball_options(league: League, sport: BasketballModule, me: Team, drops
                          None if start is None else start - timedelta(days=league.rules.add_delay_days), kept,
                          total=exp_change if category_league else win - base_win)
         return replace(o, reasons=tuple(_basketball_reasons(o, counted.get(add.id, (0, None))[1], league)),
-                       headline=_basketball_headline(o, league))
+                       headline=_basketball_headline(o, league),
+                       days=_day_strip(o, counted, sport, league, span, now))
 
     pairs = []
     for add in league.free_agents:
@@ -332,6 +368,31 @@ def _basketball_options(league: League, sport: BasketballModule, me: Team, drops
     return out
 
 
+def _day_strip(o: StreamOption, counted: dict[str, tuple[int, list[date] | None]], sport: BasketballModule,
+               league: League, span: tuple[date, date] | None, now: date) -> tuple[StreamDay, ...]:
+    """The week day by day for both players, after the move (see StreamDay)."""
+    add_games, drop_games = sport.game_days_left(o.add, league), sport.game_days_left(o.drop, league)
+    if span is None or o.start is None or add_games is None or drop_games is None:
+        return ()
+    add_counts = set(counted.get(o.add.id, (0, None))[1] or ())
+    drop_counts = set(counted.get(o.drop.id, (0, None))[1] or ())
+
+    def state(day: date, games: list[date], counts: set[date], on_team: bool) -> str:
+        if day < now:
+            return "past"
+        if day not in games:
+            return "off"
+        if not on_team:
+            return "away"
+        return "counts" if day in counts else "bench"
+
+    days = [span[0] + timedelta(days=i) for i in range((span[1] - span[0]).days + 1)]
+    return tuple(
+        StreamDay(d, state(d, add_games, add_counts, d >= o.start), state(d, drop_games, drop_counts, d < o.start))
+        for d in days
+    )
+
+
 def _games(n: int | None) -> str:
     return f"{n} game{'' if n == 1 else 's'} that count{'s' if n == 1 else ''}"
 
@@ -346,7 +407,7 @@ def _basketball_reasons(o: StreamOption, days: list[date] | None, league: League
                    f"before then): {move}. {o.add.name} plays {when} ({games}).")
     elif o.start is not None:
         out.append(f"{_day(o.move_on)}: {move}. {o.add.name} plays {when} ({games}); "
-                   f"{o.drop.name} has no games left that count.")
+                   f"{o.drop.name} has no games before then.")
     else:
         out.append(f"Now: {move}. {o.add.name} has {games} left this week.")
     effect = (f"{o.expected_wins_change:+.2f} categories expected this week"
@@ -360,9 +421,11 @@ def _basketball_reasons(o: StreamOption, days: list[date] | None, league: League
 
 
 def _basketball_headline(o: StreamOption, league: League) -> str:
-    detail = _lines(o.stat_changes)
-    if detail:
-        return detail[0].upper() + detail[1:] + "."
+    """The one or two categories the pickup moves most; the full list is in the reasons."""
+    helps = sorted((c for c in o.stat_changes if c[2] > c[1]), key=lambda c: c[2] - c[1], reverse=True)
+    if helps:
+        top = " and ".join(f"{s} {b:.0%}→{a:.0%}" for s, b, a in helps[:2])
+        return f"Mostly helps {top}."
     if league.scoring.scoring_type is ScoringType.H2H_CATEGORIES:
         return f"{o.expected_wins_change:+.2f} categories expected this week."
     return f"{o.win_change * 100:+.0f} pts chance to win this week."
@@ -488,8 +551,30 @@ def _football_options(league: League, sport: FootballModule, me: Team, drops: li
         total = sum(c * a for c, a in zip(changes, alive))
         o = StreamOption(add, drop, None, changes[0], 0.0, [], weeks=tuple(zip(weeks, changes)), total=total)
         options.append(replace(o, reasons=tuple(_football_reasons(o, league, sport, me, team, stakes)),
-                               headline=_football_headline(o, league, sport, me, team, stakes)))
+                               headline=_football_headline(o, league, sport, me, team, stakes),
+                               schedule=_schedule(o, league, sport, me, team, stakes)))
     return options
+
+
+def _schedule(o: StreamOption, league: League, sport: FootballModule, me: Team, after: Team,
+              stakes: Stakes) -> tuple[ScheduleWeek, ...]:
+    """The lookahead weeks, including ones the team doesn't play, with each player's matchup."""
+    change = dict(o.weeks)
+
+    def player_week(p: Player, team: Team, week: int) -> PlayerWeek:
+        usual = (sport.projections.weekly_stats.get(p.id) or {}).get("FPTS")
+        return PlayerWeek(
+            opponent=sport.projections.opponent(p.pro_team, week),
+            points=sport.week_points(p, week, league),
+            usual=float(usual) if usual else None,
+            starts=p.id in {x.id for x, _ in sport.week_lineup(team, week, league)},
+        )
+
+    return tuple(
+        ScheduleWeek(w, w in stakes.weight, stakes.weight.get(w, 0.0), change.get(w),
+                     player_week(o.add, after, w), player_week(o.drop, me, w))
+        for w in sorted({*stakes.weight, *stakes.skipped})
+    )
 
 
 def _fits(league: League, sport: FootballModule, me: Team, add: Player, drop: Player, weeks: list[int]) -> bool:

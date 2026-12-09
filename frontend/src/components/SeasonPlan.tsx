@@ -2,9 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { api, type CategoryNeed, type CategoryPlan, type Fit, type Job, type League } from "../api";
 import { pct, pts, signed } from "../format";
 import { ErrorCard, PlayerName, Section } from "./common";
-import { ShareButton } from "./ShareCard";
-import { TradeSummary } from "./TradeResult";
-import { Progress, Stat } from "./TradeFinder";
+import { PickupRow, TradeRow } from "./MoveRows";
+import { Progress } from "./TradeFinder";
 
 export interface PlanState {
   me: string;
@@ -240,40 +239,26 @@ function Moves({ plan, league, onOpenTrade, onOpenPickup }: {
         <div className="empty">No pickup or trade from the screen raised your odds in the full simulation.</div>
       )}
       {plan.pickups.length > 0 && (
-        <ol className="pickups">
-          {plan.pickups.map((s, i) => (
-            <li key={s.add.id} className="pickup">
-              <div className="rank">{i + 1}</div>
-              <div className="pickup-move">
-                <div><span className="tag good">Add</span> <PlayerName player={s.add} /></div>
-                <div><span className="tag weak">Drop</span> {s.drop && <PlayerName player={s.drop} />}</div>
-              </div>
-              <div className="suggestion-stats">
-                <Stat label="Title odds" value={pts(s.impact.title_odds_change)} good={s.impact.title_odds_change >= 0} />
-                <Stat label="Playoff odds" value={pts(s.impact.playoff_odds_change)} good={s.impact.playoff_odds_change >= 0} />
-              </div>
-              <button className="btn small" onClick={() => onOpenPickup(s.add.id, s.drop!.id)}>Details</button>
-            </li>
-          ))}
-        </ol>
+        <div className="pick-group">
+          <h3 className="pick-group-title">Pickups</h3>
+          <ul className="pick-list">
+            {plan.pickups.map((s, i) => (
+              <PickupRow key={s.add.id} rank={i + 1} s={s} league={league} onOpen={() => onOpenPickup(s.add.id, s.drop!.id)} />
+            ))}
+          </ul>
+        </div>
       )}
-      {plan.trades.map((t, i) => (
-        <article key={i} className="card suggestion">
-          <div className="suggestion-head">
-            <div className="rank">{i + 1}</div>
-            <TradeSummary result={t} />
-            <div className="suggestion-stats">
-              <Stat label="Your title odds" value={pts(t.mine.title_odds_change)} good={t.mine.title_odds_change >= 0} />
-              <Stat label="Your playoff odds" value={pts(t.mine.playoff_odds_change)} good={t.mine.playoff_odds_change >= 0} />
-              <Stat label={`Their ${league.wins_label}`} value={signed(t.theirs.expected_wins_change)} good={t.theirs.expected_wins_change >= 0} />
-            </div>
-          </div>
-          <div className="suggestion-actions">
-            <button className="btn small" onClick={() => onOpenTrade(t.partner, t.give.map((p) => p.id), t.get.map((p) => p.id))}>Open in builder</button>
-            <ShareButton result={t} small />
-          </div>
-        </article>
-      ))}
+      {plan.trades.length > 0 && (
+        <div className="pick-group">
+          <h3 className="pick-group-title">Trades</h3>
+          <ul className="pick-list">
+            {plan.trades.map((t, i) => (
+              <TradeRow key={i} rank={i + 1} result={t} league={league}
+                onOpen={() => onOpenTrade(t.partner, t.give.map((p) => p.id), t.get.map((p) => p.id))} />
+            ))}
+          </ul>
+        </div>
+      )}
     </Section>
   );
 }

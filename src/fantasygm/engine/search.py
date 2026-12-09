@@ -7,12 +7,18 @@ Three stages, from cheap to expensive:
      strength (expected wins against the average opponent). Keep deals that
      raise my strength without lowering the partner's.
   3. Simulate the shortlist in full and keep trades where the partner's
-     simulated outlook doesn't get worse. Rank by my change in title odds
-     (plus a smaller weight on playoff odds).
+     expected wins don't drop (and, with protect_partner_title, nor their title
+     odds). Rank by my change in title odds (plus a smaller weight on playoff odds).
+
+Title odds are zero-sum among contenders, so late in a season nearly every deal
+that helps me costs a contending partner some. Managers judge trades by projected
+points, not title odds, so by default such deals are kept and their cost shown.
 """
 
 from __future__ import annotations
 
+import time
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from itertools import combinations
 from typing import Callable
@@ -23,6 +29,12 @@ from fantasygm.models import League, Player, Trade
 from fantasygm.sports.base import SportModule
 
 PLAYOFF_WEIGHT = 0.25
+# Smallest score worth suggesting. A trade simulated 2,000 times with the same draws as the baseline
+# still moves title odds by a few tenths of a point on noise alone (a handful of seasons flipping).
+MIN_SCORE = 0.005
+# Shortlisted deals that ask for the same players: the screen can't tell the throw-ins apart, so
+# simulating more than a couple of them spends the shortlist on near-copies.
+PER_TARGET = 2
 
 
 @dataclass(frozen=True)
@@ -30,6 +42,7 @@ class Candidate:
     trade: Trade
     my_strength_change: float
     partner_strength_change: float
+    give_value: float = 0.0  # what I send, by player value
 
 
 @dataclass(frozen=True)
@@ -100,9 +113,10 @@ def screen_trades(
                 mine = sport.strength(after.team(me.id), after, after_moments) - base_strength[me.id]
                 theirs = sport.strength(after.team(partner.id), after, after_moments) - base_strength[partner.id]
                 if mine > 0 and theirs >= 0:
-                    candidates.append(Candidate(trade, mine, theirs))
+                    candidates.append(Candidate(trade, mine, theirs, give_value))
 
-    candidates.sort(key=lambda c: c.my_strength_change, reverse=True)
+    # Best for me first; on a tie (throw-ins that don't start), the one that sends the least away.
+    candidates.sort(key=lambda c: (-c.my_strength_change, c.give_value))
     return candidates
 
 
@@ -115,54 +129,84 @@ def find_trades(
     partner_ids: list[str] | None = None,
     shortlist: int = 30,
     top_k: int = 10,
-    min_partner_title_change: float = 0.0,
+    protect_partner_title: bool = False,
+    min_score: float = MIN_SCORE,
     n_sims: int = 1000,
     seed: int = 0,
     progress: Callable[[int, int], None] | None = None,
     baseline: SeasonOutlook | None = None,
     cache: SampleCache | None = None,
+    lock: AbstractContextManager = nullcontext(),
 ) -> list[TradeSuggestion]:
-    """Find trades that raise my title odds while leaving the partner no worse off.
+    """Find trades that raise my title odds and that the partner would likely accept.
 
-    The partner must not lose expected wins (what a manager sees when judging
-    a trade) or title odds beyond `min_partner_title_change`. `progress(i, n)`
+    The partner must not lose projected lineup strength (in the screen) or
+    expected wins (simulated): what a manager sees when judging a trade. With
+    `protect_partner_title`, they must not lose title odds either. `progress(i, n)`
     is called as each shortlisted trade is simulated. Pass a `baseline` run
-    with its frozen `cache` (same n_sims and seed) to skip simulating it again.
+    with its frozen `cache` (same n_sims and seed) to skip simulating it again. `lock` is held
+    while screening and while simulating each trade, and let go in between, so other work on the
+    same league can run during a long search.
     """
-    candidates = screen_trades(
-        league, sport, my_team_id, max_players_per_side=max_players_per_side, partner_ids=partner_ids
-    )
-    # Keep the shortlist varied: at most a few deals per partner.
+    with lock:
+        candidates = screen_trades(
+            league, sport, my_team_id, max_players_per_side=max_players_per_side, partner_ids=partner_ids
+        )
+    # Keep the shortlist varied: at most a few deals per partner, and per set of players I'd get.
     per_partner: dict[str, int] = {}
+    per_target: dict[frozenset[str], int] = {}
     chosen: list[Candidate] = []
     for c in candidates:
         partner = next(t for t in c.trade.team_ids if t != my_team_id)
-        if per_partner.get(partner, 0) < max(3, shortlist // 4):
+        target = frozenset(m.player_id for m in c.trade.moves if m.to_team == my_team_id)
+        if per_partner.get(partner, 0) < max(3, shortlist // 4) and per_target.get(target, 0) < PER_TARGET:
             chosen.append(c)
             per_partner[partner] = per_partner.get(partner, 0) + 1
+            per_target[target] = per_target.get(target, 0) + 1
         if len(chosen) >= shortlist:
             break
 
     if baseline is None or cache is None:
-        cache = SampleCache()
-        baseline = simulate_season(league, sport, n_sims, seed, cache)
-        cache.freeze()
+        with lock:
+            cache = SampleCache()
+            baseline = simulate_season(league, sport, n_sims, seed, cache)
+            cache.freeze()
 
     suggestions = []
     for i, c in enumerate(chosen):
         if progress:
             progress(i + 1, len(chosen))
-        impacts = evaluate_trade(league, sport, c.trade, n_sims, seed, baseline=baseline, cache=cache)
+        time.sleep(0.002)  # let a request waiting on the lock take it
+        with lock:
+            impacts = evaluate_trade(league, sport, c.trade, n_sims, seed, baseline=baseline, cache=cache)
         s = TradeSuggestion(c.trade, impacts, my_team_id)
         if (
-            s.score > 0
+            s.score >= min_score
             and s.partner.expected_wins_change >= 0
-            and s.partner.title_odds_change >= min_partner_title_change
+            and (not protect_partner_title or s.partner.title_odds_change >= 0)
         ):
             suggestions.append(s)
 
-    suggestions.sort(key=lambda s: (s.score, -len(s.trade.moves)), reverse=True)
-    return _drop_padded(suggestions)[:top_k]
+    players = {p.id: p for p in league.all_players}
+
+    def sent_value(s: TradeSuggestion) -> float:
+        return sum(sport.player_value(players[m.player_id], league) for m in s.trade.moves if m.from_team == my_team_id)
+
+    # Best first; on a tie, fewer players, then the deal that sends less away.
+    suggestions.sort(key=lambda s: (-s.score, len(s.trade.moves), sent_value(s)))
+    return _one_per_target(_drop_padded(suggestions), my_team_id)[:top_k]
+
+
+def _one_per_target(suggestions: list[TradeSuggestion], my_team_id: str) -> list[TradeSuggestion]:
+    """Keep the best deal for each set of players I'd get: the others differ only in a throw-in."""
+    seen: set[frozenset[str]] = set()
+    out = []
+    for s in suggestions:
+        target = frozenset(m.player_id for m in s.trade.moves if m.to_team == my_team_id)
+        if target not in seen:
+            seen.add(target)
+            out.append(s)
+    return out
 
 
 def _drop_padded(suggestions: list[TradeSuggestion], tolerance: float = 0.005) -> list[TradeSuggestion]:

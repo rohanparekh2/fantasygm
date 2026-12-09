@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ApiError, api, type League, type PlayerUpdate, type TeamSummary } from "./api";
 import { useAsync, useUrlState, type Tab, type UrlState } from "./hooks";
 import { ErrorCard, Loading, TeamAvatar } from "./components/common";
-import { record } from "./format";
+import { record, tradeDeadline } from "./format";
 import { ConnectLeague } from "./components/ConnectLeague";
 import { LoginPanel } from "./components/LoginPanel";
 import { Standings } from "./components/Standings";
@@ -291,6 +291,11 @@ function ViewSwitch({ league, me, url, setUrl, openTrade, finder, setFinder, pic
             else if (teamId === url.partner) openTrade(teamId, url.give, addUnique(url.get, playerId));
             else openTrade(teamId, url.give, [playerId]);
           }} />
+      )}
+      {(url.tab === "trade" || url.tab === "finder") && league.trades_closed && (
+        <div className="notice warn" role="status">
+          <div><strong>Trades are closed.</strong> {tradeDeadline(league)} You can still try deals here, but you can't make them this season.</div>
+        </div>
       )}
       {url.tab === "trade" && (
         <TradeBuilder league={league} me={me} partner={url.partner || null} give={url.give} get={url.get}

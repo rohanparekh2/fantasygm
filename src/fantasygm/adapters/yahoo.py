@@ -18,7 +18,8 @@ import json
 import logging
 import time
 from dataclasses import replace
-from datetime import date
+from datetime import date, datetime, timezone
+from datetime import time as day_time
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
@@ -223,6 +224,15 @@ def _limit(value: Any) -> int | None:
     return n if n > 0 else None
 
 
+def _trade_deadline(day: Any) -> datetime | None:
+    """Yahoo's trade_end_date is the last day trades are allowed: they lock at the end of it."""
+    try:
+        d = date.fromisoformat(str(day))
+    except ValueError:
+        return None
+    return datetime.combine(d, day_time(23, 59, 59), timezone.utc)
+
+
 def parse_rules(settings: dict, teams: dict[str, dict], current_week: int, sport: Sport,
                 transactions: dict | None = None) -> LeagueRules:
     """Pickup limits (max_weekly_adds, max_adds), each team's pickups so far (roster_adds for the
@@ -231,6 +241,7 @@ def parse_rules(settings: dict, teams: dict[str, dict], current_week: int, sport
     rules = LeagueRules(
         adds_per_week=_limit(settings.get("max_weekly_adds")), adds_per_season=_limit(settings.get("max_adds")),
         add_delay_days=1 if sport is Sport.BASKETBALL and settings.get("weekly_deadline") != "intraday" else 0,
+        trade_deadline=_trade_deadline(settings.get("trade_end_date")),
     )
     for key, meta in teams.items():
         adds = meta.get("roster_adds") or {}

@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { ShareButton } from "./ShareCard";
 import { api, type Job, type League, type TradeResult } from "../api";
-import { pts, signed } from "../format";
 import { ErrorCard, Section } from "./common";
-import { TradeResultView, TradeSummary } from "./TradeResult";
+import { TradeRow } from "./MoveRows";
 
 export interface FinderState {
   me: string;
   partner: string | null;
   maxPlayers: number;
+  /** Keep deals that lower the other team's title odds (they still don't lose projected points). */
+  titleCost: boolean;
   job: Job;
 }
 
@@ -31,6 +31,7 @@ const STAGES: Record<string, string> = {
 export function TradeFinder({ league, me, state, setState, onOpen }: Props) {
   const [partner, setPartner] = useState<string | null>(state?.partner ?? null);
   const [maxPlayers, setMaxPlayers] = useState(state?.maxPlayers ?? 2);
+  const [titleCost, setTitleCost] = useState(state?.titleCost ?? true);
   const [error, setError] = useState<unknown>(null);
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -56,8 +57,8 @@ export function TradeFinder({ league, me, state, setState, onOpen }: Props) {
   const start = async () => {
     setError(null);
     try {
-      const { job_id } = await api.search(league.key, { me, partner, max_players: maxPlayers });
-      setState({ me, partner, maxPlayers, job: { id: job_id, status: "running", stage: "starting", progress: 0, total: 0, result: null, error: null } });
+      const { job_id } = await api.search(league.key, { me, partner, max_players: maxPlayers, protect_partner_title: !titleCost });
+      setState({ me, partner, maxPlayers, titleCost, job: { id: job_id, status: "running", stage: "starting", progress: 0, total: 0, result: null, error: null } });
     } catch (e) {
       setError(e);
     }
@@ -68,7 +69,7 @@ export function TradeFinder({ league, me, state, setState, onOpen }: Props) {
   return (
     <>
       <Section title="Find trades"
-        sub="Deals that raise your title odds and don't cost the other team, so they might say yes.">
+        sub="Deals that raise your title odds without costing the other team projected points, so they'd likely say yes.">
         <div className="finder-controls">
           <label className="picker inline">
             <span>Trade with</span>
@@ -92,6 +93,14 @@ export function TradeFinder({ league, me, state, setState, onOpen }: Props) {
             {running ? "Searching…" : suggestions ? "Search again" : "Find trades"}
           </button>
         </div>
+        <label className="check">
+          <input type="checkbox" checked={titleCost} onChange={(e) => setTitleCost(e.target.checked)} disabled={running} />
+          <span>
+            Include deals that lower their title odds
+            <span className="muted small"> · Managers judge trades by projected points, and late in the season almost every
+              deal that helps you costs a contender some title odds. Each suggestion shows what it costs them.</span>
+          </span>
+        </label>
         {maxPlayers === 3 && !running && <p className="muted small">3-for-3 searches take noticeably longer.</p>}
 
         {running && job && <Progress job={job} />}
@@ -108,11 +117,19 @@ export function TradeFinder({ league, me, state, setState, onOpen }: Props) {
         </div>
       )}
       {suggestions && suggestions.length > 0 && (
-        <div className="suggestions">
-          {suggestions.map((s, i) => (
-            <Suggestion key={i} rank={i + 1} result={s} league={league} onOpen={() => onOpen(s)} />
-          ))}
-        </div>
+        <section className="card">
+          <div className="pick-group">
+            <h3 className="pick-group-title">
+              Suggested deals <span className="muted">· {suggestions.length === 1 ? "1 deal" : `${suggestions.length} deals`}, best first</span>
+            </h3>
+            <ul className="pick-list">
+              {suggestions.map((s, i) => (
+                <TradeRow key={i} rank={i + 1} result={s} league={league} onOpen={() => onOpen(s)} />
+              ))}
+            </ul>
+          </div>
+          <p className="muted small pick-hint">Click a deal to see what it does for both teams.</p>
+        </section>
       )}
     </>
   );
@@ -131,39 +148,4 @@ export function Progress({ job, stages = STAGES }: { job: Job<unknown>; stages?:
   );
 }
 
-function Suggestion({ rank, result, league, onOpen }: { rank: number; result: TradeResult; league: League; onOpen: () => void }) {
-  const [open, setOpen] = useState(false);
-  const { mine, theirs } = result;
-  const reason = mine.explanation[0]?.replace(" -> ", " → ");
-  return (
-    <article className="card suggestion">
-      <div className="suggestion-head">
-        <div className="rank">{rank}</div>
-        <TradeSummary result={result} />
-        <div className="suggestion-stats">
-          <Stat label="Your title odds" value={pts(mine.title_odds_change)} good={mine.title_odds_change >= 0} />
-          <Stat label="Your playoff odds" value={pts(mine.playoff_odds_change)} good={mine.playoff_odds_change >= 0} />
-          <Stat label={`Their ${league.wins_label}`} value={signed(theirs.expected_wins_change)} good={theirs.expected_wins_change >= 0} />
-        </div>
-      </div>
-      {reason && <p className="headline">{reason}</p>}
-      <div className="suggestion-actions">
-        <button className="btn ghost small" onClick={() => setOpen(!open)} aria-expanded={open}>
-          {open ? "Hide" : "Why?"}
-        </button>
-        <button className="btn small" onClick={onOpen}>Open in builder</button>
-        {!open && <ShareButton result={result} small />}
-      </div>
-      {open && <TradeResultView result={result} league={league} />}
-    </article>
-  );
-}
 
-export function Stat({ label, value, good }: { label: string; value: string; good: boolean }) {
-  return (
-    <div className="mini-stat">
-      <div className={`mini-value ${good ? "up" : "down"}`}><span aria-hidden>{good ? "▲" : "▼"}</span> {value}</div>
-      <div className="mini-label">{label}</div>
-    </div>
-  );
-}

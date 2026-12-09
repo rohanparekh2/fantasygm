@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 from collections import defaultdict
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -268,6 +268,9 @@ def parse_rules(raw: dict, current_week: int, activity: list[Any] = ()) -> Leagu
         return int(v) if isinstance(v, (int, float)) and v > 0 else None
 
     rules = LeagueRules(adds_per_week=limit("matchupAcquisitionLimit"), adds_per_season=limit("acquisitionLimit"))
+    deadline = ((raw.get("settings") or {}).get("tradeSettings") or {}).get("deadlineDate")
+    if isinstance(deadline, (int, float)) and deadline > 0:
+        rules.trade_deadline = datetime.fromtimestamp(deadline / 1000, timezone.utc)
     for team in raw.get("teams") or []:
         tid, counter = str(team.get("id")), team.get("transactionCounter") or {}
         rules.adds_this_week[tid] = int((counter.get("matchupAcquisitionTotals") or {}).get(str(current_week), 0))
