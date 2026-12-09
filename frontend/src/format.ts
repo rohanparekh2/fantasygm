@@ -3,6 +3,10 @@ export const pct = (x: number, digits = 1) => `${(x * 100).toFixed(digits)}%`;
 /** A change in probability, in percentage points: +6.8 pts. */
 export const pts = (x: number) => `${x >= 0 ? "+" : "−"}${Math.abs(x * 100).toFixed(1)} pts`;
 
+/** A move's effect on this week's matchup, for a chip: "This week +2.7 pts" ("No change this week" under 0.5). */
+export const thisWeek = (change: number) =>
+  Math.abs(change) < 0.005 ? "No change this week" : `This week ${pts(change)}`;
+
 export const signed = (x: number, digits = 1) => `${x >= 0 ? "+" : "−"}${Math.abs(x).toFixed(digits)}`;
 
 export const record = (r: { wins: number; losses: number; ties: number } | null) =>

@@ -74,6 +74,7 @@ def test_search_job(client):
     assert status["status"] == "done", status["error"]
     suggestions = status["result"]["suggestions"]
     assert suggestions and all(s["score"] > 0 for s in suggestions)
+    assert all(s["week_change"] is None or -1 <= s["week_change"] <= 1 for s in suggestions)
     assert all(s["theirs"]["expected_wins_change"] >= 0 for s in suggestions)
 
 
@@ -142,6 +143,7 @@ def test_add_drop_and_pickups(client):
     res = client.post("/api/leagues/demo-football/add-drop",
                       json={"me": "t0", "add": fas[0]["id"], "drop": mine[-1]["id"], "sims": 300}).json()
     assert res["add"]["id"] == fas[0]["id"] and res["impact"]["profile_after"]["kind"] == "lineup"
+    assert -1 <= res["week_change"] <= 1  # the move's effect on this week's matchup
     bad = {"me": "t0", "add": mine[0]["id"], "drop": mine[-1]["id"]}  # not a free agent
     assert client.post("/api/leagues/demo-football/add-drop", json=bad).status_code == 400
 
@@ -149,6 +151,7 @@ def test_add_drop_and_pickups(client):
     status = wait(client, job["job_id"])
     assert status["status"] == "done", status["error"]
     assert all(s["score"] > 0 for s in status["result"]["suggestions"])
+    assert all("week_change" in s for s in status["result"]["suggestions"])
 
 
 def test_week_not_started_shows_no_live_stats():

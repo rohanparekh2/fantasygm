@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type AddDropResult, type Job, type League, type Player } from "../api";
-import { pct, stat } from "../format";
+import { pct, pts, stat } from "../format";
 import { useAsync } from "../hooks";
 import { ProfileChange } from "./charts";
 import { ErrorCard, Loading, PlayerName, Section } from "./common";
@@ -99,7 +99,7 @@ function BestPickups({ league, me, state, setState, onOpen }: {
         </ul>
       )}
       {found && found.length > 0 && (
-        <p className="muted small pick-hint">Ranked by title odds, plus a share of playoff odds. Click a move for the details.</p>
+        <p className="muted small pick-hint">Ranked by title odds. Click a move for the details.</p>
       )}
     </Section>
   );
@@ -188,6 +188,7 @@ function Evaluator({ league, me, add, drop, onChange }: {
             <div className="muted">
               Title odds {pct(result.impact.before.title_odds)} → {pct(result.impact.after.title_odds)}, playoff odds{" "}
               {pct(result.impact.before.playoff_odds)} → {pct(result.impact.after.playoff_odds)}.
+              {result.week_change != null && <> This week's matchup: {pts(result.week_change)} chance to win.</>}
             </div>
           </div>
           <ImpactCard impact={result.impact} title="Your team" league={league} />

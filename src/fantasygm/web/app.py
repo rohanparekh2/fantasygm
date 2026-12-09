@@ -22,6 +22,7 @@ from fantasygm.engine import (
     category_plan, evaluate_add_drop, evaluate_trade, execute_add_drop, execute_trade, find_pickups, find_trades,
     matchup_outlook, start_sit, stream_plan,
 )
+from fantasygm.engine.streaming import trade_week_change, week_win_change
 from fantasygm.engine.week import no_matchup_reason
 from fantasygm.loader import current_season
 from fantasygm.models import Platform, ScoringType, Sport, Trade
@@ -255,7 +256,9 @@ def create_app(store: Store | None = None) -> FastAPI:
                 raise HTTPException(400, str(e)) from None
             baseline, cache = ll.baseline(body.sims)
             impacts = evaluate_trade(league, sport, trade, body.sims, 0, baseline=baseline, cache=cache)
-            return with_card(ll, serialize.trade_result(league, after, sport, trade, impacts, body.me), body.sims)
+            week = trade_week_change(league, after, sport, body.me)
+            return with_card(ll, serialize.trade_result(league, after, sport, trade, impacts, body.me,
+                                                        week_change=week), body.sims)
 
     @app.post("/api/leagues/{key}/search")
     def search(key: str, body: SearchRequest):
@@ -286,7 +289,7 @@ def create_app(store: Store | None = None) -> FastAPI:
                     "suggestions": [
                         with_card(ll, serialize.trade_result(
                             league, execute_trade(league, s.trade, sport)[0], sport, s.trade, s.impacts,
-                            body.me, s.score,
+                            body.me, s.score, s.week_change,
                         ), body.sims)
                         for s in suggestions
                     ]
@@ -335,7 +338,9 @@ def create_app(store: Store | None = None) -> FastAPI:
             baseline, cache = ll.baseline(body.sims)
             impact = evaluate_add_drop(league, sport, body.me, body.add, body.drop, body.sims, 0, baseline, cache)
             by_id = {p.id: p for p in league.all_players}
-            return serialize.add_drop(league, after, sport, by_id[body.add], by_id.get(body.drop or ""), impact)
+            add, drop = by_id[body.add], by_id.get(body.drop or "")
+            week = week_win_change(league, sport, body.me, add, drop)
+            return serialize.add_drop(league, after, sport, add, drop, impact, week_change=week)
 
     @app.post("/api/leagues/{key}/pickups")
     def pickups(key: str, body: PickupsRequest):

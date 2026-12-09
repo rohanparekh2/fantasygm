@@ -19,11 +19,12 @@ from __future__ import annotations
 
 import time
 from contextlib import AbstractContextManager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import combinations
 from typing import Callable
 
 from fantasygm.engine.simulator import SampleCache, SeasonOutlook, simulate_season
+from fantasygm.engine.streaming import trade_week_change
 from fantasygm.engine.trades import TradeImpact, evaluate_trade, execute_trade
 from fantasygm.models import League, Player, Trade
 from fantasygm.sports.base import SportModule
@@ -50,6 +51,7 @@ class TradeSuggestion:
     trade: Trade
     impacts: dict[str, TradeImpact]
     my_team_id: str
+    week_change: float | None = None  # change in my chance to win this week's matchup
 
     @property
     def mine(self) -> TradeImpact:
@@ -194,7 +196,17 @@ def find_trades(
 
     # Best first; on a tie, fewer players, then the deal that sends less away.
     suggestions.sort(key=lambda s: (-s.score, len(s.trade.moves), sent_value(s)))
-    return _one_per_target(_drop_padded(suggestions), my_team_id)[:top_k]
+    top = _one_per_target(_drop_padded(suggestions), my_team_id)[:top_k]
+    with lock:
+        return with_week_change(league, sport, top, seed)
+
+
+def with_week_change(league: League, sport: SportModule, suggestions: list[TradeSuggestion],
+                     seed: int = 0) -> list[TradeSuggestion]:
+    """The trades, each with its change in my chance to win this week's matchup."""
+    return [replace(s, week_change=trade_week_change(league, execute_trade(league, s.trade, sport)[0], sport,
+                                                     s.my_team_id, seed=seed))
+            for s in suggestions]
 
 
 def _one_per_target(suggestions: list[TradeSuggestion], my_team_id: str) -> list[TradeSuggestion]:

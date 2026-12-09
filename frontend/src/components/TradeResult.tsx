@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Impact, League, TradeResult } from "../api";
-import { signed } from "../format";
+import { pts, signed } from "../format";
 import { ProfileChange } from "./charts";
 import { BeforeAfter, Delta, PlayerName } from "./common";
 import { ShareButton } from "./ShareCard";
@@ -53,6 +53,9 @@ export function TradeResultView({ result, league }: { result: TradeResult; leagu
         <div>
           <div className="verdict-head">{v.headline}</div>
           <div className="muted">{v.partner}</div>
+          {result.week_change != null && (
+            <div className="muted">This week's matchup: {pts(result.week_change)} chance to win.</div>
+          )}
         </div>
         <ShareButton result={result} />
       </div>

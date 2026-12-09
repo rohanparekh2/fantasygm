@@ -139,6 +139,7 @@ export interface TradeResult {
   give: Player[];
   get: Player[];
   score: number | null;
+  week_change: number | null; // change in my chance to win this week's matchup; null with no matchup
   mine: Impact;
   theirs: Impact;
   /** The shareable card: /api/cards/{card_id}.svg. */
@@ -269,6 +270,7 @@ export interface AddDropResult {
   add: Player;
   drop: Player | null;
   score: number | null;
+  week_change: number | null; // change in the chance to win this week's matchup; null with no matchup
   impact: Impact;
 }
 

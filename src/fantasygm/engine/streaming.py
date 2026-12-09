@@ -184,6 +184,58 @@ def _with_move(team: Team, add: Player, drop: Player, start: date | None) -> Tea
     return replace(team, roster=[*team.roster, add], windows=windows)
 
 
+def _first_day(league: League, week: int, today: date) -> date:
+    """The first day a move made now counts: after the games already played and the platform's add delay."""
+    span = league.week_dates.get(week)
+    progress = league.progress_for(week)
+    now = progress.as_of if progress and progress.as_of else (span[0] if span and span[0] > today else today)
+    return max(now, today + timedelta(days=league.rules.add_delay_days))
+
+
+def week_win_change(league: League, sport: SportModule, team_id: str, add: Player, drop: Player | None, *,
+                    n_sims: int = 1000, seed: int = 0, today: date | None = None) -> float | None:
+    """A season-long move's change in the chance to win this week's matchup; None with no matchup this week.
+
+    Both sides use the same random draws, so the change is the move's. In basketball the move counts from
+    the first day it can; in football it counts for the whole week.
+    """
+    week = league.current_week
+    opp_id = league.opponent(team_id, week)
+    if opp_id is None:
+        return None
+    me = league.team(team_id)
+    if drop is None:
+        after = replace(me, roster=[*me.roster, add])
+    else:
+        start = (_first_day(league, week, today or date.today())
+                 if isinstance(sport, BasketballModule) and week in league.week_dates else None)
+        after = _with_move(me, add, drop, start)
+    them = league.team(opp_id)
+    return _week_win(league, sport, after, them, n_sims, seed) - _week_win(league, sport, me, them, n_sims, seed)
+
+
+def trade_week_change(before: League, after: League, sport: SportModule, team_id: str, *,
+                      n_sims: int = 1000, seed: int = 0) -> float | None:
+    """A trade's change in the team's chance to win this week's matchup; None with no matchup this week.
+
+    `after` is the league with the trade made. If the partner is this week's opponent, their side changes too.
+    """
+    opp_id = before.opponent(team_id, before.current_week)
+    if opp_id is None:
+        return None
+    return (_week_win(after, sport, after.team(team_id), after.team(opp_id), n_sims, seed)
+            - _week_win(before, sport, before.team(team_id), before.team(opp_id), n_sims, seed))
+
+
+def _week_win(league: League, sport: SportModule, team: Team, opponent: Team, n_sims: int, seed: int) -> float:
+    """The chance `team` beats `opponent` this week, on the same random draws every time."""
+    week = league.current_week
+    mine = sport.sample_team_week(team, week, league, RandomSource(seed), n_sims)
+    theirs = sport.sample_team_week(opponent, week, league, RandomSource(seed), n_sims)
+    r = sport.score_matchup(mine, theirs, league.scoring)
+    return float(np.mean(r.wins > r.losses))
+
+
 def _day(d: date) -> str:
     return DAY_NAMES[d.weekday()]
 
@@ -316,7 +368,7 @@ def _basketball_options(league: League, sport: BasketballModule, me: Team, drops
     span = league.week_dates.get(week)
     progress = league.progress_for(week)
     now = progress.as_of if progress and progress.as_of else (span[0] if span and span[0] > today else today)
-    earliest = max(now, today + timedelta(days=league.rules.add_delay_days))
+    earliest = _first_day(league, week, today)
 
     def option(add: Player, drop: Player, start: date | None) -> StreamOption:
         team = _with_move(me, add, drop, start)

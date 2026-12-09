@@ -1,17 +1,26 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
 import type { AddDropResult, League, Player, TradeResult } from "../api";
-import { pts, signed } from "../format";
+import { pts, signed, thisWeek } from "../format";
 import { PlayerName, Stat } from "./common";
 import { ShareButton } from "./ShareCard";
 import { TradeResultView } from "./TradeResult";
 
 /** A suggested move as one compact row (rank, what comes in, what goes out, a note, the gain) that opens on click. */
-export function MoveRow({ rank, get, give, chip, gain, children }: {
+type Chip = { text: string; tone?: "good" | "bad"; title?: string };
+
+/** A chip for this week's matchup, or null with no matchup this week. */
+const weekChip = (week: number | null): Chip | null =>
+  week == null ? null : {
+    text: thisWeek(week), tone: Math.abs(week) < 0.005 ? undefined : week > 0 ? "good" : "bad",
+    title: "Change in your chance to win this week's matchup",
+  };
+
+export function MoveRow({ rank, get, give, chips, gain, children }: {
   rank?: number;
   get: ReactNode;
   give: ReactNode;
-  chip?: { text: string; tone?: "good" | "bad" } | null;
+  chips: (Chip | null)[];
   gain: [string, string];
   children: ReactNode;
 }) {
@@ -25,7 +34,11 @@ export function MoveRow({ rank, get, give, chip, gain, children }: {
             <span className="pick-player add"><span className="pick-sign" aria-label="In">+</span>{get}</span>
             <span className="pick-player drop"><span className="pick-sign" aria-label="Out">−</span>{give}</span>
           </span>
-          <span className={`pick-when ${chip?.tone === "bad" ? "cost" : chip?.tone === "good" ? "fair" : ""}`}>{chip?.text ?? ""}</span>
+          <span className="pick-chips">
+            {chips.filter((c): c is Chip => c != null).map((c) => (
+              <span key={c.text} className={`pick-when ${c.tone === "bad" ? "cost" : c.tone === "good" ? "fair" : ""}`} title={c.title}>{c.text}</span>
+            ))}
+          </span>
           <span className="pick-gain"><b>{gain[0]}</b><small>{gain[1]}</small></span>
           <span className="pick-chev" aria-hidden>›</span>
         </span>
@@ -48,15 +61,19 @@ const firstLine = (lines: string[]) =>
 
 /** A season-long pickup (add/drop), as a row. */
 export function PickupRow({ rank, s, league, onOpen }: { rank: number; s: AddDropResult; league: League; onOpen: () => void }) {
-  const { impact } = s;
+  const { impact, week_change: week } = s;
   const playoffs = Math.abs(impact.playoff_odds_change) >= 0.0005 && impact.title_odds_change !== 0;
+  // The chip: this week's matchup when there is one, else the playoff odds.
+  const chip: Chip | null = weekChip(week)
+    ?? (playoffs ? { text: `Playoffs ${pts(impact.playoff_odds_change)}`, tone: impact.playoff_odds_change > 0 ? "good" : "bad" } : null);
   return (
     <MoveRow rank={rank} get={<PlayerName player={s.add} />} give={s.drop ? <PlayerName player={s.drop} /> : <span className="muted">Open roster spot</span>}
-      chip={playoffs ? { text: `Playoffs ${pts(impact.playoff_odds_change)}`, tone: impact.playoff_odds_change > 0 ? "good" : "bad" } : null}
+      chips={[chip]}
       gain={gainOf(impact.title_odds_change, impact.playoff_odds_change)}>
       <div className="deal-stats">
         <Stat label="Title odds" value={pts(impact.title_odds_change)} good={impact.title_odds_change >= 0} />
         <Stat label="Playoff odds" value={pts(impact.playoff_odds_change)} good={impact.playoff_odds_change >= 0} />
+        {week != null && <Stat label="Win this week" value={pts(week)} good={week >= 0} />}
         <Stat label={`Proj. ${league.wins_label}`} value={signed(impact.expected_wins_change)} good={impact.expected_wins_change >= 0} />
       </div>
       {firstLine(impact.explanation) && <p className="headline">{firstLine(impact.explanation)}</p>}
@@ -80,12 +97,17 @@ export function TradeRow({ rank, result, league, onOpen }: { rank: number; resul
     <MoveRow rank={rank}
       get={<span className="player-name"><span className="pn" title={names(result.get)}>{names(result.get)}</span><span className="pn-sub">from {result.partner_name}</span></span>}
       give={<span className="player-name"><span className="pn" title={names(result.give)}>{names(result.give)}</span><span className="pn-sub">{positions(result.give)}</span></span>}
-      chip={{ text: cost ? `Costs them ${pts(-theirs.title_odds_change).replace("+", "")}` : "No cost to them", tone: cost ? "bad" : "good" }}
+      chips={[
+        weekChip(result.week_change),
+        { text: cost ? `Costs them ${pts(-theirs.title_odds_change).replace("+", "")}` : "No cost to them", tone: cost ? "bad" : "good",
+          title: "Change in their title odds" },
+      ]}
       gain={gainOf(mine.title_odds_change, mine.playoff_odds_change)}>
       <div className="deal-stats">
         <Stat label="Your title odds" value={pts(mine.title_odds_change)} good={mine.title_odds_change >= 0} />
         <Stat label="Your playoff odds" value={pts(mine.playoff_odds_change)} good={mine.playoff_odds_change >= 0} />
         <Stat label={`Their ${league.wins_label}`} value={signed(theirs.expected_wins_change)} good={theirs.expected_wins_change >= 0} />
+        {result.week_change != null && <Stat label="Win this week" value={pts(result.week_change)} good={result.week_change >= 0} />}
         <Stat label="Their title odds" value={pts(theirs.title_odds_change)} good={!cost} />
       </div>
       {firstLine(mine.explanation) && <p className="headline">{firstLine(mine.explanation)}</p>}

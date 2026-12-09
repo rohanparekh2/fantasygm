@@ -31,8 +31,9 @@ from typing import Callable
 
 import numpy as np
 
-from fantasygm.engine.moves import PLAYOFF_WEIGHT, PickupSuggestion, evaluate_add_drop
+from fantasygm.engine.moves import PLAYOFF_WEIGHT, PickupSuggestion, evaluate_add_drop, with_week_change
 from fantasygm.engine.search import TradeSuggestion
+from fantasygm.engine.search import with_week_change as trades_with_week_change
 from fantasygm.engine.simulator import SampleCache, SeasonOutlook, simulate_season
 from fantasygm.engine.trades import evaluate_trade, execute_trade
 from fantasygm.engine.week import NO_VALUE
@@ -204,7 +205,7 @@ def category_plan(
                 progress(done, total)
             impact = evaluate_add_drop(league, sport, team_id, add.id, drop.id, n_sims, seed, baseline, cache)
             s = PickupSuggestion(add, drop, impact)
-            if s.score > 0 and all(o.add.id != add.id or o.score < s.score for o in pickups):
+            if s.score > 0 and all(o.add.id != add.id or o.rank < s.rank for o in pickups):
                 pickups = [o for o in pickups if o.add.id != add.id] + [s]
         for trade in trade_cands:
             done += 1
@@ -214,7 +215,9 @@ def category_plan(
             s = TradeSuggestion(trade, impacts, team_id)
             if s.score > 0 and s.partner.expected_wins_change >= 0:
                 trades.append(s)
-        pickups.sort(key=lambda s: s.score, reverse=True)
+        pickups.sort(key=lambda s: s.rank, reverse=True)
+        pickups = with_week_change(league, sport, team_id, pickups[:4], seed)
+        trades = trades_with_week_change(league, sport, trades[:4], seed)
         trades.sort(key=lambda s: s.score, reverse=True)
 
     return CategoryPlan(

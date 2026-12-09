@@ -127,7 +127,7 @@ def impact(i: TradeImpact, before: League, after: League, sport: SportModule) ->
 
 def trade_result(
     league: League, after: League, sport: SportModule, trade: Trade, impacts: dict[str, TradeImpact],
-    me: str, score: float | None = None,
+    me: str, score: float | None = None, week_change: float | None = None,
 ) -> dict:
     by_id = {p.id: p for p in league.all_players}
     partner = next(t for t in trade.team_ids if t != me)
@@ -138,6 +138,7 @@ def trade_result(
         "give": [player(by_id[m.player_id], sport, league) for m in trade.moves if m.from_team == me],
         "get": [player(by_id[m.player_id], sport, league) for m in trade.moves if m.to_team == me],
         "score": r(score) if score is not None else None,
+        "week_change": r(week_change) if week_change is not None else None,
         "mine": impact(impacts[me], league, after, sport),
         "theirs": impact(impacts[partner], league, after, sport),
     }
@@ -252,18 +253,19 @@ def start_sit(s: StartSit, sport: SportModule, league: League) -> dict:
 
 def add_drop(
     league: League, after: League, sport: SportModule, add: Player, drop: Player | None, i: TradeImpact,
-    score: float | None = None,
+    score: float | None = None, week_change: float | None = None,
 ) -> dict:
     return {
         "add": player(add, sport, league),
         "drop": player(drop, sport, league) if drop else None,
         "score": r(score) if score is not None else None,
+        "week_change": r(week_change) if week_change is not None else None,
         "impact": impact(i, league, after, sport),
     }
 
 
 def pickup(s: PickupSuggestion, league: League, after: League, sport: SportModule) -> dict:
-    return add_drop(league, after, sport, s.add, s.drop, s.impact, s.score)
+    return add_drop(league, after, sport, s.add, s.drop, s.impact, s.score, s.week_change)
 
 
 def _fit(f: Fit, sport: SportModule, league: League) -> dict:
@@ -302,5 +304,5 @@ def category_plan(p: CategoryPlan, sport: SportModule, league: League) -> dict:
         "pickups": [pickup(s, league, execute_add_drop(league, p.team_id, s.add.id, s.drop.id), sport)
                     for s in p.pickups],
         "trades": [trade_result(league, execute_trade(league, s.trade, sport)[0], sport, s.trade, s.impacts,
-                                p.team_id, s.score) for s in p.trades],
+                                p.team_id, s.score, s.week_change) for s in p.trades],
     }

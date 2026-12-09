@@ -604,6 +604,7 @@ button, select, input { font: inherit; color: inherit; }
 .pick-player.drop .pn { color: var(--ink-2); font-weight: 560; }
 .pick-when { justify-self: end; font-size: 0.78rem; font-weight: 650; color: var(--ink-2); background: var(--surface-2); border-radius: 999px; padding: 3px 10px; white-space: nowrap; }
 .pick-when:empty { display: none; }
+.pick-chips { justify-self: end; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .pick-gain { display: flex; flex-direction: column; align-items: flex-end; line-height: 1.1; min-width: 92px; }
 .pick-gain b { font-family: var(--display); font-size: 1.35rem; font-weight: 800; color: var(--good); font-variant-numeric: tabular-nums; }
 .pick-gain small { font-size: 0.68rem; color: var(--ink-3); font-weight: 600; }
@@ -684,7 +685,7 @@ button, select, input { font: inherit; color: inherit; }
 }
 @media (max-width: 860px) {
   .pick-grid { grid-template-columns: 26px minmax(0, 1fr) 84px 14px; gap: 10px; }
-  .pick-when { display: none; }
+  .pick-chips { display: none; }
   .pick-move { grid-template-columns: 1fr; gap: 4px; }
   .pick-body { padding: 4px 12px 14px; }
   .cal { grid-template-columns: 84px repeat(var(--cols, 3), minmax(0, 1fr)); padding: 6px; }

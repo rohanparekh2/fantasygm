@@ -85,3 +85,16 @@ def test_points_leagues_have_no_category_plan():
                                   points={"PTS": 1.0})
     with pytest.raises(NotImplementedError):
         category_plan(bb, BasketballModule(bproj), "t0", n_sims=200)
+
+
+def test_pickups_rank_by_title_odds_alone():
+    from types import SimpleNamespace
+
+    from fantasygm.engine import PickupSuggestion
+
+    def pickup(title, playoff):
+        return PickupSuggestion(None, None, SimpleNamespace(title_odds_change=title, playoff_odds_change=playoff))
+
+    big_playoffs, big_title = pickup(0.011, 0.054), pickup(0.018, 0.003)
+    assert big_playoffs.score > big_title.score  # the playoff gain would put it first by score
+    assert sorted([big_playoffs, big_title], key=lambda s: s.rank, reverse=True) == [big_title, big_playoffs]

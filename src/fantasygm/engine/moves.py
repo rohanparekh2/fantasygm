@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from typing import Callable
 
 from fantasygm.engine.simulator import SampleCache, SeasonOutlook, simulate_season
+from fantasygm.engine.streaming import week_win_change
 from fantasygm.engine.trades import TradeImpact
 from fantasygm.engine.week import LIKE_FOR_LIKE, NO_VALUE, can_drop, drop_candidates
 from fantasygm.models import League, Player
@@ -63,10 +64,16 @@ class PickupSuggestion:
     add: Player
     drop: Player
     impact: TradeImpact
+    week_change: float | None = None  # change in the chance to win this week's matchup
 
     @property
     def score(self) -> float:
         return self.impact.title_odds_change + PLAYOFF_WEIGHT * self.impact.playoff_odds_change
+
+    @property
+    def rank(self) -> tuple[float, float]:
+        """Order for showing pickups: title odds gained, then the score to break ties."""
+        return (self.impact.title_odds_change, self.score)
 
 
 def find_pickups(
@@ -135,6 +142,14 @@ def find_pickups(
 
     best: dict[str, PickupSuggestion] = {}
     for s in out:  # best drop for each pickup
-        if s.add.id not in best or s.score > best[s.add.id].score:
+        if s.add.id not in best or s.rank > best[s.add.id].rank:
             best[s.add.id] = s
-    return sorted(best.values(), key=lambda s: s.score, reverse=True)[:top_k]
+    top = sorted(best.values(), key=lambda s: s.rank, reverse=True)[:top_k]
+    return with_week_change(league, sport, team_id, top, seed)
+
+
+def with_week_change(league: League, sport: SportModule, team_id: str, pickups: list[PickupSuggestion],
+                     seed: int = 0) -> list[PickupSuggestion]:
+    """The pickups, each with its change in the chance to win this week's matchup."""
+    return [replace(s, week_change=week_win_change(league, sport, team_id, s.add, s.drop, seed=seed))
+            for s in pickups]

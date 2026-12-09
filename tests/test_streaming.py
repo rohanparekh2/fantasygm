@@ -1,5 +1,6 @@
 """M7: pickup rules, streaming spots, timing, football lookahead and category leverage."""
 
+from dataclasses import replace
 from datetime import date, timedelta
 from types import SimpleNamespace
 
@@ -10,6 +11,7 @@ from fantasygm.adapters.espn import parse_rules as espn_rules
 from fantasygm.adapters.sleeper import parse_transactions
 from fantasygm.adapters.yahoo import parse_rules as yahoo_rules
 from fantasygm.engine import replaceable_players, stream_plan
+from fantasygm.engine.streaming import trade_week_change, week_win_change
 from fantasygm.engine.week import category_leverage
 from fantasygm.fake import fake_basketball_league, fake_football_league
 from fantasygm.models import LeagueRules, Player, ScoringType, Sport, WeekProgress
@@ -391,3 +393,32 @@ def test_equal_drops_keep_the_more_valuable_player():
     assert _best_per_add([opt(bench_rb, 0.0135), opt(old_dst, 0.0120)], lambda p: value[p.id])[0].drop == old_dst
     # A clearly better move still wins.
     assert _best_per_add([opt(bench_rb, 0.05), opt(old_dst, 0.01)], lambda p: value[p.id])[0].drop == bench_rb
+
+
+def test_week_win_change_is_the_moves_alone():
+    league, proj = fake_football_league(seed=4)
+    sport = FootballModule(proj)
+    me = league.teams[0]
+    bench = min(me.roster, key=lambda p: sport.player_value(p, league))
+    best = max(league.teams[1].roster, key=lambda p: sport.player_value(p, league))  # any player will do
+    # The same draws on both sides: swapping a player for himself changes nothing.
+    assert week_win_change(league, sport, me.id, bench, bench, n_sims=400) == 0.0
+    assert -1 <= week_win_change(league, sport, me.id, best, bench, n_sims=400) <= 1
+    # No matchup this week, no number.
+    past = replace(league, current_week=max(m.week for m in league.schedule) + 1)
+    assert week_win_change(past, sport, me.id, best, bench, n_sims=400) is None
+
+
+def test_trade_week_change():
+    league, proj = fake_football_league(seed=4)
+    sport = FootballModule(proj)
+    me = league.teams[0]
+    assert trade_week_change(league, league, sport, me.id, n_sims=400) == 0.0  # no trade, no change
+    # A trade with this week's opponent changes their side too: losing their best player helps me.
+    opp = league.team(league.opponent(me.id, league.current_week))
+    star = max(opp.roster, key=lambda p: sport.week_points(p, league.current_week, league) or 0)
+    weaker = replace(opp, roster=[p for p in opp.roster if p.id != star.id])
+    after = replace(league, teams=[weaker if t.id == opp.id else t for t in league.teams])
+    assert trade_week_change(league, after, sport, me.id, n_sims=400) > 0
+    past = replace(league, current_week=max(m.week for m in league.schedule) + 1)
+    assert trade_week_change(past, past, sport, me.id) is None
