@@ -22,22 +22,20 @@ from fantasygm.engine import (
     category_plan, counteroffers, evaluate_add_drop, evaluate_trade, execute_add_drop, execute_trade, find_pickups, find_trades,
     matchup_outlook, start_sit, stream_plan, who_to_root_for,
 )
+from fantasygm.engine.counter import EVEN_WINS
 from fantasygm.engine.luck import luck_report
 from fantasygm.engine.streaming import trade_week_change, week_win_change
 from fantasygm.engine.week import no_matchup_reason, week_odds
 from fantasygm.loader import current_season
 from fantasygm.models import Platform, ScoringType, Sport, Trade
-from fantasygm.web import cards, connections
+from fantasygm.web import cards, connections, history
 from fantasygm.web import serialize
+from fantasygm.web.assistant import Assistant, AssistantError, configured as assistant_configured
 from fantasygm.web.store import Job, LoadedLeague, Store
 
 log = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).parent / "static"
-
-# A change in projected wins a manager reads as "about even" (as the trade verdict in the app does).
-EVEN_WINS = {Sport.BASKETBALL: 0.5, Sport.FOOTBALL: 0.15}
-
 
 class EvaluateRequest(BaseModel):
     me: str
@@ -45,6 +43,12 @@ class EvaluateRequest(BaseModel):
     give: list[str] = Field(default_factory=list)
     get: list[str] = Field(default_factory=list)
     sims: int = Field(2000, ge=100, le=20000)
+
+
+class AskRequest(BaseModel):
+    me: str
+    question: str = Field(min_length=1, max_length=2000)
+    conversation_id: str | None = Field(None, max_length=40)
 
 
 class SearchRequest(BaseModel):
@@ -211,7 +215,31 @@ def create_app(store: Store | None = None) -> FastAPI:
     def outlook(key: str, sims: int = Query(2000, ge=100, le=20000)):
         ll = loaded(key)
         out, _ = ll.baseline(sims)
-        return serialize.season_outlook(out)
+        demo = ll.source is not None and ll.source.demo
+        past = [] if demo else history.record(key, ll.league.current_week, out)
+        return {**serialize.season_outlook(out), "history": past}
+
+    @app.get("/api/leagues/{key}/players/{player_id}")
+    def player_detail(key: str, player_id: str):
+        """One player, for the player panel: who has him and where his value ranks at his position."""
+        ll = loaded(key)
+        with ll.lock:
+            league, sport = ll.league, ll.sport
+            owner = next((t for t in league.teams if any(p.id == player_id for p in t.roster)), None)
+            p = next((p for p in league.all_players if p.id == player_id), None)
+            if p is None:
+                raise HTTPException(404, "No such player in this league.")
+            pos = p.positions[0] if p.positions else ""
+            peers = sorted((q for q in league.all_players if pos in q.positions),
+                           key=lambda q: sport.player_value(q, league), reverse=True)
+            return {
+                "player": serialize.player(p, sport, league),
+                "team_id": owner.id if owner else None,
+                "team_name": owner.name if owner else None,
+                "position": pos,
+                "position_rank": next(i for i, q in enumerate(peers, 1) if q.id == p.id),
+                "position_count": len(peers),
+            }
 
     @app.get("/api/leagues/{key}/teams/{team_id}")
     def team(key: str, team_id: str):
@@ -470,6 +498,28 @@ def create_app(store: Store | None = None) -> FastAPI:
                 out = serialize.category_plan(found, sport, league)
                 out["trades"] = [with_card(ll, t, baseline.n_sims) for t in out["trades"]]
                 return out
+
+        return {"job_id": store.start_job(work).id}
+
+    # --- Ask your GM ---
+
+    assistant = Assistant(with_card)
+
+    @app.get("/api/assistant")
+    def assistant_status():
+        return {"configured": assistant_configured()}
+
+    @app.post("/api/leagues/{key}/ask")
+    def ask(key: str, body: AskRequest):
+        """Answer a question about the league, in the background: the model may run several simulations."""
+        ll = loaded(key)
+        check_team(ll, body.me)
+
+        def work(job: Job) -> dict:
+            try:
+                return assistant.ask(ll, key, body.me, body.question, body.conversation_id, job)
+            except AssistantError as e:
+                return {"conversation_id": body.conversation_id, "text": None, "cards": [], "error": str(e)}
 
         return {"job_id": store.start_job(work).id}
 

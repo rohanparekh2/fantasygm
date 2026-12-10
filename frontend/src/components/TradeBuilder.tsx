@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, type Counteroffer, type Job, type League, type Player, type TradeResult } from "../api";
 import { urlFor, useAsync, type UrlState } from "../hooks";
 import { ErrorCard, Loading, PlayerName, Section } from "./common";
-import { TradeRow, type Chip } from "./MoveRows";
+import { changeChips, TradeRow } from "./MoveRows";
 import { Progress } from "./TradeFinder";
 import { pushback, TradeResultView } from "./TradeResult";
 
@@ -175,21 +175,6 @@ const COUNTER_STAGES: Record<string, string> = {
   simulating: "Simulating the most promising versions",
   done: "Done",
 };
-
-const list = (ps: Player[]) => ps.map((p) => p.name).join(" and ");
-
-/** What a counteroffer changes from the deal in the builder, one chip per side. */
-function changeChips(c: Counteroffer): Chip[] {
-  const out: string[] = [];
-  const side = (added: Player[], removed: Player[], verb: string, also: string, without: string) => {
-    if (added.length && removed.length) out.push(`${verb} ${list(added)} instead of ${list(removed)}`);
-    else if (added.length) out.push(`${also} ${list(added)}`);
-    else if (removed.length) out.push(`${without} ${list(removed)}`);
-  };
-  side(c.give_added, c.give_removed, "Give", "Also give", "Keep");
-  side(c.get_added, c.get_removed, "Ask for", "Also ask for", "Don't ask for");
-  return out.map((text) => ({ text, tone: "info", title: "The change from the deal in the builder" }));
-}
 
 /** When the other team would likely say no: the smallest changes that get them to yes and still help you. */
 function Counteroffers({ league, me, partner, give, get, partnerName, onOpen }: {

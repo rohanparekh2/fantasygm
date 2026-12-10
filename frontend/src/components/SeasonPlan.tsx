@@ -184,7 +184,7 @@ const score = (x: number) => signed(x * 100, 1);
 function FitRow({ f, showTeam }: { f: Fit; showTeam?: boolean }) {
   return (
     <tr>
-      <td><PlayerName player={f.player} /></td>
+      <td><PlayerName player={f.player} link /></td>
       {showTeam && <td className="muted">{f.team_name}</td>}
       <td className="num">{score(f.fit)}</td>
       <td className="num">{score(f.surplus)}</td>
@@ -206,7 +206,7 @@ function Players({ plan }: { plan: CategoryPlan }) {
             <tbody>
               {plan.keep.map((f) => (
                 <tr key={f.player.id} className={sell.has(f.player.id) ? "row-flag" : ""}>
-                  <td><PlayerName player={f.player} />{sell.has(f.player.id) && <span className="tag close" title="Fits you worse than his value suggests">Trade chip</span>}</td>
+                  <td><PlayerName player={f.player} link />{sell.has(f.player.id) && <span className="tag close" title="Fits you worse than his value suggests">Trade chip</span>}</td>
                   <td className="num">{score(f.fit)}</td>
                   <td className="num">{score(f.surplus)}</td>
                   <td className="muted">{f.helps.join(", ")}</td>

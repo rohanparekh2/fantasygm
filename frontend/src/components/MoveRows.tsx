@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
-import type { AddDropResult, FaabBid, League, Player, TradeResult } from "../api";
+import type { AddDropResult, Counteroffer, FaabBid, League, Player, TradeResult } from "../api";
 import { pts, signed, thisWeek } from "../format";
 import { PlayerName, Stat } from "./common";
 import { ShareButton } from "./ShareCard";
@@ -149,4 +149,19 @@ export function TradeRow({ rank, result, league, onOpen, changes = [] }: {
       </div>
     </MoveRow>
   );
+}
+
+const list = (ps: Player[]) => ps.map((p) => p.name).join(" and ");
+
+/** What a counteroffer changes from the deal in the builder, one chip per side. */
+export function changeChips(c: Pick<Counteroffer, "give_added" | "give_removed" | "get_added" | "get_removed">): Chip[] {
+  const out: string[] = [];
+  const side = (added: Player[], removed: Player[], verb: string, also: string, without: string) => {
+    if (added.length && removed.length) out.push(`${verb} ${list(added)} instead of ${list(removed)}`);
+    else if (added.length) out.push(`${also} ${list(added)}`);
+    else if (removed.length) out.push(`${without} ${list(removed)}`);
+  };
+  side(c.give_added, c.give_removed, "Give", "Also give", "Keep");
+  side(c.get_added, c.get_removed, "Ask for", "Also ask for", "Don't ask for");
+  return out.map((text) => ({ text, tone: "info", title: "The change from the deal in the builder" }));
 }

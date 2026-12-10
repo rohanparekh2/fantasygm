@@ -28,23 +28,6 @@ export function RootingGuide({ league, me }: { league: League; me: string }) {
   );
 }
 
-/** The two games that matter most besides mine, for Home. */
-export function RootingSummary({ league, me, onMore }: { league: League; me: string; onMore: () => void }) {
-  const root = useRootFor(league, me);
-  const top = (root.data?.games ?? []).filter((g) => !g.mine && g.root_for).slice(0, 3);
-  if (root.error || (root.data && top.length === 0)) return null;
-  return (
-    <section className="card root-card">
-      <div className="root-card-head">
-        <h2>Who to root for</h2>
-        <button className="btn small" onClick={onMore}>All games →</button>
-      </div>
-      {!root.data ? <div className="muted small">Simulating this week's other games…</div>
-        : <ul className="root-list">{top.map((g) => <GameLine key={g.a.team_id} g={g} me={me} />)}</ul>}
-    </section>
-  );
-}
-
 /** Title and playoff chips, leaving out one that doesn't move (under 0.1 pts) unless both don't. */
 function Chips({ g }: { g: GameStakes }) {
   const title = Math.abs(g.title_change) >= 0.001;

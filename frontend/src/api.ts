@@ -87,6 +87,30 @@ export interface TeamOutlook {
 export interface Outlook {
   n_sims: number;
   teams: TeamOutlook[];
+  /** Each day's odds, oldest first: title and playoff odds by team id. Empty for demo leagues. */
+  history: { date: string; week: number; title: Record<string, number>; playoff: Record<string, number> }[];
+}
+
+/** One player, for the player panel. */
+export interface PlayerDetail {
+  player: Player;
+  team_id: string | null; // null: a free agent
+  team_name: string | null;
+  position: string;
+  position_rank: number; // by value, among every player in the league at his position
+  position_count: number;
+}
+
+/** Something the GM chat evaluated, shown under its answer. */
+export type ChatCard =
+  | { kind: "trade"; result: TradeResult; changes?: Record<"give_added" | "give_removed" | "get_added" | "get_removed", Player[]> }
+  | { kind: "pickup"; result: AddDropResult };
+
+export interface AskResult {
+  conversation_id: string | null;
+  text: string | null;
+  cards: ChatCard[];
+  error?: string; // no credentials, the API refused, ...
 }
 
 export interface Player {
@@ -436,6 +460,10 @@ export const api = {
   sources: () => request<Source[]>("/sources"),
   league: (key: string, refresh = false) => request<League>(`/leagues/${key}${refresh ? "?refresh=true" : ""}`),
   outlook: (key: string) => request<Outlook>(`/leagues/${key}/outlook`),
+  player: (key: string, id: string) => request<PlayerDetail>(`/leagues/${key}/players/${encodeURIComponent(id)}`),
+  assistant: () => request<{ configured: boolean }>("/assistant"),
+  ask: (key: string, body: { me: string; question: string; conversation_id: string | null }) =>
+    post<{ job_id: string }>(`/leagues/${key}/ask`, body),
   weekOdds: (key: string) => request<WeekOdds>(`/leagues/${key}/week-odds`),
   luck: (key: string, team: string) => request<Luck>(`/leagues/${key}/luck?team=${encodeURIComponent(team)}`),
   rootFor: (key: string, team: string) => request<RootFor>(`/leagues/${key}/root-for?team=${encodeURIComponent(team)}`),

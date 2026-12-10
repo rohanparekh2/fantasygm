@@ -1,177 +1,210 @@
-import type { ReactNode } from "react";
-import { api, type League, type LineupSwap, type PlayerUpdate, type StreamOption } from "../api";
-import { pct, pts, record, tradeDeadline } from "../format";
-import { useShared, type Tab } from "../hooks";
-
+import { useEffect, useRef, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import type { League, LineupSwap, Player, PlayerUpdate, StreamOption, TradeResult } from "../api";
+import { pts, tradeDeadline } from "../format";
+import type { Tab } from "../hooks";
+import { useOpenPlayer } from "../playerContext";
 import { WeekChip } from "./MoveRows";
-import { RootingSummary } from "./Rooting";
-import { useMatchup, useStartSit, useStreams } from "./ThisWeek";
-import type { FinderState } from "./TradeFinder";
+import { gain } from "./PickupList";
+import { useRootFor } from "./Rooting";
+import { useStartSit, useStreams } from "./ThisWeek";
+import { startFinder, type FinderState } from "./TradeFinder";
 
 interface Props {
   league: League;
   me: string;
   finder: FinderState | null;
+  setFinder: Dispatch<SetStateAction<FinderState | null>>;
   go: (tab: Tab) => void;
-  /** The demo banner, injury news and the like, shown under the summary. */
+  openTrade: (partner: string, give: string[], get: string[]) => void;
+  onAsk: () => void;
+  /** The demo banner, injury news and the like, shown under the feed. */
   children?: ReactNode;
 }
 
-/** The week at a glance: the matchup, the season, and what to do about them. */
-export function Home({ league, me, finder, go, children }: Props) {
-  const outlook = useShared(`${league.key}|${league.loaded_at ?? ""}|outlook`, () => api.outlook(league.key));
-  const matchup = useMatchup(league, me);
+type Card = { key: string; node: ReactNode } | { key: string; done: string };
+
+/** Today: this week's moves as a feed of cards, each with what it's worth and one thing to do about it. */
+export function Home({ league, me, finder, setFinder, go, openTrade, onAsk, children }: Props) {
   const lineup = useStartSit(league, me);
   const streams = useStreams(league, me);
-  const team = league.teams.find((t) => t.id === me)!;
+  const root = useRootFor(league, me);
+  const tradesOpen = !league.trades_closed;
 
-  const m = matchup.data?.matchup;
-  const rows = outlook.data ? [...outlook.data.teams].sort((a, b) => b.title_odds - a.title_odds) : [];
-  const mine = rows.find((r) => r.team_id === me);
-  const rank = mine ? rows.indexOf(mine) + 1 : null;
-  const categories = league.sport === "basketball";
+  // Look for trades in the background as soon as Today opens, once per team.
+  const started = useRef<string | null>(null);
+  useEffect(() => {
+    if (!tradesOpen || finder?.me === me || started.current === me) return;
+    started.current = me;
+    startFinder(league, me, setFinder).catch(() => { started.current = null; });
+  }, [league, me, finder?.me, tradesOpen, setFinder]);
+
+  const cards: Card[] = [];
+
+  // Lineup
+  if (lineup.error) cards.push({ key: "lineup", node: <Broken kind="Lineup" what="your lineup" /> });
+  else if (!lineup.data) cards.push({ key: "lineup", node: <Pending kind="Lineup" label="Checking every lineup…" /> });
+  else if (lineup.data.changes.length > 0) {
+    const [first, ...rest] = lineup.data.changes;
+    cards.push({ key: "lineup", node: (
+      <MoveCard kind={`Lineup · ${first.day ? weekday(first.day) : "this week"}`}
+        title={<SwapTitle s={first} />}
+        chips={<><WeekChip change={lineup.data.win_change} />{rest.length > 0 && <span className="pick-when inline">and {rest.length} more {rest.length === 1 ? "change" : "changes"}</span>}</>}
+        figure={lineup.data.win_change == null ? null : [pts(lineup.data.win_change), "win chance this week"]}
+        good={(lineup.data.win_change ?? 0) >= 0}
+        actions={<button className="btn primary" onClick={() => go("lineup")}>See lineup</button>} />
+    ) });
+  } else {
+    cards.push({ key: "lineup", done: lineup.data.note && lineup.data.lineup.length === 0 && lineup.data.days.length === 0
+      ? lineup.data.note : "your lineup is already the best one" });
+  }
+
+  // Pickup this week
+  if (streams.error) cards.push({ key: "pickup", node: <Broken kind="Pickup" what="the waiver wire" /> });
+  else if (!streams.data) cards.push({ key: "pickup", node: <Pending kind="Pickup" label="Trying every free agent…" /> });
+  else if (streams.data.plan.length > 0) {
+    const o = streams.data.plan[0];
+    const week = thisWeeks(o, league);
+    const objective = streams.data.objective;
+    const [value, measure] = gain(o, objective === "categories", objective === "title");
+    const target = o.weeks.find((w) => w.win_change > 0)?.week;
+    cards.push({ key: "pickup", node: (
+      <MoveCard kind={target == null || target === league.current_week ? "Pickup · this week" : `Pickup · for week ${target}`}
+        title={<>Add <Name p={o.add} />, drop <Name p={o.drop} /></>}
+        chips={<>
+          <WeekChip change={week} />
+          {o.headline && !/this week/i.test(o.headline) && <span className="pick-when inline">{o.headline.replace(/\.$/, "")}</span>}
+          {streams.data.plan.length > 1 && <span className="pick-when inline">{streams.data.plan.length - 1} more options</span>}
+        </>}
+        figure={[value + (measure.startsWith("pts") ? " pts" : ""), measure.replace(/^pts /, "")]}
+        good={!/^[−-]/.test(value)}
+        actions={<button className="btn primary" onClick={() => go("pickups")}>See pickups</button>} />
+    ) });
+  } else cards.push({ key: "pickup", done: streams.data.note?.replace(/\.$/, "").toLowerCase() ?? "no pickup is worth making this week" });
+
+  // Trade
+  if (!tradesOpen) cards.push({ key: "trade", done: `trades are closed. ${tradeDeadline(league)}` });
+  else {
+    const job = finder?.me === me ? finder.job : null;
+    const best = job?.status === "done" ? job.result?.suggestions[0] : undefined;
+    if (!job || job.status === "running") {
+      cards.push({ key: "trade", node: (
+        <Pending kind="Trade" label="Searching every team for deals that raise your title odds…"
+          progress={job?.stage === "simulating" && job.total ? job.progress / job.total : undefined} />
+      ) });
+    } else if (job.status === "error") cards.push({ key: "trade", node: <Broken kind="Trade" what="for trades" /> });
+    else if (best) cards.push({ key: "trade", node: <TradeCard t={best} label={league.wins_label} more={(job.result?.suggestions.length ?? 1) - 1}
+      onAll={() => go("finder")} onOpen={() => openTrade(best.partner, best.give.map((p) => p.id), best.get.map((p) => p.id))} /> });
+    else cards.push({ key: "trade", done: "no trade helps you without costing the other team" });
+  }
+
+  // Who to root for
+  const game = (root.data?.games ?? []).find((g) => !g.mine && g.root_for && g.title_change >= 0.001);
+  if (game) {
+    const [fav, other] = game.root_for === game.a.team_id ? [game.a, game.b] : [game.b, game.a];
+    cards.push({ key: "root", node: (
+      <MoveCard kind={`Root for · week ${root.data!.week}`}
+        title={<>{fav.name} over {other.name}</>}
+        chips={<span className="pick-when inline">Nothing to do, just watch</span>}
+        figure={[pts(game.title_change), "title odds if they win"]} good
+        actions={<button className="btn" onClick={() => go("standings")}>All games</button>} />
+    ) });
+  }
+
+  const live = cards.filter((c): c is { key: string; node: ReactNode } => "node" in c);
+  const done = cards.filter((c): c is { key: string; done: string } => "done" in c);
 
   return (
     <>
-      <div className="home-top">
-        <button className="home-card dark" onClick={() => go("lineup")}>
-          <div className="eyebrow">
-            {m ? `${m.kind === "playoff" ? m.round_name ?? "Playoffs" : `Week ${m.week}`} vs ${m.opponent_name}` : "This week"}
-          </div>
-          {matchup.error ? <div className="muted">Couldn't load the matchup.</div> : !matchup.data ? <Skeleton /> : m ? (
-            <>
-              <div className="home-figure">{pct(m.win, 0)}</div>
-              <div className="home-sub">
-                {m.kind === "playoff" && m.round_name === "Championship" ? "chance to win the title" : m.kind === "playoff" ? "chance to advance" : "chance to win the week"}
-                {!categories && <> · projected {m.stats[0].mine_proj.toFixed(1)}–{m.stats[0].theirs_proj.toFixed(1)}</>}
-                {m.in_progress && <span className="live-dot">Live</span>}
-              </div>
-            </>
-          ) : <div className="home-sub">{matchup.data.reason}</div>}
-          <span className="home-link">Matchup &amp; lineup →</span>
-        </button>
-
-        <button className="home-card dark" onClick={() => go("standings")}>
-          <div className="eyebrow">Your season · {record(team.record)}</div>
-          {outlook.error ? <div className="muted">Couldn't load the odds.</div> : !mine ? <Skeleton /> : (
-            <>
-              <div className="home-figure">{pct(mine.title_odds)}</div>
-              <div className="home-sub">
-                title odds · {rank && `${ordinal(rank)} of ${rows.length}`} · {pct(mine.playoff_odds, 0)} playoffs
-              </div>
-            </>
-          )}
-          <span className="home-link">Power rankings →</span>
-        </button>
+      <div className="feed-head">
+        <h1>{live.length === 0 ? "Nothing to do this week" : `${live.length} ${live.length === 1 ? "move" : "moves"} this week`}</h1>
+        <span className="muted">What to do before this week's games, and what each is worth</span>
       </div>
-
-      <section className="card todo">
-        <h2>This week's moves</h2>
-        <ol className="todo-list">
-          <Todo icon="1" title="Set your lineup" onClick={() => go("lineup")} action="Lineup"
-            state={lineup.error ? "error" : !lineup.data ? "loading" : lineup.data.changes.length > 0 ? "todo" : "done"}>
-            {lineup.error ? "Couldn't check your lineup." : !lineup.data ? "Checking every lineup…" :
-              lineup.data.changes.length > 0
-                ? <>{lineup.data.changes.length} change{lineup.data.changes.length === 1 ? "" : "s"}: {swapLine(lineup.data.changes[0])}{lineup.data.changes.length > 1 && <span className="muted"> · and {lineup.data.changes.length - 1} more</span>}<WeekChip change={lineup.data.win_change} /></>
-                : lineup.data.note && lineup.data.lineup.length === 0 && lineup.data.days.length === 0
-                  ? lineup.data.note : "Your lineup is already the best one."}
-          </Todo>
-
-          <Todo icon="2" title="Make a pickup" onClick={() => go("pickups")} action="Pickups"
-            state={streams.error ? "error" : !streams.data ? "loading" : streams.data.plan.length > 0 ? "todo" : "done"}>
-            {streams.error ? "Couldn't check the waiver wire." : !streams.data ? "Trying every free agent…" :
-              streams.data.plan.length > 0 ? (
-                <>
-                  <b>Add {streams.data.plan[0].add.name}, drop {streams.data.plan[0].drop.name}</b>
-                  <WeekChip change={thisWeeks(streams.data.plan[0], league)} />
-                  {streams.data.plan[0].headline && !/this week/i.test(streams.data.plan[0].headline) &&
-                    <span className="muted"> · {streams.data.plan[0].headline.replace(/\.$/, "")}</span>}
-                  {streams.data.plan.length > 1 && <span className="muted"> · and {streams.data.plan.length - 1} more</span>}
-                </>
-              ) : streams.data.note ?? "No pickup is worth making right now."}
-          </Todo>
-
-          {league.trades_closed ? (
-            <Todo icon="–" title="Look for a trade" onClick={() => go("finder")} action="Trades" state="idle">
-              <span className="muted">Trades are closed. {tradeDeadline(league)}</span>
-            </Todo>
-          ) : (
-            <Todo icon="3" title="Look for a trade" onClick={() => go("finder")} action="Trades"
-              state={finderState(finder, me)}>
-              {finderLine(finder, me)}
-            </Todo>
-          )}
-        </ol>
-      </section>
-
-      <RootingSummary league={league} me={me} onMore={() => go("standings")} />
-
+      <div className="feed">{live.map((c) => <div key={c.key}>{c.node}</div>)}</div>
+      <div className="feed-foot">
+        <span>{done.length > 0 && <>Done: {done.map((d) => d.done).join(" · ")}</>}</span>
+        <button className="link-btn" onClick={onAsk}>Ask your GM a question →</button>
+      </div>
       {children}
     </>
   );
 }
 
-function Todo({ icon, title, state, action, onClick, children }: {
-  icon: string; title: string; state: "todo" | "done" | "loading" | "error" | "idle"; action: string;
-  onClick: () => void; children: ReactNode;
+function MoveCard({ kind, title, chips, figure, good = true, actions }: {
+  kind: string; title: ReactNode; chips?: ReactNode; figure: [string, string] | null; good?: boolean; actions: ReactNode;
 }) {
   return (
-    <li className={`todo-item ${state}`}>
-      <span className="todo-icon" aria-hidden>{state === "done" ? "✓" : icon}</span>
-      <div className="todo-body">
-        <div className="todo-title">{title}{state === "done" && <span className="sr-only"> (done)</span>}</div>
-        <div className="todo-text">{state === "loading" ? <span className="muted">{children}</span> : children}</div>
+    <article className="move-card">
+      <div className="move-main">
+        <div className="move-kind">{kind}</div>
+        <div className="move-title">{title}</div>
+        {chips && <div className="move-chips">{chips}</div>}
       </div>
-      <button className="btn small" onClick={onClick}>{action} →</button>
-    </li>
+      {figure && (
+        <div className={`move-figure ${good ? "up" : "down"}`}><b>{figure[0]}</b><span>{figure[1]}</span></div>
+      )}
+      <div className="move-actions">{actions}</div>
+    </article>
   );
 }
 
-function finderState(f: FinderState | null, me: string) {
-  const job = f?.me === me ? f.job : null;
-  if (!job) return "idle" as const;
-  if (job.status === "running") return "loading" as const;
-  if (job.status === "error") return "error" as const;
-  return (job.result?.suggestions.length ?? 0) > 0 ? "todo" as const : "done" as const;
-}
-
-function finderLine(f: FinderState | null, me: string): ReactNode {
-  const job = f?.me === me ? f.job : null;
-  if (!job) return "Search every team for deals that raise your title odds and that they'd likely accept.";
-  if (job.status === "running") return "Searching for trades…";
-  if (job.status === "error") return "The search failed. Try again on the Trades tab.";
-  const best = job.result?.suggestions[0];
-  if (!best) return "No trade found that helps you without hurting them.";
-  const names = (ps: { name: string }[]) => ps.map((p) => p.name).join(" + ");
+function TradeCard({ t, label, more, onAll, onOpen }: { t: TradeResult; label: string; more: number; onAll: () => void; onOpen: () => void }) {
+  const cost = t.theirs.title_odds_change < -0.0005;
   return (
-    <>
-      <b>Give {names(best.give)}, get {names(best.get)}</b> <WeekChip change={best.week_change} />
-      <span className="muted"> from {best.partner_name} · {pts(best.mine.title_odds_change)} title odds</span>
-    </>
+    <MoveCard kind={`Trade · with ${t.partner_name}`}
+      title={<>Get <Names ps={t.get} /> for <Names ps={t.give} /></>}
+      chips={<>
+        <WeekChip change={t.week_change} />
+        <span className="pick-when inline fair">No loss in projected {label} for them</span>
+        {cost && <span className="pick-when inline cost">Costs them {pts(-t.theirs.title_odds_change).replace("+", "")} title odds</span>}
+        {more > 0 && <span className="pick-when inline">{more} more {more === 1 ? "deal" : "deals"}</span>}
+      </>}
+      figure={[pts(t.mine.title_odds_change), "title odds"]} good={t.mine.title_odds_change >= 0}
+      actions={<><button className="btn" onClick={onAll}>All deals</button><button className="btn primary" onClick={onOpen}>Open in builder</button></>} />
   );
 }
+
+function Pending({ kind, label, progress }: { kind: string; label: string; progress?: number }) {
+  return (
+    <article className="move-card pending" aria-busy="true">
+      <div className="move-main">
+        <div className="move-kind">{kind}</div>
+        <div className="move-title muted">{label}</div>
+        {progress != null && <div className="move-progress"><span style={{ width: `${Math.round(progress * 100)}%` }} /></div>}
+      </div>
+    </article>
+  );
+}
+
+function Broken({ kind, what }: { kind: string; what: string }) {
+  return (
+    <article className="move-card">
+      <div className="move-main"><div className="move-kind">{kind}</div><div className="move-title muted">Couldn't check {what}.</div></div>
+    </article>
+  );
+}
+
+/** A player's name that opens the player panel. */
+function Name({ p }: { p: Player }) {
+  const open = useOpenPlayer();
+  return open ? <button type="button" className="pn-link" onClick={() => open(p.id)}>{p.name}</button> : <>{p.name}</>;
+}
+
+function Names({ ps }: { ps: Player[] }) {
+  return <>{ps.map((p, i) => <span key={p.id}>{i > 0 && (i === ps.length - 1 ? " and " : ", ")}<Name p={p} /></span>)}</>;
+}
+
+function SwapTitle({ s }: { s: LineupSwap }) {
+  return <>Start <Name p={s.start} /> over <Name p={s.sit} /></>;
+}
+
+const weekday = (day: string) => new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { weekday: "long" });
 
 /** A pickup's change in the chance to win this week's matchup; null when its first week isn't this one (a bye). */
 function thisWeeks(o: StreamOption, league: League): number | null {
   return o.weeks.length === 0 || o.weeks[0].week === league.current_week ? o.win_change : null;
 }
 
-function swapLine(s: LineupSwap) {
-  const day = s.day ? new Date(`${s.day}T12:00:00`).toLocaleDateString(undefined, { weekday: "short" }) + ": " : "";
-  return `${day}start ${s.start.name} over ${s.sit.name}`;
-}
-
-function Skeleton() {
-  return <div className="skeleton" aria-label="Loading" />;
-}
-
-function ordinal(n: number) {
-  const s = ["th", "st", "nd", "rd"];
-  const v = n % 100;
-  return n + (s[(v - 20) % 10] || s[v] || s[0]);
-}
-
-/** Injury news from the last day on my team, for Home. */
+/** Injury news from the last day on my team, for Today. */
 export function MyInjuries({ league, me }: { league: League; me: string }) {
   const cutoff = Date.now() - 24 * 3600 * 1000;
   const mine: PlayerUpdate[] = league.updates
@@ -189,4 +222,3 @@ export function MyInjuries({ league, me }: { league: League; me: string }) {
     </div>
   );
 }
-

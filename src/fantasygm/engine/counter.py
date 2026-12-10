@@ -17,8 +17,11 @@ from typing import Callable
 from fantasygm.engine.search import TradeSuggestion
 from fantasygm.engine.simulator import SampleCache, SeasonOutlook
 from fantasygm.engine.trades import evaluate_trade, execute_trade
-from fantasygm.models import League, Player, Trade
+from fantasygm.models import League, Player, Sport, Trade
 from fantasygm.sports.base import SportModule
+
+# A change in projected wins a manager reads as "about even" (as the trade verdict in the app does).
+EVEN_WINS = {Sport.BASKETBALL: 0.5, Sport.FOOTBALL: 0.15}
 
 STEPS = 2  # players changed, at most
 MAX_SIDE = 3  # players on a side, at most

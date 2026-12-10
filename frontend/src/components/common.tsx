@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { ApiError, type Player } from "../api";
 import { NOISE, pct, pts, signed } from "../format";
+import { useOpenPlayer } from "../playerContext";
 
 export function Loading({ label, hint }: { label: string; hint?: string }) {
   return (
@@ -56,13 +57,20 @@ export function BeforeAfter({ before, after, format = pct }: { before: number; a
 
 const HEALTHY = new Set(["ACTIVE", "NORMAL", "HEALTHY"]);
 
-export function PlayerName({ player, sub = true }: { player: Player; sub?: boolean }) {
+/**
+ * A player's name, injury badge and positions. With `link`, the name opens the player panel; leave it
+ * off inside a button or label (a button can't hold another).
+ */
+export function PlayerName({ player, sub = true, link = false }: { player: Player; sub?: boolean; link?: boolean }) {
+  const open = useOpenPlayer();
   // Platforms report healthy players as ACTIVE or NORMAL too: only flag real statuses.
   const status = typeof player.injury_status === "string" ? player.injury_status : "";
   const out = status && !HEALTHY.has(status.toUpperCase()) ? status : null;
   return (
     <span className="player-name">
-      <span className="pn">{player.name}</span>
+      {link && open
+        ? <button type="button" className="pn pn-link" onClick={() => open(player.id)}>{player.name}</button>
+        : <span className="pn">{player.name}</span>}
       {out && <span className="badge warn" title={player.out_until_week ? `Assumed out until week ${player.out_until_week}` : undefined}>{out}</span>}
       {sub && (
         <span className="pn-sub">

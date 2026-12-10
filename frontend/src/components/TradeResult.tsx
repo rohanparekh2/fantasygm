@@ -36,12 +36,12 @@ export function TradeSummary({ result }: { result: TradeResult }) {
     <div className="trade-sides">
       <div className="side">
         <div className="side-label">You give</div>
-        {result.give.length ? result.give.map((p) => <PlayerName key={p.id} player={p} />) : <span className="muted">Nothing</span>}
+        {result.give.length ? result.give.map((p) => <PlayerName key={p.id} player={p} link />) : <span className="muted">Nothing</span>}
       </div>
       <div className="swap" aria-hidden>⇄</div>
       <div className="side">
         <div className="side-label">You get from {result.partner_name}</div>
-        {result.get.length ? result.get.map((p) => <PlayerName key={p.id} player={p} />) : <span className="muted">Nothing</span>}
+        {result.get.length ? result.get.map((p) => <PlayerName key={p.id} player={p} link />) : <span className="muted">Nothing</span>}
       </div>
     </div>
   );

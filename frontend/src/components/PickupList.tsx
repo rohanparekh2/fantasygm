@@ -96,7 +96,7 @@ function PickRow({ o, rank, categories, title, onSeasonImpact }: {
 }
 
 /** The gain, as [number, what it measures]. */
-function gain(o: StreamOption, categories: boolean, title: boolean): [string, string] {
+export function gain(o: StreamOption, categories: boolean, title: boolean): [string, string] {
   if (categories) return [signed(o.expected_wins_change, 2), "categories"];
   if (title) return [titlePts(o.score).replace(" pts", ""), "pts title odds"];
   if (o.schedule.length > 0 && o.weeks.length > 1) return [pts(o.score).replace(" pts", ""), "pts to win, weeks ahead"];

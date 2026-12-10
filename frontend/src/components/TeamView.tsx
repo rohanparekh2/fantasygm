@@ -76,7 +76,7 @@ export function TeamView({ league, me, teamId, onTeam, onTrade }: Props) {
                 <tbody>
                   {team.data.players.map((p) => (
                     <tr key={p.id}>
-                      <td><PlayerName player={p} /></td>
+                      <td><PlayerName player={p} link /></td>
                       <td className="num strong">{p.value.toFixed(1)}</td>
                       {columns.map((c) => <td className="num" key={c}>{stat(c, p.stats[c])}</td>)}
                       <td className="actions">

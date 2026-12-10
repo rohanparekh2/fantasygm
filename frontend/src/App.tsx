@@ -1,8 +1,12 @@
-import { useEffect, useMemo, useState } from "react";
-import { ApiError, api, type League, type PlayerUpdate, type TeamSummary } from "./api";
-import { useAsync, useUrlState, type Tab, type UrlState } from "./hooks";
+import { useCallback, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
+import { ApiError, api, type League, type Outlook, type PlayerUpdate, type TeamSummary } from "./api";
+import { useAsync, useShared, useUrlState, type Tab, type UrlState } from "./hooks";
 import { ErrorCard, Loading, TeamAvatar } from "./components/common";
-import { record, tradeDeadline } from "./format";
+import { pct, pts, record, tradeDeadline } from "./format";
+import { PlayerContext } from "./playerContext";
+import { ChatPanel, emptyChat, type ChatState } from "./components/ChatPanel";
+import { PlayerDrawer } from "./components/PlayerDrawer";
+import { useMatchup } from "./components/ThisWeek";
 import { ConnectLeague } from "./components/ConnectLeague";
 import { LoginPanel } from "./components/LoginPanel";
 import { Standings } from "./components/Standings";
@@ -11,18 +15,17 @@ import { TeamView } from "./components/TeamView";
 import { TradeBuilder } from "./components/TradeBuilder";
 import { LineupView, PickupsView } from "./components/ThisWeek";
 import { Home, MyInjuries } from "./components/Home";
-import { TradeFinder, type FinderState } from "./components/TradeFinder";
+import { TradeFinder, useFinderJob, type FinderState } from "./components/TradeFinder";
 import { SeasonPlan, type PlanState } from "./components/SeasonPlan";
 import { Waivers, type PickupsState } from "./components/Waivers";
 
-/** The nav: one item per job. Items with two views get a switch at the top of the page. */
-const NAV: { label: string; tabs: Tab[]; views?: [Tab, string][]; plan?: boolean }[] = [
-  { label: "Home", tabs: ["home"] },
-  { label: "Lineup", tabs: ["lineup"] },
-  { label: "Pickups", tabs: ["pickups", "waivers"], views: [["pickups", "This week"], ["waivers", "Rest of season"]] },
+/** The nav: one item per job. Items with several views get a switch at the top of the page. */
+const NAV: { label: string; tabs: Tab[]; views?: [Tab, string][] }[] = [
+  { label: "Today", tabs: ["home"] },
+  { label: "My team", tabs: ["lineup", "pickups", "waivers", "plan"],
+    views: [["lineup", "Lineup"], ["pickups", "Pickups this week"], ["waivers", "Rest of season"], ["plan", "Season plan"]] },
   { label: "Trades", tabs: ["finder", "trade"], views: [["finder", "Suggested deals"], ["trade", "Build your own"]] },
   { label: "League", tabs: ["standings", "luck", "team"], views: [["standings", "Power rankings"], ["luck", "Luck & recap"], ["team", "Rosters"]] },
-  { label: "Season plan", tabs: ["plan"], plan: true },
 ];
 
 /** The season plan prices categories, so it needs a category league. */
@@ -62,6 +65,24 @@ export default function App() {
   const [plan, setPlan] = useState<PlanState | null>(null);
 
   const me = useMemo(() => pickMe(league.data, url.me), [league.data, url.me]);
+  useFinderJob(finder, setFinder);
+
+  // The player panel and the GM chat sit over every page.
+  const [playerId, setPlayerId] = useState<string | null>(null);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chat, setChat] = useState<ChatState>(() => emptyChat("", ""));
+  const [question, setQuestion] = useState<string | null>(null);
+  useEffect(() => {
+    if (leagueKey && me && (chat.league !== leagueKey || chat.me !== me)) setChat(emptyChat(leagueKey, me));
+    setPlayerId(null);
+  }, [leagueKey, me]); // eslint-disable-line react-hooks/exhaustive-deps
+  const closeChat = useCallback(() => setChatOpen(false), []);
+  const closePlayer = useCallback(() => setPlayerId(null), []);
+  const ask = (q?: string) => {
+    setPlayerId(null);
+    setChatOpen(true);
+    if (q) setQuestion(q);
+  };
 
   const selectLeague = (key: string) => {
     setFinder(null);
@@ -97,8 +118,14 @@ export default function App() {
     setConnecting(true);
   };
 
-  const openTrade = (partner: string, give: string[], get: string[]) =>
+  const openTrade = (partner: string, give: string[], get: string[]) => {
+    setPlayerId(null);
     setUrl({ tab: "trade", partner, give, get });
+  };
+  const openPickup = (add: string, drop: string | null) => {
+    setPlayerId(null);
+    setUrl({ tab: "waivers", add, drop });
+  };
 
   const loginNeeded = league.error instanceof ApiError && league.error.login;
 
@@ -108,7 +135,8 @@ export default function App() {
   const showLeague = !connecting && league.data && me && myTeam && !league.loading;
 
   return (
-    <div className="app">
+    <PlayerContext.Provider value={showLeague ? setPlayerId : null}>
+    <div className={`app ${chatOpen && showLeague ? "chat-open" : ""}`}>
       <header className="masthead">
         <div className="topbar">
           <div className="topbar-inner">
@@ -141,6 +169,12 @@ export default function App() {
                   </select>
                 </label>
               )}
+              {showLeague && (
+                <button className="btn ask-btn" onClick={() => (chatOpen ? setChatOpen(false) : ask())} aria-expanded={chatOpen}>
+                  <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden><path d="M4 5h12v8H9l-4 3v-3H4z" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" /></svg>
+                  Ask your GM
+                </button>
+              )}
               <button className={`btn volt ${connecting ? "on" : ""}`} onClick={() => setConnecting(true)}
                 aria-pressed={connecting}>
                 <span aria-hidden>+</span> Connect league
@@ -159,7 +193,7 @@ export default function App() {
       {!connecting && (
         <nav className="tabs" aria-label="Views">
           <div className="tabs-inner">
-            {NAV.filter((n) => !n.plan || hasPlan(league.data)).map((n) => {
+            {NAV.map((n) => {
               const active = n.tabs.includes(url.tab);
               return (
                 <button key={n.label} className={`tab ${active ? "active" : ""}`}
@@ -202,8 +236,8 @@ export default function App() {
             {newer && (
               <NewDataNotice since={league.data!} newer={newer} me={me!} onShow={league.reload} />
             )}
-            <SubNav tab={url.tab} go={(tab) => setUrl({ tab })} />
-            <ViewSwitch league={league.data!} me={me!} url={url} setUrl={setUrl} openTrade={openTrade}
+            <SubNav tab={url.tab} go={(tab) => setUrl({ tab })} plan={hasPlan(league.data)} />
+            <ViewSwitch league={league.data!} me={me!} url={url} setUrl={setUrl} openTrade={openTrade} onAsk={() => ask()}
               finder={finder} setFinder={setFinder} pickups={pickups} setPickups={setPickups} plan={plan} setPlan={setPlan}>
               {source?.demo && <DemoBanner hasOwn={ownLeagues.length > 0} onConnect={() => setConnecting(true)} />}
               <InjuryNews league={league.data!} me={me!} />
@@ -212,6 +246,18 @@ export default function App() {
           </>
         )}
       </main>
+
+      {showLeague && (
+        <>
+          <ChatPanel league={league.data!} me={me!} open={chatOpen} onClose={closeChat} chat={chat} setChat={setChat}
+            question={question} onQuestionSent={() => setQuestion(null)}
+            onOpenTrade={openTrade} onOpenPickup={openPickup} />
+          {playerId && (
+            <PlayerDrawer league={league.data!} me={me!} id={playerId} onClose={closePlayer}
+              onTrade={openTrade} onPickup={(add) => openPickup(add, null)} onAsk={ask} />
+          )}
+        </>
+      )}
 
       <footer className="footer">
         <div className="footer-inner">
@@ -223,6 +269,7 @@ export default function App() {
         </div>
       </footer>
     </div>
+    </PlayerContext.Provider>
   );
 }
 
@@ -233,7 +280,8 @@ interface ViewProps {
   setUrl: (patch: Partial<UrlState>) => void;
   openTrade: (partner: string, give: string[], get: string[]) => void;
   finder: FinderState | null;
-  setFinder: (s: FinderState | null) => void;
+  setFinder: Dispatch<SetStateAction<FinderState | null>>;
+  onAsk: () => void;
   pickups: PickupsState | null;
   setPickups: (s: PickupsState | null) => void;
   plan: PlanState | null;
@@ -242,13 +290,13 @@ interface ViewProps {
   children?: React.ReactNode;
 }
 
-/** The switch between a nav item's two views (This week / Rest of season, and so on). */
-function SubNav({ tab, go }: { tab: Tab; go: (tab: Tab) => void }) {
+/** The switch between a nav item's views (Lineup / Pickups this week / Rest of season, and so on). */
+function SubNav({ tab, go, plan }: { tab: Tab; go: (tab: Tab) => void; plan: boolean }) {
   const item = NAV.find((n) => n.tabs.includes(tab));
   if (!item?.views) return null;
   return (
     <div className="subnav segmented big" role="tablist" aria-label={item.label}>
-      {item.views.map(([id, label]) => (
+      {item.views.filter(([id]) => id !== "plan" || plan).map(([id, label]) => (
         <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? "on" : ""} onClick={() => go(id)}>
           {label}
         </button>
@@ -257,11 +305,12 @@ function SubNav({ tab, go }: { tab: Tab; go: (tab: Tab) => void }) {
   );
 }
 
-function ViewSwitch({ league, me, url, setUrl, openTrade, finder, setFinder, pickups, setPickups, plan, setPlan, children }: ViewProps) {
+function ViewSwitch({ league, me, url, setUrl, openTrade, onAsk, finder, setFinder, pickups, setPickups, plan, setPlan, children }: ViewProps) {
   return (
     <div key={league.loaded_at ?? ""} className="view">
       {url.tab === "home" && (
-        <Home league={league} me={me} finder={finder} go={(tab) => setUrl({ tab })}>
+        <Home league={league} me={me} finder={finder} setFinder={setFinder} go={(tab) => setUrl({ tab })}
+          openTrade={openTrade} onAsk={onAsk}>
           <MyInjuries league={league} me={me} />
           {children}
         </Home>
@@ -311,7 +360,7 @@ function ViewSwitch({ league, me, url, setUrl, openTrade, finder, setFinder, pic
   );
 }
 
-/** My team front and center, like the header of a fantasy team page. */
+/** My team front and center, with the numbers that matter always in view: title and playoff odds, this week. */
 function LeagueBand({ league, team, demo, onMe, onRefresh, onRemove }: {
   league: League; team: TeamSummary; demo: boolean; onMe: (id: string) => void; onRefresh: () => void;
   onRemove?: () => void;
@@ -320,23 +369,27 @@ function LeagueBand({ league, team, demo, onMe, onRefresh, onRemove }: {
   const format = league.sport === "basketball"
     ? league.scoring_type === "h2h_points" ? "H2H points" : `${league.categories.length}-cat H2H`
     : "H2H points";
+  const outlook = useShared(`${league.key}|${league.loaded_at ?? ""}|outlook`, () => api.outlook(league.key));
+  const matchup = useMatchup(league, team.id);
+  const rows = outlook.data ? [...outlook.data.teams].sort((a, b) => b.title_odds - a.title_odds) : [];
+  const mine = rows.find((r) => r.team_id === team.id);
+  const rank = mine ? rows.indexOf(mine) + 1 : null;
+  const m = matchup.data?.matchup;
   return (
     <div className="league-band">
       <div className="band-inner">
-        <TeamAvatar id={team.id} name={team.name} size={64} />
+        <TeamAvatar id={team.id} name={team.name} size={56} />
         <div className="band-text">
           <div className="band-eyebrow">
-            <span className="sport-chip">{league.sport === "basketball" ? "🏀 NBA" : "🏈 NFL"}</span>
+            <span className="sport-chip">{league.sport === "basketball" ? "NBA" : "NFL"}</span>
             {league.name}
             {demo && <span className="demo-chip">Demo</span>}
           </div>
           <h1>{team.name}</h1>
           <div className="band-stats">
-            <span><b>{record(team.record)}</b> record</span>
-            <span><b>{playoffs ? "Playoffs" : `Wk ${league.current_week}`}</b>{playoffs ? "" : ` of ${league.regular_season_weeks}`}</span>
-            <span><b>{league.teams.length}</b> teams</span>
-            <span><b>Top {league.playoff_teams}</b> make playoffs</span>
-            <span><b>{format}</b></span>
+            <span><b>{record(team.record)}</b>{rank && <> · <b>{ordinal(rank)}</b> in title odds</>}</span>
+            <span><b>{playoffs ? "Playoffs" : `Week ${league.current_week}`}</b>{playoffs ? "" : ` of ${league.regular_season_weeks}`}</span>
+            <span>{league.teams.length} teams · top {league.playoff_teams} make playoffs · {format}</span>
           </div>
         </div>
         <div className="band-actions">
@@ -358,8 +411,66 @@ function LeagueBand({ league, team, demo, onMe, onRefresh, onRemove }: {
           )}
         </div>
       </div>
+      <div className="odds-strip">
+        <div className="odds-inner">
+          <div className="odds-item">
+            <span className="odds-label">Title odds</span>
+            <span className="odds-row">
+              <b className="odds-value volt">{mine ? pct(mine.title_odds) : "…"}</b>
+              {outlook.data && <Trend outlook={outlook.data} team={team.id} />}
+            </span>
+          </div>
+          <div className="odds-item">
+            <span className="odds-label">Playoff odds</span>
+            <b className="odds-value">{mine ? pct(mine.playoff_odds, 0) : "…"}</b>
+          </div>
+          <div className="odds-item">
+            <span className="odds-label">
+              {m ? `${m.kind === "playoff" ? m.round_name ?? "Playoffs" : "This week"} vs ${m.opponent_name}` : "This week"}
+              {m?.in_progress && <> <span className="live-dot">Live</span></>}
+            </span>
+            <b className="odds-value">{m ? <>{pct(m.win, 0)} <small>to {m.kind === "playoff" ? "advance" : "win"}</small></> : matchup.data ? <small>No game</small> : "…"}</b>
+          </div>
+          <div className="odds-item">
+            <span className="odds-label">Projected</span>
+            <b className="odds-value">{mine ? <>{mine.expected_wins.toFixed(1)} <small>{league.wins_label}</small></> : "…"}</b>
+          </div>
+        </div>
+      </div>
     </div>
   );
+}
+
+/** The team's title odds over the days they've been recorded, with the change over the last week. */
+function Trend({ outlook, team }: { outlook: Outlook; team: string }) {
+  const points = outlook.history.filter((h) => h.title[team] != null);
+  if (points.length < 2) return null;
+  const ys = points.map((h) => h.title[team]);
+  const lo = Math.min(...ys), hi = Math.max(...ys), span = hi - lo || 1;
+  const w = 96, h = 28;
+  const line = ys.map((y, i) => `${(i / (ys.length - 1)) * w},${h - 3 - ((y - lo) / span) * (h - 6)}`).join(" ");
+  const weekAgo = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10);
+  const base = [...points].reverse().find((p) => p.date <= weekAgo) ?? points[0];
+  const change = ys[ys.length - 1] - base.title[team];
+  const since = new Date(`${base.date}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return (
+    <span className="trend">
+      <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} role="img" aria-label={`Title odds since ${points[0].date}`}>
+        <polyline points={line} fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+      </svg>
+      {Math.abs(change) >= 0.001 && (
+        <span className={change > 0 ? "trend-up" : "trend-down"}>
+          <span aria-hidden>{change > 0 ? "▲" : "▼"}</span> {pts(change).replace(/^[+-]/, "")} since {since}
+        </span>
+      )}
+    </span>
+  );
+}
+
+function ordinal(n: number) {
+  const s = ["th", "st", "nd", "rd"];
+  const v = n % 100;
+  return n + (s[(v - 20) % 10] || s[v] || s[0]);
 }
 
 function DemoBanner({ hasOwn, onConnect }: { hasOwn: boolean; onConnect: () => void }) {

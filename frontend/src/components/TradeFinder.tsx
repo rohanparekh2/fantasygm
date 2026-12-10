@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { api, type Job, type League, type TradeResult } from "../api";
 import { ErrorCard, Section } from "./common";
 import { TradeRow } from "./MoveRows";
@@ -12,12 +12,40 @@ export interface FinderState {
   job: Job;
 }
 
+type SetFinder = Dispatch<SetStateAction<FinderState | null>>;
+
 interface Props {
   league: League;
   me: string;
   state: FinderState | null;
-  setState: (s: FinderState | null) => void;
+  setState: SetFinder;
   onOpen: (r: TradeResult) => void;
+}
+
+/** Start a trade search. Results land in the app's finder state, which survives switching pages. */
+export async function startFinder(league: League, me: string, setState: SetFinder,
+  { partner = null, maxPlayers = 2, titleCost = true }: { partner?: string | null; maxPlayers?: number; titleCost?: boolean } = {}) {
+  const { job_id } = await api.search(league.key, { me, partner, max_players: maxPlayers, protect_partner_title: !titleCost });
+  setState({ me, partner, maxPlayers, titleCost, job: { id: job_id, status: "running", stage: "starting", progress: 0, total: 0, result: null, error: null } });
+}
+
+/** Poll a running search, wherever the page is. Used once, by the app. */
+export function useFinderJob(state: FinderState | null, setState: SetFinder) {
+  const job = state?.job;
+  const running = job?.status === "running";
+  useEffect(() => {
+    if (!running || !job) return;
+    const id = setInterval(async () => {
+      try {
+        const next = await api.job<{ suggestions: TradeResult[] }>(job.id);
+        setState((cur) => (cur && cur.job.id === next.id ? { ...cur, job: next } : cur));
+      } catch (e) {
+        setState((cur) => (cur && cur.job.id === job.id
+          ? { ...cur, job: { ...cur.job, status: "error", error: e instanceof Error ? e.message : String(e) } } : cur));
+      }
+    }, 500);
+    return () => clearInterval(id);
+  }, [running, job?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
 const STAGES: Record<string, string> = {
@@ -33,32 +61,14 @@ export function TradeFinder({ league, me, state, setState, onOpen }: Props) {
   const [maxPlayers, setMaxPlayers] = useState(state?.maxPlayers ?? 2);
   const [titleCost, setTitleCost] = useState(state?.titleCost ?? true);
   const [error, setError] = useState<unknown>(null);
-  const stateRef = useRef(state);
-  stateRef.current = state;
 
   const job = state?.me === me ? state.job : null;
   const running = job?.status === "running";
 
-  // Poll the running job.
-  useEffect(() => {
-    if (!running || !job) return;
-    const id = setInterval(async () => {
-      try {
-        const next = await api.job<{ suggestions: TradeResult[] }>(job.id);
-        const cur = stateRef.current;
-        if (cur && cur.job.id === next.id) setState({ ...cur, job: next });
-      } catch (e) {
-        setError(e);
-      }
-    }, 400);
-    return () => clearInterval(id);
-  }, [running, job?.id]); // eslint-disable-line react-hooks/exhaustive-deps
-
   const start = async () => {
     setError(null);
     try {
-      const { job_id } = await api.search(league.key, { me, partner, max_players: maxPlayers, protect_partner_title: !titleCost });
-      setState({ me, partner, maxPlayers, titleCost, job: { id: job_id, status: "running", stage: "starting", progress: 0, total: 0, result: null, error: null } });
+      await startFinder(league, me, setState, { partner, maxPlayers, titleCost });
     } catch (e) {
       setError(e);
     }

@@ -217,3 +217,18 @@ def test_counteroffers(client):
         assert c["give_added"] or c["give_removed"] or c["get_added"] or c["get_removed"]
     bad = {**body, "partner": "t0"}
     assert client.post("/api/leagues/demo-football/counteroffers", json=bad).status_code == 400
+
+
+def test_player_detail(client):
+    team = client.get("/api/leagues/demo-football/teams/t1").json()
+    best = team["players"][0]
+    res = client.get(f"/api/leagues/demo-football/players/{best['id']}").json()
+    assert res["player"]["name"] == best["name"] and res["team_id"] == "t1"
+    assert 1 <= res["position_rank"] <= res["position_count"]
+    assert client.get("/api/leagues/demo-football/players/nope").status_code == 404
+
+
+def test_assistant_status_and_demo_odds_history(client):
+    assert set(client.get("/api/assistant").json()) == {"configured"}
+    out = client.get("/api/leagues/demo-football/outlook?sims=300").json()
+    assert out["history"] == []  # demo leagues don't change, so they keep no history

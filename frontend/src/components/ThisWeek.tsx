@@ -207,14 +207,14 @@ function Lineup({ s, categories }: { s: StartSit; categories: boolean }) {
               {s.lineup.map((x) => (
                 <tr key={x.player.id}>
                   <td className="muted">{x.slot}</td>
-                  <td><PlayerName player={x.player} />{s.changes.some((c) => c.start.id === x.player.id) && <span className="tag good">Start</span>}</td>
+                  <td><PlayerName player={x.player} link />{s.changes.some((c) => c.start.id === x.player.id) && <span className="tag good">Start</span>}</td>
                   <td className="num">{x.projection.toFixed(1)}</td>
                 </tr>
               ))}
               {s.bench.map((x) => (
                 <tr key={x.player.id} className="muted">
                   <td>BN</td>
-                  <td><PlayerName player={x.player} />{s.changes.some((c) => c.sit.id === x.player.id) && <span className="tag weak">Sit</span>}</td>
+                  <td><PlayerName player={x.player} link />{s.changes.some((c) => c.sit.id === x.player.id) && <span className="tag weak">Sit</span>}</td>
                   <td className="num">{x.projection.toFixed(1)}</td>
                 </tr>
               ))}
