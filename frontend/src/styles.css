@@ -562,6 +562,7 @@ button, select, input { font: inherit; color: inherit; }
 
 @media (max-width: 860px) {
   .home-top { grid-template-columns: 1fr; }
+  .recap-grid { grid-template-columns: 1fr; }
   .home-figure { font-size: 3rem; }
   .todo-item { flex-wrap: wrap; }
   .todo-item .btn { margin-left: 44px; }
@@ -604,6 +605,37 @@ button, select, input { font: inherit; color: inherit; }
 .pick-player.drop .pn { color: var(--ink-2); font-weight: 560; }
 .pick-when { justify-self: end; font-size: 0.78rem; font-weight: 650; color: var(--ink-2); background: var(--surface-2); border-radius: 999px; padding: 3px 10px; white-space: nowrap; }
 .pick-when:empty { display: none; }
+.recap-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.recap-title { font-size: 1.6rem; margin: 4px 0 2px; }
+.recap-title.win { color: var(--good); }
+.recap-title.loss { color: var(--bad); }
+.recap-score { font-family: var(--display); font-size: 1.3rem; font-weight: 800; }
+.recap-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--hairline); }
+.recap-big { font-size: 1.35rem; font-weight: 750; margin: 4px 0 6px; }
+.recap-big.up { color: var(--good); }
+.recap-big.down { color: var(--bad); }
+.recap-dots { display: flex; gap: 6px; margin-bottom: 8px; }
+.recap-dots span { width: 14px; height: 14px; border-radius: 50%; background: var(--ink-3); opacity: 0.35; }
+.recap-dots span.won { background: var(--good); opacity: 1; }
+.recap-dots span.lost { background: var(--bad); opacity: 1; }
+.recap-lines { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.recap-line { display: flex; flex-direction: column; align-items: center; min-width: 70px; padding: 8px 10px; border-radius: 10px; background: var(--surface-2); }
+.recap-line.win b { color: var(--good); }
+.recap-line.loss b { color: var(--bad); }
+.recap-stat { font-size: 0.72rem; font-weight: 700; color: var(--ink-2); }
+.recap-notes { margin-top: 14px; }
+.root-list { list-style: none; margin: 0; padding: 0; }
+.root-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 0; border-top: 1px solid var(--hairline); }
+.root-line:first-child { border-top: 0; }
+.root-line.mine { background: var(--surface-2); margin: 0 -12px; padding: 11px 12px; border-radius: 10px; border-top: 0; }
+.root-line.mine + .root-line { border-top: 0; }
+.root-text { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; min-width: 0; }
+.root-chips { display: flex; gap: 6px; flex: none; }
+.root-chips .pick-when.inline { margin-left: 0; }
+.root-card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.root-card-head h2 { margin: 0; }
+.week-cell { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 3px; }
+.pick-when.inline { display: inline-block; margin-left: 8px; vertical-align: 1px; font-size: 0.72rem; padding: 1px 8px; }
 .pick-chips { justify-self: end; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .pick-gain { display: flex; flex-direction: column; align-items: flex-end; line-height: 1.1; min-width: 92px; }
 .pick-gain b { font-family: var(--display); font-size: 1.35rem; font-weight: 800; color: var(--good); font-variant-numeric: tabular-nums; }
@@ -696,6 +728,8 @@ button, select, input { font: inherit; color: inherit; }
 /* Trade finder: deals as compact rows (shares the pickup row styles) */
 .pick-when.cost { background: var(--bad-wash); color: var(--bad); }
 .pick-when.fair { background: var(--good-wash); color: var(--good); }
+.pick-when.info { background: var(--accent-wash); color: var(--accent-strong); }
+.counter-empty { margin: 4px 0 0; }
 .deal-stats { display: flex; gap: 28px; flex-wrap: wrap; }
 .deal-stats .mini-stat { text-align: left; }
 .deal-actions { display: inline-flex; gap: 8px; align-items: center; }

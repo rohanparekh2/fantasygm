@@ -218,7 +218,7 @@ def category_plan(
         pickups.sort(key=lambda s: s.rank, reverse=True)
         pickups = with_week_change(league, sport, team_id, pickups[:4], seed)
         trades = trades_with_week_change(league, sport, trades[:4], seed)
-        trades.sort(key=lambda s: s.score, reverse=True)
+        trades.sort(key=lambda s: s.rank, reverse=True)
 
     return CategoryPlan(
         team_id, mine.playoff_odds, mine.title_odds, needs, opponents,

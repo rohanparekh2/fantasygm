@@ -189,3 +189,31 @@ def test_reloads_report_injury_news():
     assert u["team_id"] == first["teams"][0]["id"] and second["loaded_at"] != first["loaded_at"]
     # Updates accumulate across reloads.
     assert c.get("/api/leagues/real-football?refresh=true").json()["updates"] == second["updates"]
+
+
+def test_week_odds_for_the_standings(client):
+    res = client.get("/api/leagues/demo-football/week-odds").json()
+    by_id = {t["team_id"]: t for t in res["teams"]}
+    assert by_id and all(0 <= t["win"] <= 1 and t["opponent_name"] for t in res["teams"])
+    t0 = by_id["t0"]
+    assert by_id[t0["opponent_id"]]["opponent_id"] == "t0"
+
+
+def test_root_for(client):
+    res = client.get("/api/leagues/demo-football/root-for?team=t0&sims=300").json()
+    assert res["games"] and res["games"][0]["mine"] and res["games"][0]["root_for"] == "t0"
+    assert all(g["a"]["name"] and g["b"]["name"] for g in res["games"])
+
+
+def test_counteroffers(client):
+    body = {"me": "t0", "partner": "t1", "give": ["nfl:fake00RB3"], "get": ["nfl:fake01RB0"], "sims": 300}
+    status = wait(client, client.post("/api/leagues/demo-football/counteroffers", json=body).json()["job_id"])
+    assert status["status"] == "done", status["error"]
+    found = status["result"]["counteroffers"]
+    assert found
+    for c in found:
+        assert c["result"]["card_id"] and c["result"]["theirs"]["expected_wins_change"] >= -0.15
+        assert any(p["id"] == "nfl:fake01RB0" for p in c["result"]["get"])
+        assert c["give_added"] or c["give_removed"] or c["get_added"] or c["get_removed"]
+    bad = {**body, "partner": "t0"}
+    assert client.post("/api/leagues/demo-football/counteroffers", json=bad).status_code == 400

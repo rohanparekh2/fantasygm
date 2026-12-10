@@ -7,6 +7,12 @@ import { ShareButton } from "./ShareCard";
 
 const PLAYOFF_WEIGHT = 0.25; // matches engine/search.py
 
+/** Changes in the other team's projected wins smaller than this read as "about even" to its manager. */
+const evenBand = (league: League) => (league.sport === "basketball" ? 0.5 : 0.15);
+
+/** Whether the other team would likely turn this trade down. */
+export const pushback = (result: TradeResult, league: League) => result.theirs.expected_wins_change < -evenBand(league);
+
 export function verdict(result: TradeResult, league: League) {
   const { mine, theirs } = result;
   const score = mine.title_odds_change + PLAYOFF_WEIGHT * mine.playoff_odds_change;
@@ -15,8 +21,7 @@ export function verdict(result: TradeResult, league: League) {
   const tone = score > 0.005 ? "good" : score < -0.005 ? "bad" : "flat";
   const w = theirs.expected_wins_change;
   const label = league.wins_label;
-  // Changes smaller than this read as "about even" to a manager judging the offer.
-  const band = league.sport === "basketball" ? 0.5 : 0.15;
+  const band = evenBand(league);
   const partner =
     w > band
       ? `${result.partner_name} also gains ${signed(w)} projected ${label}, so it's an offer they could accept.`

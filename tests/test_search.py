@@ -171,4 +171,4 @@ def test_one_suggestion_per_set_of_players_i_get():
     found = find_trades(league, sport, "t0", n_sims=300, shortlist=12, top_k=10)
     targets = [frozenset(m.player_id for m in s.trade.moves if m.to_team == "t0") for s in found]
     assert len(targets) == len(set(targets))
-    assert [s.score for s in found] == sorted((s.score for s in found), reverse=True)
+    assert [s.rank for s in found] == sorted((s.rank for s in found), reverse=True)  # by title odds

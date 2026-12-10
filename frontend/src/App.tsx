@@ -6,6 +6,7 @@ import { record, tradeDeadline } from "./format";
 import { ConnectLeague } from "./components/ConnectLeague";
 import { LoginPanel } from "./components/LoginPanel";
 import { Standings } from "./components/Standings";
+import { LuckView } from "./components/Luck";
 import { TeamView } from "./components/TeamView";
 import { TradeBuilder } from "./components/TradeBuilder";
 import { LineupView, PickupsView } from "./components/ThisWeek";
@@ -20,7 +21,7 @@ const NAV: { label: string; tabs: Tab[]; views?: [Tab, string][]; plan?: boolean
   { label: "Lineup", tabs: ["lineup"] },
   { label: "Pickups", tabs: ["pickups", "waivers"], views: [["pickups", "This week"], ["waivers", "Rest of season"]] },
   { label: "Trades", tabs: ["finder", "trade"], views: [["finder", "Suggested deals"], ["trade", "Build your own"]] },
-  { label: "League", tabs: ["standings", "team"], views: [["standings", "Power rankings"], ["team", "Rosters"]] },
+  { label: "League", tabs: ["standings", "luck", "team"], views: [["standings", "Power rankings"], ["luck", "Luck & recap"], ["team", "Rosters"]] },
   { label: "Season plan", tabs: ["plan"], plan: true },
 ];
 
@@ -283,6 +284,7 @@ function ViewSwitch({ league, me, url, setUrl, openTrade, finder, setFinder, pic
         <Waivers league={league} me={me} add={url.add} drop={url.drop} onChange={(patch) => setUrl(patch)}
           state={pickups} setState={setPickups} />
       )}
+      {url.tab === "luck" && <LuckView league={league} me={me} />}
       {url.tab === "team" && (
         <TeamView league={league} me={me} teamId={url.team ?? me}
           onTeam={(id) => setUrl({ team: id })}

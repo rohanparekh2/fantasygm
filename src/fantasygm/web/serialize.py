@@ -5,9 +5,11 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from fantasygm.engine import (
-    CategoryPlan, Fit, MatchupOutlook, PickupSuggestion, SeasonOutlook, StartSit, StreamOption, StreamPlan, Swap, TeamOutlook,
+    CategoryPlan, Fit, GameStakes, MatchupOutlook, PickupSuggestion, SeasonOutlook, StartSit, StreamOption, StreamPlan, Swap, TeamOutlook,
     TradeImpact,
 )
+from fantasygm.engine.faab import FaabBid, faab_bids
+from fantasygm.engine.luck import LuckReport
 from fantasygm.models import League, Player, ScoringType, Trade
 from fantasygm.sports import SportModule
 
@@ -53,6 +55,8 @@ def league_summary(key: str, league: League, demo: bool, loaded_at: float = 0.0,
         "trade_deadline": league.rules.trade_deadline.isoformat() if league.rules.trade_deadline else None,
         "trade_deadline_week": league.rules.trade_deadline_week,
         "trades_closed": league.rules.trades_closed(league.current_week),
+        "faab": None if league.rules.faab_budget is None else {
+            "budget": league.rules.faab_budget, "left": dict(league.rules.faab_left)},
         "scoring_type": league.scoring.scoring_type.value,
         "categories": cats,
         "wins_label": "category wins" if cats and league.scoring.scoring_type is ScoringType.H2H_CATEGORIES else "wins",
@@ -227,6 +231,46 @@ def _swap(s: Swap, sport: SportModule, league: League) -> dict:
         "start": player(s.start, sport, league), "sit": player(s.sit, sport, league),
         "change": r(s.change), "points_change": r(s.points_change, 2),
         "day": s.day.isoformat() if s.day else None, "reason": s.reason,
+        "win_change": r(s.win_change) if s.win_change is not None else None,
+    }
+
+
+def luck(rep: LuckReport, league: League) -> dict:
+    units = "categories" if league.scoring.scoring_type is ScoringType.H2H_CATEGORIES else "wins"
+    rc = rep.recap
+    return {
+        "units": units,
+        "weeks": rep.weeks,
+        "teams": [{
+            "team_id": t.team_id, "name": league.team(t.team_id).name, "weeks": t.weeks,
+            "wins": r(t.wins, 2), "losses": r(t.losses, 2), "ties": r(t.ties, 2),
+            "all_play_wins": r(t.all_play_wins, 2), "all_play_losses": r(t.all_play_losses, 2),
+            "all_play_ties": r(t.all_play_ties, 2), "deserved_wins": r(t.deserved_wins, 2), "luck": r(t.luck, 2),
+            "points": r(t.points, 2) if t.points is not None else None,
+        } for t in sorted(rep.teams.values(), key=lambda t: -t.luck) if t.weeks],
+        "recap": None if rc is None else {
+            "week": rc.week, "team_id": rc.team_id, "team_name": league.team(rc.team_id).name,
+            "opponent_id": rc.opponent_id, "opponent_name": league.team(rc.opponent_id).name,
+            "result": rc.result, "score": r(rc.score, 2), "opponent_score": r(rc.opponent_score, 2),
+            "lines": [{"stat": x.stat, "mine": r(x.mine, 4), "theirs": r(x.theirs, 4), "result": x.result}
+                      for x in rc.lines],
+            "beat": rc.beat, "lost_to": rc.lost_to, "teams": rc.teams, "rank": rc.rank, "luck": r(rc.luck, 3),
+            "top_team": league.team(rc.top_team).name,
+            "luckiest": league.team(rc.luckiest).name if rc.luckiest else None,
+            "unluckiest": league.team(rc.unluckiest).name if rc.unluckiest else None,
+        },
+    }
+
+
+def game_stakes(g: GameStakes, league: League, odds: dict) -> dict:
+    """One of this week's games and what it's worth to the team; `odds` from week_odds."""
+    def side(tid: str) -> dict:
+        o = odds.get(tid)
+        return {"team_id": tid, "name": league.team(tid).name, "win": r(o.win) if o else None}
+
+    return {
+        "week": g.week, "a": side(g.team_a), "b": side(g.team_b), "root_for": g.root_for, "mine": g.mine,
+        "title_change": r(g.title_change), "playoff_change": r(g.playoff_change),
     }
 
 
@@ -248,6 +292,7 @@ def start_sit(s: StartSit, sport: SportModule, league: League) -> dict:
         "close_calls": [_swap(x, sport, league) for x in s.close_calls],
         "locked": [player(p, sport, league) for p in s.locked],
         "note": s.note,
+        "win_change": r(s.win_change) if s.win_change is not None else None,
     }
 
 
@@ -264,8 +309,25 @@ def add_drop(
     }
 
 
-def pickup(s: PickupSuggestion, league: League, after: League, sport: SportModule) -> dict:
-    return add_drop(league, after, sport, s.add, s.drop, s.impact, s.score, s.week_change)
+def pickup(s: PickupSuggestion, league: League, after: League, sport: SportModule, bid: FaabBid | None = None) -> dict:
+    return {**add_drop(league, after, sport, s.add, s.drop, s.impact, s.score, s.week_change), "bid": faab_bid(bid)}
+
+
+def pickups(found: list[PickupSuggestion], league: League, team_id: str, sport: SportModule) -> list[dict]:
+    """A list of pickups, each with a waiver bid if the league uses a budget."""
+    from fantasygm.engine.moves import execute_add_drop
+
+    bids = faab_bids(league, team_id, [s.impact.title_odds_change for s in found])
+    return [pickup(s, league, execute_add_drop(league, team_id, s.add.id, s.drop.id), sport, b)
+            for s, b in zip(found, bids)]
+
+
+def faab_bid(b: FaabBid | None) -> dict | None:
+    if b is None:
+        return None
+    return {"amount": b.amount, "fair": r(b.fair, 2), "left": r(b.left, 2),
+            "max_rival": r(b.max_rival, 2) if b.max_rival is not None else None,
+            "weeks_left": b.weeks_left, "capped": b.capped}
 
 
 def _fit(f: Fit, sport: SportModule, league: League) -> dict:
@@ -279,7 +341,6 @@ def _fit(f: Fit, sport: SportModule, league: League) -> dict:
 
 
 def category_plan(p: CategoryPlan, sport: SportModule, league: League) -> dict:
-    from fantasygm.engine.moves import execute_add_drop
     from fantasygm.engine.trades import execute_trade
 
     return {
@@ -301,8 +362,7 @@ def category_plan(p: CategoryPlan, sport: SportModule, league: League) -> dict:
         "keep": [_fit(f, sport, league) for f in p.keep],
         "sell": [_fit(f, sport, league) for f in p.sell],
         "targets": [_fit(f, sport, league) for f in p.targets],
-        "pickups": [pickup(s, league, execute_add_drop(league, p.team_id, s.add.id, s.drop.id), sport)
-                    for s in p.pickups],
+        "pickups": pickups(p.pickups, league, p.team_id, sport),
         "trades": [trade_result(league, execute_trade(league, s.trade, sport)[0], sport, s.trade, s.impacts,
                                 p.team_id, s.score, s.week_change) for s in p.trades],
     }

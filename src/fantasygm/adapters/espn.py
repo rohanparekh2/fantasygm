@@ -244,6 +244,34 @@ def parse_schedule(raw_schedule: list[dict], regular_weeks: int) -> list[Matchup
     return out
 
 
+def parse_results(raw_schedule: list[dict], regular_weeks: int, current_week: int,
+                  stat_names: dict[str, str] | None = None) -> dict[int, dict[str, dict[str, float]]]:
+    """Each team's final line in the regular-season weeks already played: points (FPTS), or, with
+    `stat_names` (ESPN stat id -> name) in a category league, the category totals."""
+    out: dict[int, dict[str, dict[str, float]]] = {}
+    for m in raw_schedule:
+        week = m.get("matchupPeriodId", 0)
+        if not week or week >= current_week or week > regular_weeks:
+            continue
+        for side in ("home", "away"):
+            team = m.get(side) or {}
+            if team.get("teamId") is None:
+                continue
+            if stat_names is None:
+                if team.get("totalPoints") is not None:
+                    out.setdefault(week, {})[str(team["teamId"])] = {"FPTS": float(team["totalPoints"])}
+                continue
+            line = {}
+            for sid, entry in ((team.get("cumulativeScore") or {}).get("scoreByStat") or {}).items():
+                name = stat_names.get(str(sid))
+                value = entry.get("score") if isinstance(entry, dict) else None
+                if name in NBA_CATEGORIES and value is not None:
+                    line[NBA_CATEGORIES[name].stat] = float(value)
+            if line:
+                out.setdefault(week, {})[str(team["teamId"])] = line
+    return out
+
+
 def parse_eliminated(raw_schedule: list[dict], regular_weeks: int) -> set[str]:
     """Teams that have lost a decided winners-bracket game."""
     out = set()
@@ -271,10 +299,15 @@ def parse_rules(raw: dict, current_week: int, activity: list[Any] = ()) -> Leagu
     deadline = ((raw.get("settings") or {}).get("tradeSettings") or {}).get("deadlineDate")
     if isinstance(deadline, (int, float)) and deadline > 0:
         rules.trade_deadline = datetime.fromtimestamp(deadline / 1000, timezone.utc)
+    budget = acq.get("acquisitionBudget")
+    if acq.get("isUsingAcquisitionBudget") and isinstance(budget, (int, float)) and budget > 0:
+        rules.faab_budget = float(budget)
     for team in raw.get("teams") or []:
         tid, counter = str(team.get("id")), team.get("transactionCounter") or {}
         rules.adds_this_week[tid] = int((counter.get("matchupAcquisitionTotals") or {}).get(str(current_week), 0))
         rules.adds_this_season[tid] = int(counter.get("acquisitions") or 0)
+        if rules.faab_budget is not None:
+            rules.faab_left[tid] = rules.faab_budget - float(counter.get("acquisitionBudgetSpent") or 0)
     for act in activity:
         when = getattr(act, "date", None)
         if not when:
@@ -404,6 +437,10 @@ class ESPNAdapter(PlatformAdapter):
         espn_free_agents = lg.free_agents(size=FREE_AGENTS)
         free_agents = [fa for p in espn_free_agents if (fa := to_player(p)).positions]
 
+        stat_names = None
+        if sport is Sport.BASKETBALL and stype is not ScoringType.H2H_POINTS:
+            from espn_api.basketball.constant import STATS_MAP
+            stat_names = {str(k): v for k, v in STATS_MAP.items()}
         league = League(
             id=str(league_id), name=lg.settings.name, platform=Platform.ESPN, sport=sport,
             season=season, teams=teams,
@@ -412,6 +449,7 @@ class ESPNAdapter(PlatformAdapter):
             current_week=current_week, regular_season_weeks=regular_weeks,
             playoff_teams=int(lg.settings.playoff_team_count), week_dates=week_dates,
             free_agents=free_agents, my_team_id=my_team, scoring_notes=notes,
+            results=parse_results(raw.get("schedule", []), regular_weeks, current_week, stat_names),
         )
         try:
             activity = lg.recent_activity(size=50, msg_type="FA") if hasattr(lg, "recent_activity") else []

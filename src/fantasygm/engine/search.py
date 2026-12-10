@@ -8,7 +8,8 @@ Three stages, from cheap to expensive:
      raise my strength without lowering the partner's.
   3. Simulate the shortlist in full and keep trades where the partner's
      expected wins don't drop (and, with protect_partner_title, nor their title
-     odds). Rank by my change in title odds (plus a smaller weight on playoff odds).
+     odds). Rank by my change in title odds. A deal qualifies on title odds plus a
+     smaller weight on playoff odds, so one that only helps my playoff odds still shows.
 
 Title odds are zero-sum among contenders, so late in a season nearly every deal
 that helps me costs a contending partner some. Managers judge trades by projected
@@ -61,6 +62,11 @@ class TradeSuggestion:
     def score(self) -> float:
         """Title odds gained, plus a quarter-weight on playoff odds, which matter more for long shots."""
         return self.mine.title_odds_change + PLAYOFF_WEIGHT * self.mine.playoff_odds_change
+
+    @property
+    def rank(self) -> tuple[float, float]:
+        """Order for showing trades: title odds gained, then the score to break ties."""
+        return (self.mine.title_odds_change, self.score)
 
     @property
     def partner(self) -> TradeImpact:
@@ -194,8 +200,8 @@ def find_trades(
     def sent_value(s: TradeSuggestion) -> float:
         return sum(sport.player_value(players[m.player_id], league) for m in s.trade.moves if m.from_team == my_team_id)
 
-    # Best first; on a tie, fewer players, then the deal that sends less away.
-    suggestions.sort(key=lambda s: (-s.score, len(s.trade.moves), sent_value(s)))
+    # Most title odds first; on a tie, the score, then fewer players, then the deal that sends less away.
+    suggestions.sort(key=lambda s: (-s.rank[0], -s.rank[1], len(s.trade.moves), sent_value(s)))
     top = _one_per_target(_drop_padded(suggestions), my_team_id)[:top_k]
     with lock:
         return with_week_change(league, sport, top, seed)

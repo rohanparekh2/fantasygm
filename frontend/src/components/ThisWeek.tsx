@@ -3,6 +3,7 @@ import { pct, signed } from "../format";
 import { useShared } from "../hooks";
 import { Meter } from "./charts";
 import { ErrorCard, Loading, PlayerName, Section } from "./common";
+import { WeekChip } from "./MoveRows";
 import { PickupList } from "./PickupList";
 
 // This week, split in two views: Lineup (the matchup and start/sit) and Pickups (streams).
@@ -186,7 +187,10 @@ function Lineup({ s, categories }: { s: StartSit; categories: boolean }) {
         <div className="muted small">
           {Math.abs(gain) < (pctObjective ? 0.001 : 0.005)
             ? `Same as the usual lineup (${categories ? "starters by season value" : "highest projections"}).`
-            : `${pctObjective ? signed(gain * 100, 1) + " pts" : signed(gain, 2) + " categories"} over the usual lineup (${show(s.by_points)}).`}
+            : <>
+                {pctObjective ? `Usual lineup: ${show(s.by_points)}.` : `${signed(gain, 2)} categories over the usual lineup (${show(s.by_points)}).`}
+                <WeekChip change={s.win_change} />
+              </>}
           {s.note && <> {s.note}</>}
         </div>
       </div>
@@ -242,5 +246,5 @@ function Lineup({ s, categories }: { s: StartSit; categories: boolean }) {
 }
 
 function SwapLine({ c }: { c: LineupSwap }) {
-  return <>{c.reason || `Start ${c.start.name} over ${c.sit.name}`}</>;
+  return <>{c.reason || `Start ${c.start.name} over ${c.sit.name}`}<WeekChip change={c.win_change} /></>;
 }

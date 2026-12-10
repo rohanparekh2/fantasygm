@@ -49,3 +49,33 @@ def test_basketball_sits_players_only_on_crowded_days():
         assert assign_exact([x.player for x in starters], slots) is not None
         if sitting:  # someone sits only if everyone playing couldn't start
             assert assign_exact([x.player for x in starters + sitting], slots) is None
+
+
+def test_lineup_changes_carry_the_chance_to_win_this_week():
+    league, proj = fake_football_league(seed=5)
+    sport = FootballModule(proj)
+    s = start_sit(league, sport, "t0", n_sims=4000)
+    assert abs(s.win_change - (s.best - s.by_points)) < 1e-9  # the objective is the chance to win
+    for c in s.changes + s.close_calls:
+        assert c.win_change == c.change and "Chance to win" not in c.reason  # it shows as a chip instead
+
+    league, proj = fake_basketball_league(seed=6)
+    s = start_sit(league, BasketballModule(proj), "t0", n_sims=1000)
+    assert s.win_change is not None and -1 <= s.win_change <= 1
+    for c in s.changes:
+        assert c.win_change is not None and "chance to win" not in c.reason
+        assert ("categories" in c.reason) == (s.objective == "categories expected")
+
+
+def test_week_odds_match_the_matchup_page():
+    from fantasygm.engine import matchup_outlook
+    from fantasygm.engine.week import week_odds
+
+    league, proj = fake_football_league(seed=5)
+    sport = FootballModule(proj)
+    odds = week_odds(league, sport, n_sims=1000)
+    assert set(odds) == {t.id for t in league.teams}  # everyone plays in week 1
+    a = odds["t0"]
+    b = odds[a.opponent_id]
+    assert b.opponent_id == "t0" and abs(a.win + b.win + a.tie - 1) < 1e-9
+    assert abs(a.win - matchup_outlook(league, sport, "t0", n_sims=1000).win) < 1e-9

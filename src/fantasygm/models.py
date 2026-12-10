@@ -124,6 +124,10 @@ class LeagueRules:
     # When trades lock: a moment (ESPN, Yahoo), or the last week trades are allowed (Sleeper).
     trade_deadline: datetime | None = None
     trade_deadline_week: int | None = None
+    # Waiver budget (FAAB): the season's budget, or None if the league doesn't use one, and what each
+    # team has left.
+    faab_budget: float | None = None
+    faab_left: dict[str, float] = field(default_factory=dict)
 
     def trades_closed(self, current_week: int, now: datetime | None = None) -> bool:
         if self.trade_deadline is not None and (now or datetime.now(timezone.utc)) >= self.trade_deadline:
@@ -195,6 +199,9 @@ class League:
     # Scoring rules the league uses that the projections leave out, in plain words.
     scoring_notes: list[str] = field(default_factory=list)
     rules: LeagueRules = field(default_factory=LeagueRules)
+    # Final lines of the regular-season weeks already played: week -> team id -> totals (FPTS in a
+    # points league, category totals otherwise). For luck: what each team's weeks deserved.
+    results: dict[int, dict[str, StatLine]] = field(default_factory=dict)
 
     def progress_for(self, week: int) -> WeekProgress | None:
         return self.progress if self.progress is not None and self.progress.week == week else None

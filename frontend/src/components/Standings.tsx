@@ -1,11 +1,13 @@
-import { api, type League } from "../api";
+import { api, type League, type WeekOdds } from "../api";
 import { pct, record } from "../format";
 import { useAsync } from "../hooks";
 import { Meter } from "./charts";
 import { ErrorCard, Loading, Section, TeamAvatar } from "./common";
+import { RootingGuide } from "./Rooting";
 
 export function Standings({ league, me, onTeam }: { league: League; me: string; onTeam: (id: string) => void }) {
   const outlook = useAsync(() => api.outlook(league.key), [league.key]);
+  const week = useAsync(() => api.weekOdds(league.key), [league.key, league.loaded_at]);
   if (outlook.error) return <ErrorCard error={outlook.error} retry={outlook.reload} />;
   if (!outlook.data) return <Loading label="Simulating the rest of the season 2,000 times…" />;
 
@@ -16,6 +18,7 @@ export function Standings({ league, me, onTeam }: { league: League; me: string; 
   const mine = rows.find((r) => r.team_id === me)!;
   const rank = rows.indexOf(mine) + 1;
   const winsLabel = league.wins_label;
+  const thisWeek = Object.fromEntries((week.data?.teams ?? []).map((w) => [w.team_id, w]));
 
   return (
     <>
@@ -44,6 +47,7 @@ export function Standings({ league, me, onTeam }: { league: League; me: string; 
                 <th>Team</th>
                 <th className="num">Record</th>
                 <th className="num">Proj. {winsLabel}</th>
+                <th>This week</th>
                 <th>Playoff odds</th>
                 <th>Title odds</th>
               </tr>
@@ -68,6 +72,7 @@ export function Standings({ league, me, onTeam }: { league: League; me: string; 
                     </td>
                     <td className="num">{record(t.record)}</td>
                     <td className="num">{r.expected_wins.toFixed(1)}</td>
+                    <td><WeekCell odds={thisWeek[r.team_id]} loading={!week.data && !week.error} /></td>
                     <td><Meter value={r.playoff_odds} label="Playoff odds" /></td>
                     <td><Meter value={r.title_odds} label="Title odds" /></td>
                   </tr>
@@ -77,7 +82,21 @@ export function Standings({ league, me, onTeam }: { league: League; me: string; 
           </table>
         </div>
       </Section>
+
+      <RootingGuide league={league} me={me} />
     </>
+  );
+}
+
+/** A team's chance to win this week's matchup, as a chip, with the opponent under it. */
+function WeekCell({ odds, loading }: { odds?: WeekOdds["teams"][number]; loading: boolean }) {
+  if (!odds) return <span className="muted small">{loading ? "…" : "No game"}</span>;
+  const tone = odds.win >= 0.55 ? "fair" : odds.win <= 0.45 ? "cost" : "";
+  return (
+    <span className="week-cell" title={`Chance to win this week's matchup vs ${odds.opponent_name}`}>
+      <span className={`pick-when ${tone}`}>This week {pct(odds.win, 0)}</span>
+      <span className="pn-sub">vs {odds.opponent_name}</span>
+    </span>
   );
 }
 

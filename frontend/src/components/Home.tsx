@@ -1,8 +1,10 @@
 import type { ReactNode } from "react";
-import { api, type League, type LineupSwap, type PlayerUpdate } from "../api";
+import { api, type League, type LineupSwap, type PlayerUpdate, type StreamOption } from "../api";
 import { pct, pts, record, tradeDeadline } from "../format";
 import { useShared, type Tab } from "../hooks";
 
+import { WeekChip } from "./MoveRows";
+import { RootingSummary } from "./Rooting";
 import { useMatchup, useStartSit, useStreams } from "./ThisWeek";
 import type { FinderState } from "./TradeFinder";
 
@@ -70,7 +72,7 @@ export function Home({ league, me, finder, go, children }: Props) {
             state={lineup.error ? "error" : !lineup.data ? "loading" : lineup.data.changes.length > 0 ? "todo" : "done"}>
             {lineup.error ? "Couldn't check your lineup." : !lineup.data ? "Checking every lineup…" :
               lineup.data.changes.length > 0
-                ? <>{lineup.data.changes.length} change{lineup.data.changes.length === 1 ? "" : "s"}: {swapLine(lineup.data.changes[0])}{lineup.data.changes.length > 1 && <span className="muted"> · and {lineup.data.changes.length - 1} more</span>}</>
+                ? <>{lineup.data.changes.length} change{lineup.data.changes.length === 1 ? "" : "s"}: {swapLine(lineup.data.changes[0])}{lineup.data.changes.length > 1 && <span className="muted"> · and {lineup.data.changes.length - 1} more</span>}<WeekChip change={lineup.data.win_change} /></>
                 : lineup.data.note && lineup.data.lineup.length === 0 && lineup.data.days.length === 0
                   ? lineup.data.note : "Your lineup is already the best one."}
           </Todo>
@@ -81,7 +83,9 @@ export function Home({ league, me, finder, go, children }: Props) {
               streams.data.plan.length > 0 ? (
                 <>
                   <b>Add {streams.data.plan[0].add.name}, drop {streams.data.plan[0].drop.name}</b>
-                  {streams.data.plan[0].headline && <span className="muted"> · {streams.data.plan[0].headline.replace(/\.$/, "")}</span>}
+                  <WeekChip change={thisWeeks(streams.data.plan[0], league)} />
+                  {streams.data.plan[0].headline && !/this week/i.test(streams.data.plan[0].headline) &&
+                    <span className="muted"> · {streams.data.plan[0].headline.replace(/\.$/, "")}</span>}
                   {streams.data.plan.length > 1 && <span className="muted"> · and {streams.data.plan.length - 1} more</span>}
                 </>
               ) : streams.data.note ?? "No pickup is worth making right now."}
@@ -99,6 +103,8 @@ export function Home({ league, me, finder, go, children }: Props) {
           )}
         </ol>
       </section>
+
+      <RootingSummary league={league} me={me} onMore={() => go("standings")} />
 
       {children}
     </>
@@ -137,7 +143,17 @@ function finderLine(f: FinderState | null, me: string): ReactNode {
   const best = job.result?.suggestions[0];
   if (!best) return "No trade found that helps you without hurting them.";
   const names = (ps: { name: string }[]) => ps.map((p) => p.name).join(" + ");
-  return <><b>Give {names(best.give)}, get {names(best.get)}</b> <span className="muted">from {best.partner_name} · {pts(best.mine.title_odds_change)} title odds</span></>;
+  return (
+    <>
+      <b>Give {names(best.give)}, get {names(best.get)}</b> <WeekChip change={best.week_change} />
+      <span className="muted"> from {best.partner_name} · {pts(best.mine.title_odds_change)} title odds</span>
+    </>
+  );
+}
+
+/** A pickup's change in the chance to win this week's matchup; null when its first week isn't this one (a bye). */
+function thisWeeks(o: StreamOption, league: League): number | null {
+  return o.weeks.length === 0 || o.weeks[0].week === league.current_week ? o.win_change : null;
 }
 
 function swapLine(s: LineupSwap) {

@@ -23,21 +23,30 @@ async function cardPng(url: string): Promise<Blob> {
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "team";
 
 export function ShareButton({ result, small = false }: { result: TradeResult; small?: boolean }) {
-  const [open, setOpen] = useState(false);
   if (!result.card_id) return null;
+  return <CardButton cardId={result.card_id} small={small} title="Trade card"
+    name={`trade-${slug(result.mine.team_name)}-${slug(result.partner_name)}.png`}
+    alt={`Trade card: ${result.mine.team_name} and ${result.partner_name}, with each team's title odds before and after.`} />;
+}
+
+/** A "Share card" button that opens any of the server's cards (/api/cards/{id}.svg). */
+export function CardButton({ cardId, name, title, alt, small = false, label = "Share card" }: {
+  cardId: string; name: string; title: string; alt: string; small?: boolean; label?: string;
+}) {
+  const [open, setOpen] = useState(false);
   return (
     <>
-      <button className={`btn ${small ? "small" : ""}`} onClick={() => setOpen(true)}>Share card</button>
-      {open && <ShareDialog result={result} onClose={() => setOpen(false)} />}
+      <button className={`btn ${small ? "small" : ""}`} onClick={() => setOpen(true)}>{label}</button>
+      {open && <ShareDialog url={`/api/cards/${cardId}.svg`} name={name} title={title} alt={alt} onClose={() => setOpen(false)} />}
     </>
   );
 }
 
-function ShareDialog({ result, onClose }: { result: TradeResult; onClose: () => void }) {
+export { slug };
+
+function ShareDialog({ url, name, title, alt, onClose }: { url: string; name: string; title: string; alt: string; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [status, setStatus] = useState<string | null>(null);
-  const url = `/api/cards/${result.card_id}.svg`;
-  const name = `trade-${slug(result.mine.team_name)}-${slug(result.partner_name)}.png`;
   const canShareFiles = typeof navigator.canShare === "function"
     && navigator.canShare({ files: [new File([], name, { type: "image/png" })] });
 
@@ -71,7 +80,7 @@ function ShareDialog({ result, onClose }: { result: TradeResult; onClose: () => 
   const share = async () => {
     try {
       const file = new File([await cardPng(url)], name, { type: "image/png" });
-      await navigator.share({ files: [file], title: "Trade card" });
+      await navigator.share({ files: [file], title });
     } catch (e) {
       if (!(e instanceof DOMException && e.name === "AbortError")) setStatus("Couldn't open sharing.");
     }
@@ -81,18 +90,17 @@ function ShareDialog({ result, onClose }: { result: TradeResult; onClose: () => 
     <dialog ref={ref} className="share-dialog" onClose={onClose} onClick={(e) => e.target === ref.current && ref.current?.close()}>
       <div className="share-body">
         <div className="share-head">
-          <h3>Trade card</h3>
+          <h3>{title}</h3>
           <button className="btn ghost small" onClick={() => ref.current?.close()} aria-label="Close">Close</button>
         </div>
-        <img className="share-preview" src={url} width={W} height={H}
-          alt={`Trade card: ${result.mine.team_name} and ${result.partner_name}, with each team's title odds before and after.`} />
+        <img className="share-preview" src={url} width={W} height={H} alt={alt} />
         <div className="share-actions">
           <button className="btn primary" onClick={download}>Download PNG</button>
           {"ClipboardItem" in window && <button className="btn" onClick={copy}>Copy image</button>}
           {canShareFiles && <button className="btn" onClick={share}>Share…</button>}
           {status && <span className="muted small" role="status">{status}</span>}
         </div>
-        <p className="muted small">The card shows both teams' names and players. Share it where your league would see it.</p>
+        <p className="muted small">The card shows team names from your league. Share it where your league would see it.</p>
       </div>
     </dialog>
   );

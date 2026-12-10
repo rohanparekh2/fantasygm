@@ -120,7 +120,7 @@ export function TradeFinder({ league, me, state, setState, onOpen }: Props) {
         <section className="card">
           <div className="pick-group">
             <h3 className="pick-group-title">
-              Suggested deals <span className="muted">· {suggestions.length === 1 ? "1 deal" : `${suggestions.length} deals`}, best first</span>
+              Suggested deals <span className="muted">· {suggestions.length === 1 ? "1 deal" : `${suggestions.length} deals`}, ranked by your title odds</span>
             </h3>
             <ul className="pick-list">
               {suggestions.map((s, i) => (

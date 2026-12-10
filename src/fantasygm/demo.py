@@ -48,7 +48,8 @@ LINEUP = {"PG": 1, "SG": 1, "G": 1, "SF": 1, "PF": 1, "F": 1, "C": 2, "UTIL": 2,
 
 
 def play_weeks(league: League, sport: SportModule, seed: int = 0) -> dict[str, Record]:
-    """Play every week before the current one once, and return the resulting standings."""
+    """Play every week before the current one once, and return the resulting standings. Each team's
+    line from those weeks is kept as the league's results, for luck."""
     rand = RandomSource(seed + 10_000)
     records = {t.id: Record() for t in league.teams}
     for m in league.schedule:
@@ -57,11 +58,24 @@ def play_weeks(league: League, sport: SportModule, seed: int = 0) -> dict[str, R
         a = sport.sample_team_week(league.team(m.team_a), m.week, league, rand, 1)
         b = sport.sample_team_week(league.team(m.team_b), m.week, league, rand, 1)
         r = sport.score_matchup(a, b, league.scoring)
+        if m.kind == "regular":
+            week = league.results.setdefault(m.week, {})
+            week[m.team_a] = {k: float(v[0]) for k, v in a.items()}
+            week[m.team_b] = {k: float(v[0]) for k, v in b.items()}
         for tid, w, l in ((m.team_a, r.wins, r.losses), (m.team_b, r.losses, r.wins)):
             records[tid].wins += float(w[0])
             records[tid].losses += float(l[0])
             records[tid].ties += float(r.ties[0])
     return records
+
+
+def give_budgets(league: League, seed: int = 0, budget: float = 100.0) -> None:
+    """A $100 waiver budget, with each team having spent some of it by now."""
+    rng = np.random.default_rng(seed + 20_000)
+    played = (league.current_week - 1) / max(league.regular_season_weeks, 1)
+    league.rules.faab_budget = budget
+    league.rules.faab_left = {t.id: float(round(budget - rng.uniform(0.2, 1.0) * played * budget))
+                              for t in league.teams}
 
 
 def start_week(league: League, sport: SportModule, as_of: date | None, seed: int = 0) -> None:
@@ -154,6 +168,7 @@ def _real_nba_league(seed: int, today: date) -> tuple[League, SportModule]:
     )
     sport = BasketballModule(proj)
     league.records = play_weeks(league, sport, seed)
+    give_budgets(league, seed)
     start_week(league, sport, today, seed)
     return league, sport
 
@@ -168,6 +183,7 @@ def _synthetic_basketball(seed: int) -> tuple[League, SportModule]:
     league.name, league.id, league.current_week = "Demo 9-Cat League", "demo-nba", 9
     sport = BasketballModule(proj)
     league.records = play_weeks(league, sport, seed)
+    give_budgets(league, seed)
     start_week(league, sport, league.week_dates[9][0] + timedelta(days=3), seed)  # Thursday
     return league, sport
 
@@ -198,6 +214,7 @@ def demo_football(seed: int = 0) -> tuple[League, SportModule]:
             league.free_agents.append(Player(pid, name, Sport.FOOTBALL, (pos,), team))
     sport = FootballModule(proj)
     league.records = play_weeks(league, sport, seed)
+    give_budgets(league, seed)
     _sunday_afternoon(league, sport, seed)
     return league, sport
 

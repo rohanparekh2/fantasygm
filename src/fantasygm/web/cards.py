@@ -171,3 +171,84 @@ def trade_card_svg(result: dict, context: dict) -> str:
            f"{partner} {pct(theirs['before']['title_odds'])} to {pct(theirs['after']['title_odds'])}.")
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" '
             f'font-family="{FONT}" role="img"><title>{escape(alt)}</title>' + "".join(parts) + "</svg>")
+
+
+def _num(x: float) -> str:
+    return f"{x:.1f}" if abs(x - round(x)) > 1e-9 else f"{x:.0f}"
+
+
+def _stat(stat: str, x: float) -> str:
+    """A category value as the league shows it: percentages as .478, counts as whole numbers."""
+    if stat.endswith("%"):
+        return f"{x:.3f}".lstrip("0")
+    return _num(x)
+
+
+def recap_card_svg(recap: dict, context: dict) -> str:
+    """A week's recap: the result, how the week stacked up against the whole league, and season luck."""
+    me, them = recap["team_name"], recap["opponent_name"]
+    won = recap["result"] == "win"
+    verb = {"win": "beat", "loss": "lost to", "tie": "tied"}[recap["result"]]
+    points = len(recap["lines"]) == 1
+    score = (f"{recap['score']:.1f}–{recap['opponent_score']:.1f}" if points
+             else f"{_num(recap['score'])}–{_num(recap['opponent_score'])}")
+    tone = GOOD if won else BAD if recap["result"] == "loss" else INK
+    parts: list[str] = [f'<rect width="{W}" height="{H}" fill="#ffffff"/>', f'<rect width="{W}" height="6" fill="{ACCENT}"/>',
+                        f'<rect x="56" y="34" width="34" height="34" rx="9" fill="{ACCENT}"/>',
+                        '<g transform="translate(56 34) scale(1.0625)"><path d="M9 12h12l-3-3M23 20H11l3 3" stroke="#fff" '
+                        'stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></g>',
+                        _text(102, 59, "fantasygm", 24, INK, 750),
+                        _text(W - 56, 59, fit(f"{context.get('league_name') or ''} · Week {recap['week']} recap", 640, 18),
+                              18, INK_2, 500, "end")]
+    parts.append(_text(56, 140, fit(f"{me} {verb} {them}", W - 112, 44), 44, tone, 800))
+    parts.append(_text(56, 182, score + ("" if points else " in categories"), 30, INK, 700))
+
+    # The week against the whole league.
+    n = recap["teams"]
+    parts.append(f'<line x1="56" y1="214" x2="{W - 56}" y2="214" stroke="{HAIRLINE}" stroke-width="2"/>')
+    parts.append(_text(56, 262, "AGAINST THE WHOLE LEAGUE", 15, INK_2, 650, extra=' letter-spacing="0.6"'))
+    parts.append(_text(56, 312, f"Beat {recap['beat']} of {n} teams", 34, INK, 750))
+    rank = recap["rank"]
+    parts.append(_text(56, 346, "The best week in the league" if rank == 1 else f"#{rank} of {n + 1} this week", 20, INK_2))
+    # Dots: one per other team, filled for each one beaten.
+    for i in range(n):
+        cx = 66 + i * 34
+        fill = GOOD if i < recap["beat"] else (BAD if i >= n - recap["lost_to"] else BEFORE)
+        parts.append(f'<circle cx="{cx}" cy="384" r="11" fill="{fill}"/>')
+
+    # Season luck.
+    season, units = context.get("season"), context.get("units") or "wins"
+    if season:
+        luck = season["luck"]
+        word = "lucky" if luck > 0.05 else "unlucky" if luck < -0.05 else "right on"
+        parts.append(_text(650, 262, "SEASON LUCK", 15, INK_2, 650, extra=' letter-spacing="0.6"'))
+        parts.append(_text(650, 312, f"{'+' if luck >= 0 else '−'}{abs(luck):.1f} {units}", 34,
+                           GOOD if luck > 0.05 else BAD if luck < -0.05 else INK, 750))
+        record = f"{_num(season['wins'])}-{_num(season['losses'])}" + (f"-{_num(season['ties'])}" if season["ties"] else "")
+        deserved = season["deserved_wins"]
+        parts.append(_text(650, 346, fit(f"{record} actual · scores deserved {deserved:.1f} {units}", 500, 20), 20, INK_2))
+        if context.get("luck_rank"):
+            parts.append(_text(650, 380, f"{word.capitalize()}: #{context['luck_rank']} of {context['teams']} by luck",
+                               20, INK_2))
+
+    # Footer: categories won and lost, or the league's notes.
+    parts.append(f'<rect x="0" y="{H - 150}" width="{W}" height="150" fill="{SURFACE_2}"/>')
+    if not points:
+        x = 56
+        for line in recap["lines"]:
+            color = GOOD if line["result"] == "win" else BAD if line["result"] == "loss" else INK_2
+            parts.append(_text(x, H - 104, line["stat"], 16, INK_2, 650))
+            parts.append(_text(x, H - 74, _stat(line["stat"], line["mine"]), 22, color, 750))
+            parts.append(_text(x, H - 48, _stat(line["stat"], line["theirs"]), 17, INK_3))
+            x += min(120, (W - 112) // max(len(recap["lines"]), 1))
+    else:
+        notes = [f"Top week: {recap['top_team']}"]
+        if recap.get("luckiest"):
+            notes.append(f"Luckiest: {recap['luckiest']}")
+        if recap.get("unluckiest"):
+            notes.append(f"Unluckiest: {recap['unluckiest']}")
+        parts.append(_text(56, H - 64, fit(" · ".join(notes), W - 112, 22), 22, INK, 600))
+
+    alt = f"{me} {verb} {them} {score} in week {recap['week']}; beat {recap['beat']} of {n} teams."
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" '
+            f'font-family="{FONT}" role="img"><title>{escape(alt)}</title>' + "".join(parts) + "</svg>")

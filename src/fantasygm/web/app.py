@@ -19,11 +19,12 @@ from pydantic import BaseModel, Field
 from fantasygm.adapters.base import NeedsLogin
 from fantasygm.config import ConfigError
 from fantasygm.engine import (
-    category_plan, evaluate_add_drop, evaluate_trade, execute_add_drop, execute_trade, find_pickups, find_trades,
-    matchup_outlook, start_sit, stream_plan,
+    category_plan, counteroffers, evaluate_add_drop, evaluate_trade, execute_add_drop, execute_trade, find_pickups, find_trades,
+    matchup_outlook, start_sit, stream_plan, who_to_root_for,
 )
+from fantasygm.engine.luck import luck_report
 from fantasygm.engine.streaming import trade_week_change, week_win_change
-from fantasygm.engine.week import no_matchup_reason
+from fantasygm.engine.week import no_matchup_reason, week_odds
 from fantasygm.loader import current_season
 from fantasygm.models import Platform, ScoringType, Sport, Trade
 from fantasygm.web import cards, connections
@@ -33,6 +34,9 @@ from fantasygm.web.store import Job, LoadedLeague, Store
 log = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).parent / "static"
+
+# A change in projected wins a manager reads as "about even" (as the trade verdict in the app does).
+EVEN_WINS = {Sport.BASKETBALL: 0.5, Sport.FOOTBALL: 0.15}
 
 
 class EvaluateRequest(BaseModel):
@@ -127,7 +131,8 @@ def create_app(store: Store | None = None) -> FastAPI:
         found = store.cards.get(card_id)
         if found is None:
             raise HTTPException(404, "No such card (cards last until the app restarts).")
-        return Response(cards.trade_card_svg(*found), media_type="image/svg+xml",
+        draw = cards.recap_card_svg if found[1].get("kind") == "recap" else cards.trade_card_svg
+        return Response(draw(*found), media_type="image/svg+xml",
                         headers={"Cache-Control": "private, max-age=3600"})
 
     def check_team(ll: LoadedLeague, team_id: str) -> None:
@@ -260,6 +265,44 @@ def create_app(store: Store | None = None) -> FastAPI:
             return with_card(ll, serialize.trade_result(league, after, sport, trade, impacts, body.me,
                                                         week_change=week), body.sims)
 
+    @app.post("/api/leagues/{key}/counteroffers")
+    def counter(key: str, body: EvaluateRequest):
+        """Small changes to a trade that the other team would accept and that still help me."""
+        ll = loaded(key)
+        check_team(ll, body.me)
+        check_team(ll, body.partner)
+        if body.me == body.partner:
+            raise HTTPException(400, "Pick a different team to trade with.")
+
+        def work(job: Job) -> dict:
+            league, sport = ll.league, ll.sport
+            job.stage = "baseline"
+            baseline, cache = ll.baseline(body.sims)
+            job.stage = "screening"
+
+            def progress(i: int, n: int) -> None:
+                job.stage, job.progress, job.total = "simulating", i, n
+
+            found = counteroffers(league, sport, body.me, body.partner, body.give, body.get, n_sims=body.sims,
+                                  baseline=baseline, cache=cache, progress=progress, lock=ll.lock,
+                                  even=EVEN_WINS[league.sport])
+            job.stage = "done"
+            out = []
+            with ll.lock:
+                for c in found:
+                    s = c.suggestion
+                    after, _ = execute_trade(league, s.trade, sport)
+                    week = trade_week_change(league, after, sport, body.me)
+                    out.append({
+                        **{k: [serialize.player(p, sport, league) for p in getattr(c, k)]
+                           for k in ("give_added", "give_removed", "get_added", "get_removed")},
+                        "result": with_card(ll, serialize.trade_result(league, after, sport, s.trade, s.impacts, body.me,
+                                                                       s.score, week), body.sims),
+                    })
+            return {"counteroffers": out}
+
+        return {"job_id": store.start_job(work).id}
+
     @app.post("/api/leagues/{key}/search")
     def search(key: str, body: SearchRequest):
         ll = loaded(key)
@@ -308,6 +351,45 @@ def create_app(store: Store | None = None) -> FastAPI:
             if m is None:
                 return {"matchup": None, "reason": no_matchup_reason(ll.league, team)}
             return {"matchup": serialize.matchup(m, ll.league), "reason": None}
+
+    @app.get("/api/leagues/{key}/luck")
+    def luck(key: str, team: str):
+        """Each team's record against what its weekly scores deserved, and the team's last week."""
+        ll = loaded(key)
+        check_team(ll, team)
+        with ll.lock:
+            out = serialize.luck(luck_report(ll.league, ll.sport, team), ll.league)
+            season = out["teams"]
+            mine = next((t for t in season if t["team_id"] == team), None)
+            if out["recap"]:
+                context = {"kind": "recap", "league_name": ll.league.name, "units": out["units"], "season": mine,
+                           "luck_rank": season.index(mine) + 1 if mine else None, "teams": len(season)}
+                out["recap"]["card_id"] = store.save_card(out["recap"], context)
+            return out
+
+    @app.get("/api/leagues/{key}/root-for")
+    def root_for(key: str, team: str, sims: int = Query(2000, ge=100, le=20000)):
+        """This week's games, by what each is worth to the team: who to root for."""
+        ll = loaded(key)
+        check_team(ll, team)
+        _, cache = ll.baseline(sims)
+        with ll.lock:
+            league = ll.league
+            games = who_to_root_for(league, ll.sport, team, n_sims=sims, cache=cache)
+            odds = week_odds(league, ll.sport)
+            return {"week": league.current_week, "games": [serialize.game_stakes(g, league, odds) for g in games]}
+
+    @app.get("/api/leagues/{key}/week-odds")
+    def week_odds_all(key: str):
+        """Every team's chance to win its matchup this week, for the standings."""
+        ll = loaded(key)
+        with ll.lock:
+            odds = week_odds(ll.league, ll.sport)
+            return {"week": ll.league.current_week, "teams": [
+                {"team_id": o.team_id, "opponent_id": o.opponent_id, "opponent_name": ll.league.team(o.opponent_id).name,
+                 "win": serialize.r(o.win), "tie": serialize.r(o.tie)}
+                for o in odds.values()
+            ]}
 
     @app.get("/api/leagues/{key}/streams")
     def streams(key: str, team: str):
@@ -362,10 +444,7 @@ def create_app(store: Store | None = None) -> FastAPI:
                     baseline=baseline, cache=cache, progress=progress,
                 )
                 job.stage = "done"
-                return {"suggestions": [
-                    serialize.pickup(s, league, execute_add_drop(league, body.me, s.add.id, s.drop.id), sport)
-                    for s in found
-                ]}
+                return {"suggestions": serialize.pickups(found, league, body.me, sport)}
 
         return {"job_id": store.start_job(work).id}
 

@@ -243,6 +243,12 @@ def parse_rules(settings: dict, teams: dict[str, dict], current_week: int, sport
         add_delay_days=1 if sport is Sport.BASKETBALL and settings.get("weekly_deadline") != "intraday" else 0,
         trade_deadline=_trade_deadline(settings.get("trade_end_date")),
     )
+    if str(settings.get("uses_faab", "0")) == "1":
+        balances = {key: float(meta["faab_balance"]) for key, meta in teams.items()
+                    if meta.get("faab_balance") not in (None, "")}
+        rules.faab_left = balances
+        # Yahoo doesn't report the starting budget; its default is $100.
+        rules.faab_budget = float(settings.get("faab_budget") or max([100.0, *balances.values()]))
     for key, meta in teams.items():
         adds = meta.get("roster_adds") or {}
         if str(adds.get("coverage_value", current_week)) == str(current_week):
@@ -413,10 +419,18 @@ class YahooAdapter(PlatformAdapter):
         except Exception:  # dates for playoff weeks are a nice-to-have
             pass
         schedule, current_scoreboard, eliminated = [], None, set()
+        results: dict[int, dict[str, StatLine]] = {}
+        stat_names = parse_stat_names(raw_settings)
         for week in range(start_week, max(regular_weeks, min(current_week, end_week)) + 1):
             raw_board = yh.get_scoreboard_raw(key, week=week)
             if week == current_week:
                 current_scoreboard = raw_board
+            if week < current_week and week <= regular_weeks:
+                try:
+                    results[week] = (parse_week_points(raw_board) if points
+                                     else parse_week_stats(raw_board, stat_names))
+                except Exception as e:  # luck is a nice-to-have
+                    log.warning("Couldn't read Yahoo week %s results: %s", week, e)
             for wk, keys, start, end in parse_matchups(raw_board):
                 if len(keys) == 2 and wk <= regular_weeks:
                     schedule.append(Matchup(wk, keys[0], keys[1]))
@@ -466,7 +480,7 @@ class YahooAdapter(PlatformAdapter):
         if sport is Sport.BASKETBALL and current_scoreboard and span and span[0] <= today <= span[1]:
             try:
                 stats = (parse_week_points(current_scoreboard) if points
-                         else parse_week_stats(current_scoreboard, parse_stat_names(raw_settings)))
+                         else parse_week_stats(current_scoreboard, stat_names))
                 progress = WeekProgress(week=current_week, team_stats=stats, as_of=today)
             except Exception as e:  # live stats are a refinement; the week can still be simulated whole
                 log.warning("Couldn't read this week's Yahoo stats: %s", e)
@@ -477,6 +491,7 @@ class YahooAdapter(PlatformAdapter):
             records=records, current_week=current_week, regular_season_weeks=regular_weeks,
             playoff_teams=int(s.get("num_playoff_teams", 1)) if uses_playoff else 1,
             week_dates=week_dates, free_agents=free_agents, my_team_id=lg.team_key(), progress=progress,
+            results=results,
             playoff_seeds={k: v for k, v in seeds.items() if uses_playoff and v <= int(s.get("num_playoff_teams", 0))},
             eliminated=eliminated, scoring_notes=notes, rules=rules,
         )

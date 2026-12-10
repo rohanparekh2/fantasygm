@@ -60,6 +60,7 @@ export interface League {
   trade_deadline: string | null;
   trade_deadline_week: number | null;
   trades_closed: boolean;
+  faab: { budget: number; left: Record<string, number> } | null;
 }
 
 /** A player's injury status or pro team changed between two loads of the league. */
@@ -242,6 +243,47 @@ export interface ScheduleWeek {
   drop: PlayerWeek;
 }
 
+/** Each team's record against what its weekly scores deserved (all-play), and my last week. */
+export interface Luck {
+  units: "wins" | "categories";
+  weeks: number[];
+  teams: {
+    team_id: string; name: string; weeks: number;
+    wins: number; losses: number; ties: number;
+    all_play_wins: number; all_play_losses: number; all_play_ties: number;
+    deserved_wins: number; luck: number; points: number | null;
+  }[]; // luckiest first
+  recap: {
+    week: number; team_id: string; team_name: string; opponent_id: string; opponent_name: string;
+    result: "win" | "loss" | "tie"; score: number; opponent_score: number;
+    lines: { stat: string; mine: number; theirs: number; result: "win" | "loss" | "tie" }[];
+    beat: number; lost_to: number; teams: number; rank: number; luck: number;
+    top_team: string; luckiest: string | null; unluckiest: string | null; card_id: string;
+  } | null;
+}
+
+/** One of this week's games and what it's worth to me: whose win to root for. */
+export interface GameStakes {
+  week: number;
+  a: { team_id: string; name: string; win: number | null };
+  b: { team_id: string; name: string; win: number | null };
+  root_for: string | null; // null: neither result matters to me
+  mine: boolean; // my own game
+  title_change: number; // my title odds with root_for winning, minus with the other side winning
+  playoff_change: number;
+}
+
+export interface RootFor {
+  week: number;
+  games: GameStakes[]; // my game first, then the rest by what they're worth to me
+}
+
+/** Every team's chance to win its matchup this week; teams on a bye are missing. */
+export interface WeekOdds {
+  week: number;
+  teams: { team_id: string; opponent_id: string; opponent_name: string; win: number; tie: number }[];
+}
+
 export interface LineupSwap {
   start: Player;
   sit: Player;
@@ -249,6 +291,7 @@ export interface LineupSwap {
   points_change: number;
   day: string | null;
   reason: string;
+  win_change: number | null; // in the chance to win this week's matchup
 }
 
 export interface StartSit {
@@ -264,6 +307,7 @@ export interface StartSit {
   close_calls: LineupSwap[];
   locked: Player[];
   note: string | null;
+  win_change: number | null; // the recommended lineup's chance to win, over the usual lineup's
 }
 
 export interface AddDropResult {
@@ -272,6 +316,17 @@ export interface AddDropResult {
   score: number | null;
   week_change: number | null; // change in the chance to win this week's matchup; null with no matchup
   impact: Impact;
+  bid?: FaabBid | null; // a waiver bid, in leagues with a budget
+}
+
+/** A waiver bid: the pickup's share of what the budget left buys, capped at $1 over the richest rival. */
+export interface FaabBid {
+  amount: number;
+  fair: number;
+  left: number;
+  max_rival: number | null;
+  weeks_left: number;
+  capped: boolean;
 }
 
 export interface CategoryNeed {
@@ -318,6 +373,15 @@ export interface CategoryPlan {
   targets: Fit[];
   pickups: AddDropResult[];
   trades: TradeResult[];
+}
+
+/** A small change to a trade in the builder that the other team would likely accept. */
+export interface Counteroffer {
+  give_added: Player[]; // mine, now in the deal
+  give_removed: Player[]; // mine, now kept
+  get_added: Player[]; // theirs, now asked for
+  get_removed: Player[]; // theirs, no longer asked for
+  result: TradeResult;
 }
 
 export interface Job<R = { suggestions: TradeResult[] }> {
@@ -372,9 +436,14 @@ export const api = {
   sources: () => request<Source[]>("/sources"),
   league: (key: string, refresh = false) => request<League>(`/leagues/${key}${refresh ? "?refresh=true" : ""}`),
   outlook: (key: string) => request<Outlook>(`/leagues/${key}/outlook`),
+  weekOdds: (key: string) => request<WeekOdds>(`/leagues/${key}/week-odds`),
+  luck: (key: string, team: string) => request<Luck>(`/leagues/${key}/luck?team=${encodeURIComponent(team)}`),
+  rootFor: (key: string, team: string) => request<RootFor>(`/leagues/${key}/root-for?team=${encodeURIComponent(team)}`),
   team: (key: string, teamId: string) => request<TeamDetail>(`/leagues/${key}/teams/${teamId}`),
   evaluate: (key: string, body: { me: string; partner: string; give: string[]; get: string[] }) =>
     post<TradeResult>(`/leagues/${key}/evaluate`, body),
+  counteroffers: (key: string, body: { me: string; partner: string; give: string[]; get: string[] }) =>
+    post<{ job_id: string }>(`/leagues/${key}/counteroffers`, body),
   search: (key: string, body: { me: string; partner: string | null; max_players: number; protect_partner_title: boolean }) =>
     post<{ job_id: string }>(`/leagues/${key}/search`, body),
   job: <R,>(id: string) => request<Job<R>>(`/jobs/${id}`),

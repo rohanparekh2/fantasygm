@@ -5,12 +5,13 @@ from __future__ import annotations
 import logging
 import pickle
 import time
+from dataclasses import fields
 from datetime import date
 from pathlib import Path
 
 from fantasygm.adapters.base import PlatformAdapter
 from fantasygm.config import ConfigError, Settings, load_settings
-from fantasygm.models import League, Platform, Sport
+from fantasygm.models import League, LeagueRules, Platform, Sport
 from fantasygm.sports import BasketballModule, FootballModule, SportModule
 
 log = logging.getLogger(__name__)
@@ -46,7 +47,13 @@ def _load_cached(path: Path, refresh: bool):
     if refresh or not path.exists() or time.time() - path.stat().st_mtime > CACHE_HOURS * 3600:
         return None
     with path.open("rb") as f:
-        return pickle.load(f)
+        cached = pickle.load(f)
+    # A league cached before the model gained a field (its own, or its rules') is stale: load it again.
+    league = cached[0]
+    if not all(hasattr(league, f.name) for f in fields(League)) or not all(
+            hasattr(league.rules, f.name) for f in fields(LeagueRules)):
+        return None
+    return cached
 
 
 def load(

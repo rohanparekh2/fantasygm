@@ -79,6 +79,12 @@ def pair_matchups(entries: list[dict], week: int, kind: str = "regular") -> list
     return [Matchup(week, a, b, kind) for a, b in (ids for _, ids in sorted(by_id.items()) if len(ids) == 2)]
 
 
+def parse_results(by_week: dict[int, list[dict]], current_week: int, regular_weeks: int) -> dict[int, dict[str, dict]]:
+    """Each team's points in the regular-season weeks already played."""
+    return {w: {str(e["roster_id"]): {"FPTS": float(e.get("points") or 0.0)} for e in entries if "roster_id" in e}
+            for w, entries in by_week.items() if w < current_week and w <= regular_weeks and entries}
+
+
 def round_week(round_: int, playoff_start: int, round_type: int) -> int:
     """The (first) week of a playoff round. round_type 2 means two weeks per round."""
     return playoff_start + (round_ - 1) * (2 if round_type == 2 else 1)
@@ -109,6 +115,15 @@ def playoff_seeds(winners: list[dict], records: dict[str, Record], points_for: d
         teams, key=lambda t: (records[t].wins + records[t].ties / 2, points_for.get(t, 0.0)), reverse=True,
     )
     return {t: i + 1 for i, t in enumerate(ranked)}
+
+
+def parse_faab(settings: dict, rosters: list[dict]) -> tuple[float | None, dict[str, float]]:
+    """The waiver budget (waiver_type 2 is FAAB) and what each team has left."""
+    budget = settings.get("waiver_budget")
+    if settings.get("waiver_type") != 2 or not isinstance(budget, (int, float)) or budget <= 0:
+        return None, {}
+    return float(budget), {str(r["roster_id"]): float(budget) - float((r.get("settings") or {}).get("waiver_budget_used") or 0)
+                           for r in rosters if "roster_id" in r}
 
 
 def parse_transactions(transactions: list[dict]) -> LeagueRules:
@@ -279,6 +294,7 @@ class SleeperAdapter(PlatformAdapter):
             sport=Sport.FOOTBALL, season=season, teams=teams,
             scoring=ScoringSettings(ScoringType.H2H_POINTS, points=scoring, lineup_slots=slots),
             schedule=schedule, records=records, current_week=current_week,
+            results=parse_results(by_week, current_week, regular_weeks),
             regular_season_weeks=regular_weeks, playoff_teams=int(settings.get("playoff_teams") or 6),
             free_agents=free_agents, my_team_id=my_team, scoring_notes=unmodeled_rules(scoring, slots),
         )
@@ -291,6 +307,7 @@ class SleeperAdapter(PlatformAdapter):
         deadline = settings.get("trade_deadline")  # the last week trades are allowed; 99 means none
         if isinstance(deadline, int) and 0 < deadline < 99:
             league.rules.trade_deadline_week = deadline
+        league.rules.faab_budget, league.rules.faab_left = parse_faab(settings, rosters)
         if current_week >= playoff_start and winners:
             league.playoff_seeds = playoff_seeds(winners, records, points_for)
             league.eliminated = eliminated

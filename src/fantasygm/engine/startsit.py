@@ -47,6 +47,7 @@ class Swap:
     points_change: float  # projected points (football) or season value (basketball) given up or gained
     day: date | None = None
     reason: str = ""
+    win_change: float | None = None  # in the chance to win the matchup (shown as a chip, not in the reason)
 
 
 @dataclass(frozen=True)
@@ -71,6 +72,7 @@ class StartSit:
     close_calls: list[Swap] = field(default_factory=list)
     locked: list[Player] = field(default_factory=list)  # games over: already counted
     note: str | None = None
+    win_change: float | None = None  # the recommended lineup's chance to win, over the usual one's
 
 
 def start_sit(league: League, sport: SportModule, team_id: str, n_sims: int = 10000, seed: int = 0,
@@ -167,7 +169,7 @@ def _football(league: League, sport: FootballModule, team_id: str, n: int, seed:
         sa, sb = float(np.std(da)), float(np.std(db))
         bits = [f"{by_id[a].name} projects {pa:.1f} (± {sa:.1f}), {by_id[b].name} {pb:.1f} (± {sb:.1f})"]
         if change <= 0:  # a close call, not a recommendation: just the numbers
-            return bits[0] + f". Chance to win {change * 100:+.1f} pts."
+            return bits[0] + "."
         if pa < pb:
             if win_now < 0.5 and sa > sb:
                 bits.append("you're the underdog, so his bigger range is worth more than the points")
@@ -180,13 +182,14 @@ def _football(league: League, sport: FootballModule, team_id: str, n: int, seed:
         if abs(ra - rb) > 0.1:
             bits.append(f"he moves {'with' if ra > rb else 'less with'} the rest of your lineup "
                         f"(correlation {ra:+.2f} vs {rb:+.2f})")
-        return "; ".join(bits) + f". Chance to win {change * 100:+.1f} pts."
+        return "; ".join(bits) + "."
 
     changes = []
     for a, b in _pair(best - usual, usual - best, by_id, slots):
         trial = (usual - {b}) | {a}
         change = score(trial) - usual_value if feasible(trial) else best_value - usual_value
-        changes.append(Swap(by_id[a], by_id[b], change, proj[a] - proj[b], reason=explain(a, b, change)))
+        changes.append(Swap(by_id[a], by_id[b], change, proj[a] - proj[b], reason=explain(a, b, change),
+                            win_change=change))
 
     close = []
     for s in best:
@@ -195,10 +198,10 @@ def _football(league: League, sport: FootballModule, team_id: str, n: int, seed:
             v, b = max(alts)
             if best_value - v <= CLOSE_CALL:
                 close.append(Swap(by_id[b], by_id[s], v - best_value, proj[b] - proj[s],
-                                  reason=explain(b, s, v - best_value)))
+                                  reason=explain(b, s, v - best_value), win_change=v - best_value))
     close.sort(key=lambda x: -x.change)
     return StartSit(week, opp_id, "chance to win", best_value, usual_value, lineup, bench, [], changes, close,
-                    locked, note)
+                    locked, note, win_change=best_value - usual_value)
 
 
 def _pair(ins: frozenset, outs: frozenset, by_id: dict, slots: dict) -> list[tuple[str, str]]:
@@ -270,6 +273,18 @@ def _basketball(league: League, sport: BasketballModule, team_id: str, n: int, s
             lost += d < 0
         return float(np.mean(won)) if each_counts else float(np.mean(won > lost) + 0.5 * np.mean(won == lost))
 
+    def win_of(totals) -> float:
+        """The chance to win the matchup (the objective itself, except where each category counts)."""
+        if not each_counts:
+            return objective_of(totals)
+        won, lost = np.zeros(n), np.zeros(n)
+        for _, value, higher in lines:
+            d = value(totals) - value(theirs)
+            d = d if higher else -d
+            won += d > 0
+            lost += d < 0
+        return float(np.mean(won > lost) + 0.5 * np.mean(won == lost))
+
     by_id = {p.id: p for p in healthy}
     all_days = sorted({d for _, d in games})
     value = {p.id: sport.player_value(p, league) for p in healthy}
@@ -311,6 +326,8 @@ def _basketball(league: League, sport: BasketballModule, team_id: str, n: int, s
             break
 
     best_value, usual_value = score(choice), score(usual)
+    usual_win = win_of(totals_for(usual))
+    best_win = win_of(totals_for(choice))
     days_out, changes, close = [], [], []
     for d in all_days:
         playing = [pid for pid in days_of if d in days_of[pid]]
@@ -321,10 +338,12 @@ def _basketball(league: League, sport: BasketballModule, team_id: str, n: int, s
         days_out.append((d, starters, sitting))
         for a, b in _pair(choice[d] - usual[d], usual[d] - choice[d], by_id, slots):
             trial = {**usual, d: (usual[d] - {b}) | {a}}
-            change = score(trial) - usual_value
+            trial_totals = totals_for(trial)
+            change = objective_of(trial_totals) - usual_value
             changes.append(Swap(by_id[a], by_id[b], change, value[a] - value[b], d,
                                 _bball_reason(by_id[a], by_id[b], d, change, objective, totals_for(choice),
-                                              totals_for({**choice, d: (choice[d] - {a}) | {b}}), lines, theirs)))
+                                              totals_for({**choice, d: (choice[d] - {a}) | {b}}), lines, theirs),
+                                win_change=win_of(trial_totals) - usual_win))
         for s in choice[d]:
             alts = []
             for b in playing:
@@ -332,14 +351,15 @@ def _basketball(league: League, sport: BasketballModule, team_id: str, n: int, s
                     continue
                 ids = (choice[d] - {s}) | {b}
                 if assign_exact([by_id[x] for x in ids], slots) is not None:
-                    alts.append((score({**choice, d: ids}), b))
+                    alts.append((score({**choice, d: ids}), b, ids))
             if alts:
-                v, b = max(alts)
+                v, b, ids = max(alts, key=lambda x: (x[0], x[1]))
                 if best_value - v <= CLOSE_CALL / 2:
-                    close.append(Swap(by_id[b], by_id[s], v - best_value, value[b] - value[s], d))
+                    close.append(Swap(by_id[b], by_id[s], v - best_value, value[b] - value[s], d,
+                                      win_change=win_of(totals_for({**choice, d: ids})) - best_win))
     close.sort(key=lambda x: -x.change)
     return StartSit(week, opp_id, objective, best_value, usual_value, days=days_out, changes=changes,
-                    close_calls=close[:8])
+                    close_calls=close[:8], win_change=best_win - usual_win)
 
 
 def _window(team: Team, pid: str, days: list[date]) -> set[date]:
@@ -365,9 +385,9 @@ def _bball_reason(a: Player, b: Player, d: date, change: float, objective: str, 
     moved.sort(key=lambda m: -abs(m[2] - m[1]))
     helps = ", ".join(f"{s} {b:.0%}→{a:.0%}" for s, b, a in moved if a > b)
     costs = ", ".join(f"{s} {b:.0%}→{a:.0%}" for s, b, a in moved if a < b)
-    unit = "categories" if objective == "categories expected" else "pts chance to win"
-    amount = f"{change:+.2f} {unit}" if objective == "categories expected" else f"{change * 100:+.1f} {unit}"
-    parts = [f"{DAY_NAMES[d.weekday()]}: start {a.name} over {b.name} ({amount})"]
+    # The chance to win shows as a chip beside the reason; categories expected stays in it.
+    amount = f" ({change:+.2f} categories)" if objective == "categories expected" else ""
+    parts = [f"{DAY_NAMES[d.weekday()]}: start {a.name} over {b.name}{amount}"]
     if helps:
         parts.append("helps " + helps)
     if costs:

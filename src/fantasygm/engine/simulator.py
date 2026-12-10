@@ -75,13 +75,18 @@ def simulate_season(
     cache: SampleCache | None = None,
     track: str | None = None,
     force: tuple[int, bool] | None = None,
+    winners: dict[tuple[int, frozenset], str] | None = None,
 ) -> SeasonOutlook:
     """Pass `track` (a team id) to record who that team plays in each playoff week.
 
     `force` = (week, won): with `track`, that team's result that week is set (a 1-0 win or loss; in
     the playoffs, advancing or going out) instead of simulated. Everything else is drawn as usual,
     so comparing a forced win with a forced loss (same seed) measures what the week is worth.
-    Head-to-head points leagues only."""
+    Head-to-head points leagues only.
+
+    `winners` = {(week, {team_a, team_b}): winner}: in those regular-season matchups, every simulation
+    the other team won is flipped (the margin kept, so category tallies swap), in any scoring. Comparing
+    one winner with the other on the same seed measures what that game is worth to everyone else."""
     if sport.sport is not league.sport:
         raise ValueError(f"{type(sport).__name__} cannot simulate a {league.sport.value} league")
     if force is not None and (track is None or league.scoring.scoring_type is not ScoringType.H2H_POINTS):
@@ -112,6 +117,10 @@ def simulate_season(
             sample(league.team(m.team_a), m.week), sample(league.team(m.team_b), m.week), league.scoring
         )
         ia, ib = index[m.team_a], index[m.team_b]
+        winner = (winners or {}).get((m.week, frozenset((m.team_a, m.team_b))))
+        if winner is not None:
+            flip = (r.wins < r.losses) if winner == m.team_a else (r.wins > r.losses)
+            r = r._replace(wins=np.where(flip, r.losses, r.wins), losses=np.where(flip, r.wins, r.losses))
         if force is not None and m.week == force[0] and track in (m.team_a, m.team_b):
             a_won = force[1] == (m.team_a == track)
             r = r._replace(wins=np.full(n_sims, float(a_won)), losses=np.full(n_sims, float(not a_won)),

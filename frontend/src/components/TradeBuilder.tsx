@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type League, type Player, type TradeResult } from "../api";
+import { api, type Counteroffer, type Job, type League, type Player, type TradeResult } from "../api";
 import { urlFor, useAsync, type UrlState } from "../hooks";
 import { ErrorCard, Loading, PlayerName, Section } from "./common";
-import { TradeResultView } from "./TradeResult";
+import { TradeRow, type Chip } from "./MoveRows";
+import { Progress } from "./TradeFinder";
+import { pushback, TradeResultView } from "./TradeResult";
 
 interface Props {
   league: League;
@@ -21,10 +23,12 @@ export function TradeBuilder({ league, me, partner, give, get, onChange }: Props
   const [error, setError] = useState<unknown>(null);
   const [copied, setCopied] = useState(false);
 
-  // A different trade makes the old result stale.
+  // A different trade makes the old result stale, unless it's a counteroffer whose result is already known.
   const tradeKey = `${partner}|${give.join(",")}|${get.join(",")}`;
+  const known = useRef<TradeResult | null>(null);
   useEffect(() => {
-    setResult(null);
+    setResult(known.current);
+    known.current = null;
     setError(null);
   }, [tradeKey]);
 
@@ -118,6 +122,15 @@ export function TradeBuilder({ league, me, partner, give, get, onChange }: Props
           <TradeResultView result={result} league={league} />
         </Section>
       )}
+      {result && partner && pushback(result, league) && (
+        <Counteroffers key={tradeKey} league={league} me={me} partner={partner} give={give} get={get}
+          partnerName={result.partner_name}
+          onOpen={(c) => {
+            known.current = c.result;
+            onChange({ give: c.result.give.map((p) => p.id), get: c.result.get.map((p) => p.id) });
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }} />
+      )}
     </>
   );
 }
@@ -152,5 +165,86 @@ function Chips({ label, ids, names, onRemove }: { label: string; ids: string[]; 
         </span>
       ))}
     </div>
+  );
+}
+
+const COUNTER_STAGES: Record<string, string> = {
+  starting: "Starting…",
+  baseline: "Simulating the season without a trade…",
+  screening: "Trying small changes to this deal…",
+  simulating: "Simulating the most promising versions",
+  done: "Done",
+};
+
+const list = (ps: Player[]) => ps.map((p) => p.name).join(" and ");
+
+/** What a counteroffer changes from the deal in the builder, one chip per side. */
+function changeChips(c: Counteroffer): Chip[] {
+  const out: string[] = [];
+  const side = (added: Player[], removed: Player[], verb: string, also: string, without: string) => {
+    if (added.length && removed.length) out.push(`${verb} ${list(added)} instead of ${list(removed)}`);
+    else if (added.length) out.push(`${also} ${list(added)}`);
+    else if (removed.length) out.push(`${without} ${list(removed)}`);
+  };
+  side(c.give_added, c.give_removed, "Give", "Also give", "Keep");
+  side(c.get_added, c.get_removed, "Ask for", "Also ask for", "Don't ask for");
+  return out.map((text) => ({ text, tone: "info", title: "The change from the deal in the builder" }));
+}
+
+/** When the other team would likely say no: the smallest changes that get them to yes and still help you. */
+function Counteroffers({ league, me, partner, give, get, partnerName, onOpen }: {
+  league: League; me: string; partner: string; give: string[]; get: string[]; partnerName: string;
+  onOpen: (c: Counteroffer) => void;
+}) {
+  const [job, setJob] = useState<Job<{ counteroffers: Counteroffer[] }> | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const running = job?.status === "running";
+
+  useEffect(() => {
+    if (!running || !job) return;
+    const id = setInterval(async () => {
+      try {
+        setJob(await api.job<{ counteroffers: Counteroffer[] }>(job.id));
+      } catch (e) {
+        setError(e);
+      }
+    }, 400);
+    return () => clearInterval(id);
+  }, [running, job?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const start = async () => {
+    setError(null);
+    try {
+      const { job_id } = await api.counteroffers(league.key, { me, partner, give, get });
+      setJob({ id: job_id, status: "running", stage: "starting", progress: 0, total: 0, result: null, error: null });
+    } catch (e) {
+      setError(e);
+    }
+  };
+
+  const found = job?.status === "done" ? job.result?.counteroffers ?? [] : null;
+  return (
+    <Section title="Counteroffer"
+      sub={`${partnerName} would likely turn this down. Find a change of one or two players that works for them and still raises your title odds.`}>
+      {!job && <button className="btn primary" onClick={start}>Find a counteroffer</button>}
+      {running && job && <Progress job={job} stages={COUNTER_STAGES} />}
+      {error != null && <ErrorCard error={error} retry={start} />}
+      {job?.status === "error" && <ErrorCard error={job.error} retry={start} />}
+      {found && found.length === 0 && (
+        <p className="muted counter-empty">
+          No change of one or two players gets {partnerName} to about even while still helping you. Try asking for a different player.
+        </p>
+      )}
+      {found && found.length > 0 && (
+        <>
+          <ul className="pick-list">
+            {found.map((c, i) => (
+              <TradeRow key={i} rank={i + 1} result={c.result} league={league} changes={changeChips(c)} onOpen={() => onOpen(c)} />
+            ))}
+          </ul>
+          <p className="muted small pick-hint">Each one leaves {partnerName} about even or better in projected {league.wins_label}. Ranked by your title odds.</p>
+        </>
+      )}
+    </Section>
   );
 }

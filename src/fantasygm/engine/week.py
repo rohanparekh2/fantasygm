@@ -135,6 +135,33 @@ def matchup_outlook(
     )
 
 
+@dataclass(frozen=True)
+class WeekOdds:
+    team_id: str
+    opponent_id: str
+    win: float  # chance of winning this week's matchup
+    tie: float
+
+
+def week_odds(league: League, sport: SportModule, n_sims: int = 4000, seed: int = 0) -> dict[str, WeekOdds]:
+    """Every team's chance to win its matchup this week; teams without one (a bye) are left out.
+
+    Same draws as matchup_outlook, so a team's number here matches its matchup page.
+    """
+    week = league.current_week
+    out: dict[str, WeekOdds] = {}
+    for m in league.schedule:
+        if m.week != week or m.team_a in out:
+            continue
+        a = _sample(sport, league.team(m.team_a), league, seed, n_sims)
+        b = _sample(sport, league.team(m.team_b), league, seed, n_sims)
+        r = sport.score_matchup(a, b, league.scoring)
+        tie = float(np.mean(r.wins == r.losses))
+        out[m.team_a] = WeekOdds(m.team_a, m.team_b, float(np.mean(r.wins > r.losses)), tie)
+        out[m.team_b] = WeekOdds(m.team_b, m.team_a, float(np.mean(r.wins < r.losses)), tie)
+    return out
+
+
 PUNT_RATE = 0.2  # a category the team wins less often than this, against the league, is punted
 NUDGE = 0.25  # leverage push, in standard deviations of the week's difference
 
