@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
-import type { AddDropResult, Counteroffer, FaabBid, League, Player, TradeResult } from "../api";
-import { pts, signed, thisWeek } from "../format";
+import type { AddDropResult, Counteroffer, FaabBid, League, Player, StartSit, TradeResult } from "../api";
+import { pct, pts, signed, thisWeek } from "../format";
 import { PlayerName, Stat } from "./common";
 import { ShareButton } from "./ShareCard";
 import { TradeResultView } from "./TradeResult";
@@ -88,6 +88,33 @@ export function PickupRow({ rank, s, league, onOpen }: { rank: number; s: AddDro
       <div className="pick-foot">
         <span />
         <button className="btn small" onClick={onOpen}>Full impact →</button>
+      </div>
+    </MoveRow>
+  );
+}
+
+/** This week's best lineup as one row: the first start/sit swap (or none needed) and the chance to win. */
+export function LineupRow({ s, win, onOpen }: { s: StartSit; win: number; onOpen: () => void }) {
+  const [first, ...rest] = s.changes;
+  const day = (d: string | null) => (d ? new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { weekday: "short" }) + " · " : "");
+  const after = s.objective === "chance to win" ? s.best : null;  // the recommended lineup's chance, when that's the measure
+  return (
+    <MoveRow
+      get={first ? <>{day(first.day)}Start <PlayerName player={first.start} /></> : <span>Keep your lineup</span>}
+      give={first ? <>Sit <PlayerName player={first.sit} /></> : <span className="muted">No changes needed</span>}
+      chips={[rest.length > 0 ? { text: `${rest.length} more change${rest.length > 1 ? "s" : ""}`, tone: "info" } : null,
+        first ? weekChip(s.win_change) : null]}
+      gain={[pct(after ?? win, 0), "to win this week"]}>
+      {s.changes.length > 0 ? (
+        <ul className="reasons changes">
+          {s.changes.map((c) => (
+            <li key={c.start.id + (c.day ?? "")}>{c.reason || `${day(c.day)}Start ${c.start.name} over ${c.sit.name}`}<WeekChip change={c.win_change} /></li>
+          ))}
+        </ul>
+      ) : <p className="headline">Your lineup is already the best one{s.note ? `. ${s.note}` : "."}</p>}
+      <div className="pick-foot">
+        <span className="muted small">Week {s.week}{s.opponent_name ? ` vs ${s.opponent_name}` : ""}</span>
+        <button className="btn small" onClick={onOpen}>See lineup →</button>
       </div>
     </MoveRow>
   );

@@ -87,20 +87,23 @@ def screen_trades(
     partner_ids: list[str] | None = None,
     partner_targets: int = 8,
     value_tolerance: float = 0.15,
+    lock: AbstractContextManager = nullcontext(),
 ) -> list[Candidate]:
     """Stages 1 and 2: every plausible deal, scored with the fast strength estimate.
 
     `partner_targets` limits what I ask for to each partner's most valuable
     players. `value_tolerance` (as a fraction of the league's spread in player
-    value) is how much perceived value a partner will give up.
+    value) is how much perceived value a partner will give up. `lock` is held a piece at a time (the
+    setup, then each package of mine against one partner) and let go in between, so a request waiting
+    on the league (a chat question, a page) doesn't sit behind the whole screen.
     """
-    me = league.team(my_team_id)
-    partners = [t for t in league.teams if t.id != my_team_id and (partner_ids is None or t.id in partner_ids)]
-    value = {p.id: sport.player_value(p, league) for p in league.all_players}
-    tolerance = value_tolerance * _value_spread(league.all_players, sport, league)
-
-    moments = {t.id: sport.week_moments(t, league) for t in league.teams}
-    base_strength = {t.id: sport.strength(t, league, moments) for t in league.teams}
+    with lock:
+        me = league.team(my_team_id)
+        partners = [t for t in league.teams if t.id != my_team_id and (partner_ids is None or t.id in partner_ids)]
+        value = {p.id: sport.player_value(p, league) for p in league.all_players}
+        tolerance = value_tolerance * _value_spread(league.all_players, sport, league)
+        moments = {t.id: sport.week_moments(t, league) for t in league.teams}
+        base_strength = {t.id: sport.strength(t, league, moments) for t in league.teams}
 
     gives = [c for k in range(1, max_players_per_side + 1) for c in combinations(me.roster, k)]
     candidates: list[Candidate] = []
@@ -109,19 +112,21 @@ def screen_trades(
         gets = [c for k in range(1, max_players_per_side + 1) for c in combinations(targets, k)]
         for give in gives:
             give_value = sum(value[p.id] for p in give)
-            for get in gets:
-                # The partner judges by player value: skip deals clearly lopsided against them.
-                if give_value - sum(value[p.id] for p in get) < -tolerance:
-                    continue
-                trade = Trade.two_team(me.id, [p.id for p in give], partner.id, [p.id for p in get])
-                after, _ = execute_trade(league, trade, sport)
-                after_moments = dict(moments)
-                for tid in (me.id, partner.id):
-                    after_moments[tid] = sport.week_moments(after.team(tid), after)
-                mine = sport.strength(after.team(me.id), after, after_moments) - base_strength[me.id]
-                theirs = sport.strength(after.team(partner.id), after, after_moments) - base_strength[partner.id]
-                if mine > 0 and theirs >= 0:
-                    candidates.append(Candidate(trade, mine, theirs, give_value))
+            time.sleep(0.001)  # let a request waiting on the lock take it
+            with lock:
+                for get in gets:
+                    # The partner judges by player value: skip deals clearly lopsided against them.
+                    if give_value - sum(value[p.id] for p in get) < -tolerance:
+                        continue
+                    trade = Trade.two_team(me.id, [p.id for p in give], partner.id, [p.id for p in get])
+                    after, _ = execute_trade(league, trade, sport)
+                    after_moments = dict(moments)
+                    for tid in (me.id, partner.id):
+                        after_moments[tid] = sport.week_moments(after.team(tid), after)
+                    mine = sport.strength(after.team(me.id), after, after_moments) - base_strength[me.id]
+                    theirs = sport.strength(after.team(partner.id), after, after_moments) - base_strength[partner.id]
+                    if mine > 0 and theirs >= 0:
+                        candidates.append(Candidate(trade, mine, theirs, give_value))
 
     # Best for me first; on a tie (throw-ins that don't start), the one that sends the least away.
     candidates.sort(key=lambda c: (-c.my_strength_change, c.give_value))
@@ -156,10 +161,9 @@ def find_trades(
     while screening and while simulating each trade, and let go in between, so other work on the
     same league can run during a long search.
     """
-    with lock:
-        candidates = screen_trades(
-            league, sport, my_team_id, max_players_per_side=max_players_per_side, partner_ids=partner_ids
-        )
+    candidates = screen_trades(
+        league, sport, my_team_id, max_players_per_side=max_players_per_side, partner_ids=partner_ids, lock=lock
+    )
     # Keep the shortlist varied: at most a few deals per partner, and per set of players I'd get.
     per_partner: dict[str, int] = {}
     per_target: dict[frozenset[str], int] = {}

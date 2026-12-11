@@ -122,8 +122,12 @@ def test_search_takes_the_lock_a_trade_at_a_time():
     progress = []
     find_trades(league, sport, "t0", n_sims=200, shortlist=6, top_k=3, lock=lock,
                 progress=lambda i, n: progress.append(n))
-    # Screening, the baseline, each shortlisted trade, then this week's odds for the ones kept.
-    assert lock.entered == 3 + (progress[-1] if progress else 0)
+    # Screening (its setup, then each package of mine against each partner), the baseline, each
+    # shortlisted trade, then this week's odds for the ones kept.
+    n = len(league.team("t0").roster)
+    packages = n + n * (n - 1) // 2  # one or two players
+    screening = 1 + (len(league.teams) - 1) * packages
+    assert lock.entered == screening + 2 + (progress[-1] if progress else 0)
 
 
 def test_shortlist_varies_what_i_get(monkeypatch):

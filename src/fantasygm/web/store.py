@@ -169,6 +169,8 @@ class Store:
         self.jobs: dict[str, Job] = {}
         self._load_locks: dict[str, threading.Lock] = {k: threading.Lock() for k in self.sources}
         self._executor = ThreadPoolExecutor(max_workers=2)
+        # Chat questions get their own workers, so they never wait behind a long trade search.
+        self._chat_executor = ThreadPoolExecutor(max_workers=2)
         self.cards: dict[str, tuple[dict, dict]] = {}  # card id -> (trade result, context), newest last
 
     def save_card(self, result: dict, context: dict) -> str:
@@ -233,7 +235,7 @@ class Store:
         if minutes > 0:
             threading.Thread(target=loop, name="fantasygm-refresh", daemon=True).start()
 
-    def start_job(self, work: Callable[[Job], Any]) -> Job:
+    def start_job(self, work: Callable[[Job], Any], chat: bool = False) -> Job:
         job = Job(uuid.uuid4().hex[:12])
         self.jobs[job.id] = job
         self._prune_jobs()
@@ -246,7 +248,7 @@ class Store:
                 job.error = f"{type(e).__name__}: {e}"
                 job.status = "error"
 
-        self._executor.submit(run)
+        (self._chat_executor if chat else self._executor).submit(run)
         return job
 
     def _prune_jobs(self, keep_seconds: float = 3600) -> None:

@@ -30,7 +30,7 @@ from fantasygm.loader import current_season
 from fantasygm.models import Platform, ScoringType, Sport, Trade
 from fantasygm.web import cards, connections, history
 from fantasygm.web import serialize
-from fantasygm.web.assistant import Assistant, AssistantError, configured as assistant_configured
+from fantasygm.web.assistant import Assistant, AssistantError, status as assistant_status_info
 from fantasygm.web.store import Job, LoadedLeague, Store
 
 log = logging.getLogger(__name__)
@@ -507,7 +507,7 @@ def create_app(store: Store | None = None) -> FastAPI:
 
     @app.get("/api/assistant")
     def assistant_status():
-        return {"configured": assistant_configured()}
+        return assistant_status_info()
 
     @app.post("/api/leagues/{key}/ask")
     def ask(key: str, body: AskRequest):
@@ -521,7 +521,7 @@ def create_app(store: Store | None = None) -> FastAPI:
             except AssistantError as e:
                 return {"conversation_id": body.conversation_id, "text": None, "cards": [], "error": str(e)}
 
-        return {"job_id": store.start_job(work).id}
+        return {"job_id": store.start_job(work, chat=True).id}
 
     @app.get("/api/jobs/{job_id}")
     def job(job_id: str):

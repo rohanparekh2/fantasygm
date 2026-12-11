@@ -251,7 +251,8 @@ export default function App() {
         <>
           <ChatPanel league={league.data!} me={me!} open={chatOpen} onClose={closeChat} chat={chat} setChat={setChat}
             question={question} onQuestionSent={() => setQuestion(null)}
-            onOpenTrade={openTrade} onOpenPickup={openPickup} />
+            onOpenTrade={openTrade} onOpenPickup={openPickup}
+            onOpenLineup={() => { setPlayerId(null); setUrl({ tab: "lineup" }); }} />
           {playerId && (
             <PlayerDrawer league={league.data!} me={me!} id={playerId} onClose={closePlayer}
               onTrade={openTrade} onPickup={(add) => openPickup(add, null)} onAsk={ask} />

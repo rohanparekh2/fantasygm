@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from "react";
 import { api, type AskResult, type ChatCard, type Job, type League } from "../api";
 import { useAsync } from "../hooks";
-import { changeChips, PickupRow, TradeRow } from "./MoveRows";
+import { changeChips, LineupRow, PickupRow, TradeRow } from "./MoveRows";
 
 export type ChatMessage =
   | { role: "user"; text: string }
@@ -36,13 +36,14 @@ interface Props {
   setChat: Dispatch<SetStateAction<ChatState>>;
   onOpenTrade: (partner: string, give: string[], get: string[]) => void;
   onOpenPickup: (add: string, drop: string | null) => void;
+  onOpenLineup: () => void;
   /** A question to ask as soon as possible (from the player panel). */
   question: string | null;
   onQuestionSent: () => void;
 }
 
 /** Ask your GM: a side panel that answers questions by running the app's simulations. */
-export function ChatPanel({ league, me, open, onClose, chat, setChat, onOpenTrade, onOpenPickup, question, onQuestionSent }: Props) {
+export function ChatPanel({ league, me, open, onClose, chat, setChat, onOpenTrade, onOpenPickup, onOpenLineup, question, onQuestionSent }: Props) {
   const status = useAsync(api.assistant, []);
   const [draft, setDraft] = useState("");
   const listRef = useRef<HTMLDivElement>(null);
@@ -140,7 +141,7 @@ export function ChatPanel({ league, me, open, onClose, chat, setChat, onOpenTrad
         {notSetUp && (
           <div className="chat-setup">
             <strong>Set up the chat</strong>
-            <p>The GM runs on Claude. Sign in with <code>ant auth login</code>, or add <code>ANTHROPIC_API_KEY</code> to the <code>.env</code> file next to the app, then restart it.</p>
+            <p>{status.data!.setup.split("`").map((part, i) => i % 2 ? <code key={i}>{part}</code> : part)}</p>
           </div>
         )}
         {empty && !notSetUp && (
@@ -159,7 +160,9 @@ export function ChatPanel({ league, me, open, onClose, chat, setChat, onOpenTrad
                 <Prose text={m.text} />
                 {m.cards.length > 0 && (
                   <ul className="pick-list chat-cards">
-                    {m.cards.map((c, j) => c.kind === "trade" ? (
+                    {m.cards.map((c, j) => c.kind === "lineup" ? (
+                      <LineupRow key={j} s={c.result} win={c.win} onOpen={onOpenLineup} />
+                    ) : c.kind === "trade" ? (
                       <TradeRow key={j} rank={j + 1} result={c.result} league={league} changes={c.changes ? changeChips(c.changes) : []}
                         onOpen={() => onOpenTrade(c.result.partner, c.result.give.map((p) => p.id), c.result.get.map((p) => p.id))} />
                     ) : (

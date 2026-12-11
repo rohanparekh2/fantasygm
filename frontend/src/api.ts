@@ -101,8 +101,17 @@ export interface PlayerDetail {
   position_count: number;
 }
 
+/** The chat's provider: Groq's free tier by default, or Claude. */
+export interface AssistantStatus {
+  configured: boolean;
+  provider: "groq" | "claude";
+  /** What to do when it isn't set up; `code` spans in backticks. */
+  setup: string;
+}
+
 /** Something the GM chat evaluated, shown under its answer. */
 export type ChatCard =
+  | { kind: "lineup"; result: StartSit; win: number } // win: the chance to win this week's matchup now
   | { kind: "trade"; result: TradeResult; changes?: Record<"give_added" | "give_removed" | "get_added" | "get_removed", Player[]> }
   | { kind: "pickup"; result: AddDropResult };
 
@@ -461,7 +470,7 @@ export const api = {
   league: (key: string, refresh = false) => request<League>(`/leagues/${key}${refresh ? "?refresh=true" : ""}`),
   outlook: (key: string) => request<Outlook>(`/leagues/${key}/outlook`),
   player: (key: string, id: string) => request<PlayerDetail>(`/leagues/${key}/players/${encodeURIComponent(id)}`),
-  assistant: () => request<{ configured: boolean }>("/assistant"),
+  assistant: () => request<AssistantStatus>("/assistant"),
   ask: (key: string, body: { me: string; question: string; conversation_id: string | null }) =>
     post<{ job_id: string }>(`/leagues/${key}/ask`, body),
   weekOdds: (key: string) => request<WeekOdds>(`/leagues/${key}/week-odds`),
