@@ -105,6 +105,8 @@ export interface PlayerDetail {
 export interface AssistantStatus {
   configured: boolean;
   provider: "groq" | "claude";
+  /** Whether Claude answers when every free Groq model is at its limit. */
+  fallback: boolean;
   /** What to do when it isn't set up; `code` spans in backticks. */
   setup: string;
 }
@@ -119,6 +121,8 @@ export interface AskResult {
   conversation_id: string | null;
   text: string | null;
   cards: ChatCard[];
+  /** Who answered: "claude" on a Groq chat means the free tier was out and Claude stepped in. */
+  provider?: "groq" | "claude";
   error?: string; // no credentials, the API refused, ...
 }
 

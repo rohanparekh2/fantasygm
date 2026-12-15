@@ -791,6 +791,7 @@ button, select, input { font: inherit; color: inherit; }
 .chat-msg { font-size: 0.93rem; line-height: 1.5; }
 .chat-msg.user { align-self: flex-end; max-width: 85%; background: var(--accent); color: #fff; border-radius: 16px 16px 4px 16px; padding: 9px 14px; white-space: pre-wrap; }
 .chat-msg.gm { background: var(--surface); border-radius: 4px 16px 16px 16px; padding: 12px 14px; box-shadow: var(--shadow); }
+.chat-note { margin: 8px 0 0; font-size: 0.78rem; color: var(--ink-2); }
 .chat-msg.error { background: var(--bad-wash); color: var(--bad); border-radius: 12px; padding: 10px 14px; }
 .chat-msg.working { display: flex; align-items: center; gap: 10px; color: var(--ink-2); }
 .spinner.small { width: 16px; height: 16px; border-width: 2px; }

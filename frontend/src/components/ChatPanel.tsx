@@ -5,7 +5,7 @@ import { changeChips, LineupRow, PickupRow, TradeRow } from "./MoveRows";
 
 export type ChatMessage =
   | { role: "user"; text: string }
-  | { role: "gm"; text: string; cards: ChatCard[] }
+  | { role: "gm"; text: string; cards: ChatCard[]; backup?: boolean }
   | { role: "error"; text: string };
 
 /** One conversation with the GM, for one league and team. Kept by the app so it survives closing the panel. */
@@ -68,7 +68,8 @@ export function ChatPanel({ league, me, open, onClose, chat, setChat, onOpenTrad
             return { ...c, job: null, messages: [...c.messages, { role: "error", text: r.error ?? "No answer came back. Try again." }] };
           }
           return { ...c, job: null, conversationId: r.conversation_id,
-            messages: [...c.messages, { role: "gm", text: r.text, cards: r.cards }] };
+            messages: [...c.messages, { role: "gm", text: r.text, cards: r.cards,
+              backup: r.provider === "claude" && status.data?.provider === "groq" }] };
         });
       } catch (e) {
         setChat((c) => ({ ...c, job: null, messages: [...c.messages, { role: "error", text: e instanceof Error ? e.message : String(e) }] }));
@@ -171,6 +172,7 @@ export function ChatPanel({ league, me, open, onClose, chat, setChat, onOpenTrad
                     ))}
                   </ul>
                 )}
+                {m.backup && <p className="chat-note">Answered by Claude: the free tier was busy.</p>}
               </div>
             )
         ))}

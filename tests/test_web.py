@@ -78,6 +78,19 @@ def test_search_job(client):
     assert all(s["theirs"]["expected_wins_change"] >= 0 for s in suggestions)
 
 
+def test_a_league_screens_trades_once():
+    from fantasygm.fake import fake_football_league
+    from fantasygm.sports import FootballModule
+    from fantasygm.web.store import LoadedLeague
+
+    league, proj = fake_football_league(seed=7)
+    ll = LoadedLeague(source=None, league=league, sport=FootballModule(proj))
+    alone = ll.screen("t0", 1, "t1")  # no whole-league screen yet: just this partner
+    assert alone and all("t1" in c.trade.team_ids for c in alone)
+    full = ll.screen("t0", 1)
+    assert ll.screen("t0", 1) is full and ll.screen("t0", 1, "t2") is full  # the search filters it
+
+
 def test_search_can_protect_partner_title_odds(client):
     body = {"me": "t0", "sims": 300, "top": 5, "protect_partner_title": True}
     job = client.post("/api/leagues/demo-football/search", json=body).json()
@@ -229,6 +242,6 @@ def test_player_detail(client):
 
 
 def test_assistant_status_and_demo_odds_history(client):
-    assert set(client.get("/api/assistant").json()) == {"configured", "provider", "setup"}
+    assert set(client.get("/api/assistant").json()) == {"configured", "provider", "fallback", "setup"}
     out = client.get("/api/leagues/demo-football/outlook?sims=300").json()
     assert out["history"] == []  # demo leagues don't change, so they keep no history

@@ -74,6 +74,10 @@ class BasketballModule(SportModule):
         self._values: dict[str, float] = {}
         self._typical_games: dict[str, float] = {}
         self._games_counted_cache: dict[tuple, dict[str, int]] = {}
+        # Screening a trade changes two or three players, so most days' lineups come out the same:
+        # who starts, by who plays that day; and each player's game days, by week.
+        self._day_lineups: dict[tuple, tuple[str, ...]] = {}
+        self._days_cache: dict[tuple, set[date] | None] = {}
         # The simulation lets a player miss games when the projections give each game's chances
         # of playing (game_line); the typical week does the same, with a game a few ahead's.
         self._chances = play_chances(4, False) if hasattr(projections, "game_line") else None
@@ -162,15 +166,33 @@ class BasketballModule(SportModule):
         windows = tuple(sorted((pid, w) for pid, w in team.windows.items()))
         key = (week, part, progress.as_of if progress else None, tuple(sorted(p.id for p in healthy)), windows)
         if key not in self._games_counted_cache:
-            days = {p.id: in_window(self._days(p, week, league, part) or set(), team.windows.get(p.id))
+            as_of = progress.as_of if progress else None
+            days = {p.id: in_window(self._game_days_cached(p, week, league, part, as_of) or set(),
+                                    team.windows.get(p.id))
                     for p in healthy}
             counted: dict[str, list[date]] = {pid: [] for pid in days}
             for day in sorted(set().union(*days.values())):
-                playing = [(p, self.player_value(p, league)) for p in healthy if day in days[p.id]]
-                for p, _ in fill_lineup(playing, slots):
-                    counted[p.id].append(day)
+                for pid in self._day_lineup([p for p in healthy if day in days[p.id]], slots, league):
+                    counted[pid].append(day)
             self._games_counted_cache[key] = {pid: (len(d), d) for pid, d in counted.items()}
         return self._games_counted_cache[key]
+
+    def _game_days_cached(self, player: Player, week: int, league: League, part: str, as_of) -> set[date] | None:
+        key = (player.id, week, part, as_of)
+        if key not in self._days_cache:
+            self._days_cache[key] = self._days(player, week, league, part)
+        return self._days_cache[key]
+
+    def _day_lineup(self, playing: list[Player], slots: dict[str, int], league: League) -> tuple[str, ...]:
+        """Ids of the players who start on a day these ones play (the most valuable who fit)."""
+        playing = sorted(playing, key=lambda p: p.id)  # the same players, the same lineup
+        key = (tuple(slots.items()), tuple(p.id for p in playing))
+        if key not in self._day_lineups:
+            if len(self._day_lineups) > 200_000:
+                self._day_lineups.clear()
+            picked = fill_lineup([(p, self.player_value(p, league)) for p in playing], slots)
+            self._day_lineups[key] = tuple(p.id for p, _ in picked)
+        return self._day_lineups[key]
 
     def _window_share(self, team: Team, pid: str, week: int, league: League) -> float:
         """Without per-day schedules: the share of the week's days inside the player's window."""

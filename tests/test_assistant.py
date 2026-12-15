@@ -16,6 +16,15 @@ def ll():
     return LoadedLeague(source=None, league=league, sport=sport)
 
 
+@pytest.fixture(autouse=True)
+def no_real_claude(monkeypatch, tmp_path):
+    """Claude credentials on this machine would turn on the Groq fallback: tests set up their own."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("FANTASYGM_AI_FALLBACK", raising=False)
+    monkeypatch.setenv("ANTHROPIC_CONFIG_DIR", str(tmp_path / "no-anthropic"))
+
+
 def ctx(ll):
     return A.Context(ll, "t0", lambda _ll, result, _n: {**result, "card_id": "c1"}, cards=[])
 
@@ -229,6 +238,60 @@ def test_groq_rests_a_model_before_it_runs_out(ll, monkeypatch):
     assert a.ask(ll, "demo-football", "t0", "Hi", None, Job("r1"))["text"] == "Fine."  # thinking stripped
     a.ask(ll, "demo-football", "t0", "Hi", None, Job("r2"))
     assert models == list(A.GROQ_MODELS[:2])  # the first had too little left for another request
+
+
+def test_claude_answers_when_every_groq_model_is_out(ll, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "g")
+    monkeypatch.delenv("FANTASYGM_AI", raising=False)
+    monkeypatch.delenv("GROQ_MODEL", raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    import httpx
+
+    groq_up = [True]
+
+    def handler(request):
+        if groq_up[0]:
+            return httpx.Response(200, json=answer("From Groq."))
+        return httpx.Response(429, headers={"retry-after": "30"}, json={"error": {"code": "rate_limit_exceeded"}})
+
+    a = groq_assistant(handler)
+    a._client = FakeClient([
+        SimpleNamespace(stop_reason="tool_use", content=[
+            block(type="tool_use", id="u1", name="evaluate_trade",
+                  input={"partner_id": "t4", "give": ["nfl:fake00RB3"], "get": ["nfl:fake04RB0"]}),
+        ]),
+        SimpleNamespace(stop_reason="end_turn", content=[block(type="text", text="From Claude.")]),
+    ])
+    assert A.status()["fallback"]
+    first = a.ask(ll, "demo-football", "t0", "Hi", None, Job("f1"))
+    assert first["provider"] == "groq"
+
+    groq_up[0] = False
+    monkeypatch.setattr(A.time, "sleep", lambda s: pytest.fail("waited for Groq with Claude available"))
+    out = a.ask(ll, "demo-football", "t0", "Would t4 take this?", first["conversation_id"], Job("f2"))
+    assert out["text"] == "From Claude." and out["provider"] == "claude"
+    assert out["cards"][0]["kind"] == "trade" and out["conversation_id"] == first["conversation_id"]
+    # Claude got the earlier turn as plain text, then this question.
+    sent = a._client.requests[0]["messages"]
+    assert [(m["role"], m["content"]) for m in sent] == [
+        ("user", "Hi"), ("assistant", "From Groq."), ("user", "Would t4 take this?")]
+    # The Groq conversation keeps Claude's answer, so Groq can pick up from there once it's back.
+    convo = a.conversations[first["conversation_id"]]
+    assert convo.messages[-2:] == [{"role": "user", "content": "Would t4 take this?"},
+                                   {"role": "assistant", "content": "From Claude."}]
+
+
+def test_groq_fallback_can_be_turned_off(ll, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "g")
+    monkeypatch.delenv("FANTASYGM_AI", raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    monkeypatch.setenv("FANTASYGM_AI_FALLBACK", "off")
+    import httpx
+
+    assert not A.status()["fallback"]
+    a = groq_assistant(lambda request: httpx.Response(429, headers={"retry-after": "3600"}))
+    with pytest.raises(A.AssistantError, match="used up"):
+        a.ask(ll, "demo-football", "t0", "Hi", None, Job("f3"))
 
 
 def test_groq_errors_read_as_messages(ll, monkeypatch):

@@ -19,6 +19,7 @@ from typing import Any, Callable
 
 from fantasygm.config import Settings, load_settings
 from fantasygm.engine import SampleCache, SeasonOutlook, simulate_season
+from fantasygm.engine.search import Candidate, screen_trades
 from fantasygm.models import League, Platform, Player, Sport
 from fantasygm.sports import SportModule
 
@@ -90,6 +91,32 @@ class LoadedLeague:
     updates: list[PlayerUpdate] = field(default_factory=list)  # newest first, across reloads
     lock: threading.RLock = field(default_factory=threading.RLock)
     _baselines: dict[tuple[int, int], tuple[SeasonOutlook, SampleCache]] = field(default_factory=dict)
+    _screens: dict[tuple, list[Candidate]] = field(default_factory=dict)
+    _screening: dict[tuple, threading.Lock] = field(default_factory=dict)
+    # Each simulated trade's impacts, so a search the page or the chat already ran costs nothing again.
+    trade_impacts: dict = field(default_factory=dict)
+
+    def screen(self, me: str, max_players: int, partner: str | None = None) -> list[Candidate]:
+        """The trade screen for my team (find_trades' first, slowest stage), worked out once per load.
+        A search with one partner uses the whole-league screen when there is one. A second search
+        for a screen that's being worked out waits for it rather than starting again. Don't call it
+        holding `lock`: the screen takes the lock a piece at a time."""
+        full = (me, max_players, None)
+        if full in self._screens:
+            return self._screens[full]
+        key = (me, max_players, partner)
+        gate = self._screening.setdefault(key, threading.Lock())
+        with gate:
+            if full in self._screens:
+                return self._screens[full]
+            if key not in self._screens:
+                if len(self._screens) >= 8:
+                    self._screens.pop(next(iter(self._screens)))
+                self._screens[key] = screen_trades(
+                    self.league, self.sport, me, max_players_per_side=max_players,
+                    partner_ids=[partner] if partner else None, lock=self.lock,
+                )
+            return self._screens[key]
 
     def baseline(self, n_sims: int, seed: int = 0) -> tuple[SeasonOutlook, SampleCache]:
         """The no-trade simulation, with its frozen sample cache so trades only resimulate two teams."""

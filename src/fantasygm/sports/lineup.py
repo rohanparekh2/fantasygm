@@ -58,8 +58,18 @@ def assign_lineup(
     return [(open_slots[j], players[i], values[i]) for j, i in sorted(holder.items())]
 
 
+_ELIGIBLE: dict[tuple[str, tuple[str, ...]], bool] = {}  # (slot, positions) -> fits; a few dozen kinds
+
+
 def _eligible(p: Player, slot: str) -> bool:
-    return bool(SLOT_ELIGIBILITY.get(slot, frozenset({slot})).intersection(p.positions))
+    key = (slot, p.positions)
+    try:
+        return _ELIGIBLE[key]
+    except KeyError:
+        fits = _ELIGIBLE[key] = not SLOT_ELIGIBILITY.get(slot, frozenset({slot})).isdisjoint(p.positions)
+        return fits
+    except TypeError:  # positions given as a list
+        return not SLOT_ELIGIBILITY.get(slot, frozenset({slot})).isdisjoint(p.positions)
 
 
 def _place(i: int, players: Sequence[Player], open_slots: list[str], holder: dict[int, int], seen: set[int]) -> bool:

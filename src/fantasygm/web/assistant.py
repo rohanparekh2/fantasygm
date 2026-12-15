@@ -7,6 +7,8 @@ pickup advice, who to root for, luck) and answers from what they return. Results
 Two providers, chosen with FANTASYGM_AI in .env (`groq` or `claude`):
 - Groq (the default): an open model on Groq's free tier, through its OpenAI-compatible API. Needs
   a free GROQ_API_KEY. When one model hits its free limit, the next in GROQ_MODELS takes over.
+  When all of them are out and Claude is set up too, that question goes to Claude instead of
+  waiting (turn off with FANTASYGM_AI_FALLBACK=off).
 - Claude: the Messages API. Needs the `anthropic` package and ANTHROPIC_API_KEY or an
   `ant auth login` profile. Each conversation is kept whole, so thinking blocks go back unchanged.
 """
@@ -154,7 +156,7 @@ TOOLS: list[dict] = [
             "type": "object",
             "properties": {
                 "partner_id": {"type": "string", "description": "A team id or name, or \"\" for every team."},
-                "max_players": {"type": "integer", "description": "Players per side, 1 to 3. 2 is usual."},
+                "max_players": {"type": "integer", "description": "Most players per side, 1 or 2. 2 is usual."},
                 "involving": {"type": "string", "description": "Only trades with this player (name or id), "
                                                               "on either side, or \"\" for any."},
             },
@@ -237,14 +239,25 @@ def configured() -> bool:
     return bool(os.getenv("GROQ_API_KEY")) if provider() == "groq" else _claude_configured()
 
 
+def fallback() -> bool:
+    """Whether a Groq question goes to Claude when every Groq model is at its limit."""
+    off = os.getenv("FANTASYGM_AI_FALLBACK", "").strip().lower() in ("off", "0", "false", "no")
+    return provider() == "groq" and not off and _claude_configured()
+
+
 def status() -> dict:
     """For the page: which provider, whether it's set up, and what to do if not."""
     p = provider()
-    return {"configured": configured(), "provider": p, "setup": _GROQ_SETUP if p == "groq" else _SETUP}
+    return {"configured": configured(), "provider": p, "fallback": fallback(),
+            "setup": _GROQ_SETUP if p == "groq" else _SETUP}
 
 
 class AssistantError(Exception):
     """A problem the page shows as a message (no credentials, the API refused)."""
+
+
+class GroqExhausted(AssistantError):
+    """Every Groq model is at its free limit for longer than a question should wait."""
 
 
 @dataclass
@@ -331,13 +344,40 @@ class Assistant:
                     self.conversations.pop(next(iter(self.conversations)))
 
         ctx = Context(ll, me, self.with_card, cards=[], question=question)
+        start = len(convo.messages)
         convo.messages.append({"role": "user", "content": question})
-        text = self._ask_groq(convo, ctx, job) if which == "groq" else self._ask_claude(convo, ctx, job)
+        answered_by = which
+        if which == "claude":
+            text = self._ask_claude(convo.messages, ctx, job)
+        else:
+            backup = fallback()
+            try:
+                text = self._ask_groq(convo, ctx, job, can_wait=not backup)
+            except GroqExhausted as e:
+                if not backup:
+                    raise
+                text = self._claude_backup(convo, start, ctx, job, e)
+                answered_by = "claude"
         job.stage = "done"
         cards = [{k: v for k, v in c.items() if k != "key"} for c in ctx.cards]
-        return {"conversation_id": conversation_id, "text": text, "cards": cards}
+        return {"conversation_id": conversation_id, "text": text, "cards": cards, "provider": answered_by}
 
-    def _ask_claude(self, convo: Conversation, ctx: Context, job: Job) -> str:
+    def _claude_backup(self, convo: Conversation, start: int, ctx: Context, job: Job, exhausted: GroqExhausted) -> str:
+        """Answer a Groq conversation's question with Claude, given the earlier turns as plain text. The
+        answer goes back into the Groq conversation, so the next question can go to Groq again."""
+        job.stage = "Free tier is busy, asking Claude…"
+        messages = _plain_turns(convo.messages[:start]) + [{"role": "user", "content": ctx.question}]
+        ctx.nudged = False
+        try:
+            text = self._ask_claude(_alternate(messages), ctx, job)
+        except AssistantError as e:
+            raise AssistantError(f"{exhausted} The Claude backup didn't work either: {e}") from None
+        del convo.messages[start + 1:]  # Groq's unfinished steps for this question
+        convo.messages.append({"role": "assistant", "content": text})
+        return text
+
+    def _ask_claude(self, messages: list, ctx: Context, job: Job) -> str:
+        """Run Claude's tool loop, adding its turns to messages."""
         import anthropic
 
         ll, me = ctx.ll, ctx.me
@@ -357,9 +397,9 @@ class Assistant:
                     output_config={"effort": "medium"},
                     system=system,
                     tools=[{**t, "strict": True} for t in TOOLS],
-                    messages=convo.messages,
+                    messages=messages,
                 )
-                convo.messages.append({"role": "assistant", "content": response.content})
+                messages.append({"role": "assistant", "content": response.content})
                 text = "".join(b.text for b in response.content if b.type == "text").strip() or text
                 if response.stop_reason == "refusal":
                     text = "I can't help with that one. Ask me about your league: trades, pickups or your lineup."
@@ -369,14 +409,14 @@ class Assistant:
                 calls = [b for b in response.content if b.type == "tool_use"]
                 if response.stop_reason != "tool_use" or not calls:
                     if nudge := ctx.reminder():
-                        convo.messages.append({"role": "user", "content": nudge})
+                        messages.append({"role": "user", "content": nudge})
                         continue
                     break
                 results = []
                 for call in calls:
                     job.stage = STAGES.get(call.name, "Working…")
                     results.append(_run_tool(ctx, call))
-                convo.messages.append({"role": "user", "content": results})
+                messages.append({"role": "user", "content": results})
             else:
                 text = text or "That took more steps than I allow for one question. Try asking something narrower."
         except anthropic.AuthenticationError:
@@ -395,7 +435,7 @@ class Assistant:
 
     # --- Groq: OpenAI-style chat completions with function tools. ---
 
-    def _ask_groq(self, convo: Conversation, ctx: Context, job: Job) -> str:
+    def _ask_groq(self, convo: Conversation, ctx: Context, job: Job, can_wait: bool = True) -> str:
         key = os.getenv("GROQ_API_KEY")
         if not key:
             raise AssistantError(_GROQ_SETUP)
@@ -410,7 +450,8 @@ class Assistant:
             job.stage = "thinking"
             messages = [system, *_groq_history(convo.messages, start)]
             # Small models answer from thin air when allowed: the first step of every question is a tool call.
-            message = self._groq_complete(key, models, messages, tools, job, "required" if turn == 0 else "auto")
+            message = self._groq_complete(key, models, messages, tools, job, "required" if turn == 0 else "auto",
+                                         can_wait)
             calls = message.get("tool_calls") or []
             content = (message.get("content") or "").strip()
             convo.messages.append({"role": "assistant", "content": content,
@@ -436,9 +477,10 @@ class Assistant:
         return text
 
     def _groq_complete(self, key: str, models: list[str], messages: list, tools: list, job: Job,
-                       tool_choice: str = "auto") -> dict:
+                       tool_choice: str = "auto", can_wait: bool = True) -> dict:
         """One completion from the first model that isn't at its limit. A model that hits its limit, or is
-        about to, sits out until it resets; only when every model is out does the question wait."""
+        about to, sits out until it resets; only when every model is out does the question wait (or, with
+        can_wait False, give up at once so Claude can answer instead)."""
         import httpx
 
         waits = 0
@@ -482,13 +524,13 @@ class Assistant:
                     raise AssistantError("The free model got confused calling the app's tools. Try rewording the question.")
                 raise AssistantError(f"Groq returned an error ({r.status_code}). Try again.")
             wait = min(self._groq_busy.get(m, 0) for m in models) - time.time()
-            if wait <= GROQ_MAX_WAIT and waits < 2:
+            if can_wait and wait <= GROQ_MAX_WAIT and waits < 2:
                 job.stage = f"Free tier is busy, waiting {max(1, round(wait))}s…"
                 time.sleep(max(0.0, wait) + 0.5)
                 waits += 1
                 continue
-            raise AssistantError("The free Groq tier is used up for now. Try again later, or set "
-                                 "FANTASYGM_AI=claude in .env to use Claude instead.")
+            raise GroqExhausted("The free Groq tier is used up for now. Try again later, or add "
+                                "ANTHROPIC_API_KEY to .env so Claude answers when Groq is out.")
 
 
 _SETUP = ("The chat is set to Claude and needs an Anthropic API key. Run `ant auth login`, or add "
@@ -505,6 +547,27 @@ def _groq_history(messages: list, start: int) -> list:
     older = [m for m in messages[:last] if (m["role"] == "user" and m["content"] not in NUDGES)
              or (m["role"] == "assistant" and m["content"] and not m.get("tool_calls"))]
     return older[-GROQ_HISTORY:] + messages[last:]
+
+
+def _plain_turns(messages: list) -> list:
+    """A Groq conversation's questions and final answers, without tool calls or the app's reminders."""
+    return [{"role": m["role"], "content": m["content"]} for m in messages
+            if (m["role"] == "user" and isinstance(m["content"], str) and m["content"] not in NUDGES)
+            or (m["role"] == "assistant" and m["content"] and not m.get("tool_calls"))][-GROQ_HISTORY:]
+
+
+def _alternate(messages: list) -> list:
+    """Messages starting with a question and alternating roles, merging neighbours with the same role
+    (a question left without an answer after an error, for one)."""
+    out: list = []
+    for m in messages:
+        if not out and m["role"] != "user":
+            continue
+        if out and out[-1]["role"] == m["role"]:
+            out[-1] = {"role": m["role"], "content": out[-1]["content"] + "\n\n" + m["content"]}
+        else:
+            out.append(dict(m))
+    return out
 
 
 def _groq_code(r) -> str | None:
@@ -806,9 +869,12 @@ def find_trades_tool(ctx: Context, partner_id: str, max_players: int, involving:
         partner = owner if owner != me else None
     league, sport = ll.league, ll.sport
     baseline, cache = ll.baseline(SIMS)
-    found = find_trades(league, sport, me, max_players_per_side=max(1, min(3, max_players)),
+    size = max(1, min(2, max_players))  # 3-for-3 multiplies the search many times over
+    # The page's own search for my team usually ran already: its screen and simulations are reused.
+    found = find_trades(league, sport, me, max_players_per_side=size,
                         partner_ids=[partner] if partner else None, top_k=30 if target else 5, n_sims=SIMS,
-                        baseline=baseline, cache=cache, lock=ll.lock)
+                        baseline=baseline, cache=cache, lock=ll.lock,
+                        screened=ll.screen(me, size, partner), known=ll.trade_impacts)
     if target is not None:
         found = [s for s in found if any(m.player_id == target.id for m in s.trade.moves)][:5]
     out = []

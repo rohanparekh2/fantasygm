@@ -37,6 +37,8 @@ MIN_SCORE = 0.005
 # Shortlisted deals that ask for the same players: the screen can't tell the throw-ins apart, so
 # simulating more than a couple of them spends the shortlist on near-copies.
 PER_TARGET = 2
+# How long screening holds the league's lock before pausing so a waiting request can take it.
+YIELD_EVERY = 0.02
 
 
 @dataclass(frozen=True)
@@ -107,12 +109,15 @@ def screen_trades(
 
     gives = [c for k in range(1, max_players_per_side + 1) for c in combinations(me.roster, k)]
     candidates: list[Candidate] = []
+    yielded = time.monotonic()
     for partner in partners:
         targets = sorted(partner.roster, key=lambda p: value[p.id], reverse=True)[:partner_targets]
         gets = [c for k in range(1, max_players_per_side + 1) for c in combinations(targets, k)]
         for give in gives:
             give_value = sum(value[p.id] for p in give)
-            time.sleep(0.001)  # let a request waiting on the lock take it
+            if time.monotonic() - yielded > YIELD_EVERY:  # let a request waiting on the lock take it
+                time.sleep(0.001)
+                yielded = time.monotonic()
             with lock:
                 for get in gets:
                     # The partner judges by player value: skip deals clearly lopsided against them.
@@ -150,6 +155,8 @@ def find_trades(
     baseline: SeasonOutlook | None = None,
     cache: SampleCache | None = None,
     lock: AbstractContextManager = nullcontext(),
+    screened: list[Candidate] | None = None,
+    known: dict | None = None,
 ) -> list[TradeSuggestion]:
     """Find trades that raise my title odds and that the partner would likely accept.
 
@@ -160,10 +167,16 @@ def find_trades(
     with its frozen `cache` (same n_sims and seed) to skip simulating it again. `lock` is held
     while screening and while simulating each trade, and let go in between, so other work on the
     same league can run during a long search.
+
+    `screened` is screen_trades' result for this team and max_players_per_side, when already known (it
+    is filtered to partner_ids here). `known` keeps each simulated trade's impacts, by (trade, n_sims,
+    seed), for later searches with the same baseline: pass the same dict only with the same league.
     """
-    candidates = screen_trades(
-        league, sport, my_team_id, max_players_per_side=max_players_per_side, partner_ids=partner_ids, lock=lock
-    )
+    if screened is None:
+        screened = screen_trades(
+            league, sport, my_team_id, max_players_per_side=max_players_per_side, partner_ids=partner_ids, lock=lock
+        )
+    candidates = [c for c in screened if partner_ids is None or any(t in partner_ids for t in c.trade.team_ids)]
     # Keep the shortlist varied: at most a few deals per partner, and per set of players I'd get.
     per_partner: dict[str, int] = {}
     per_target: dict[frozenset[str], int] = {}
@@ -188,9 +201,19 @@ def find_trades(
     for i, c in enumerate(chosen):
         if progress:
             progress(i + 1, len(chosen))
-        time.sleep(0.002)  # let a request waiting on the lock take it
-        with lock:
-            impacts = evaluate_trade(league, sport, c.trade, n_sims, seed, baseline=baseline, cache=cache)
+        key = (c.trade, n_sims, seed)
+        impacts = known.get(key) if known is not None else None
+        if impacts is None:
+            time.sleep(0.002)  # let a request waiting on the lock take it
+            with lock:
+                # Checked again: a search running alongside (the page's and the chat's) may have just done it.
+                impacts = known.get(key) if known is not None else None
+                if impacts is None:
+                    impacts = evaluate_trade(league, sport, c.trade, n_sims, seed, baseline=baseline, cache=cache)
+                    if known is not None:
+                        if len(known) > 5000:
+                            known.clear()
+                        known[key] = impacts
         s = TradeSuggestion(c.trade, impacts, my_team_id)
         if (
             s.score >= min_score

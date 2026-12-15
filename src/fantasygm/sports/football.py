@@ -52,6 +52,9 @@ class FootballModule(SportModule):
     def __init__(self, projections: FootballProjections):
         self.projections = projections
         self._typical: dict[str, float] = {}
+        # Typical-week moments by starting lineup: screening tries many rosters, and most trades
+        # leave one side's starters the same as another trade did.
+        self._typical_moments: dict[tuple, tuple[float, float]] = {}
 
     @staticmethod
     def _pos(player: Player) -> str:
@@ -157,7 +160,13 @@ class FootballModule(SportModule):
 
     def week_moments(self, team: Team, league: League) -> Moments:
         # Teammates only (no week, so no opponents): opponents vary from week to week.
-        return {"FPTS": self._lineup_moments(self.typical_lineup(team, league), None)}
+        lineup = self.typical_lineup(team, league)
+        key = tuple(sorted((p.id, p.pro_team, pts) for p, pts in lineup))
+        if key not in self._typical_moments:
+            if len(self._typical_moments) > 200_000:
+                self._typical_moments.clear()
+            self._typical_moments[key] = self._lineup_moments(lineup, None)
+        return {"FPTS": self._typical_moments[key]}
 
     def expected_wins(self, a: Moments, b: Moments, scoring: ScoringSettings) -> float:
         return win_probability(a["FPTS"][0] - b["FPTS"][0], a["FPTS"][1] + b["FPTS"][1])

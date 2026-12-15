@@ -343,16 +343,18 @@ def create_app(store: Store | None = None) -> FastAPI:
             job.stage = "baseline"
             baseline, cache = ll.baseline(body.sims)
             job.stage = "screening"
+            screened = ll.screen(body.me, body.max_players, body.partner)
 
             def progress(i: int, n: int) -> None:
                 job.stage, job.progress, job.total = "simulating", i, n
 
             # Takes the league's lock a trade at a time, so the rest of the app stays responsive.
+            # The screen and each simulated trade are kept, so the chat's searches reuse them.
             suggestions = find_trades(
                 league, sport, body.me, max_players_per_side=body.max_players,
                 partner_ids=[body.partner] if body.partner else None, top_k=body.top,
                 n_sims=body.sims, progress=progress, baseline=baseline, cache=cache, lock=ll.lock,
-                protect_partner_title=body.protect_partner_title,
+                protect_partner_title=body.protect_partner_title, screened=screened, known=ll.trade_impacts,
             )
             job.stage = "done"
             with ll.lock:
