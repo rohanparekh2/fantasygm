@@ -45,18 +45,20 @@ function GameLine({ g, me }: { g: GameStakes; me: string }) {
   if (g.mine) {
     const them = g.a.team_id === me ? g.b : g.a;
     const mine = g.a.team_id === me ? g.a : g.b;
+    const moot = Math.abs(g.title_change) < 0.001 && Math.abs(g.playoff_change) < 0.001;
     return (
       <li className="root-line mine">
         <span className="root-text">
           <b>Your game vs {them.name}</b>
           <span className="muted small">
             {mine.win != null && ` · you're ${pct(mine.win, 0)} to win`}
-            {g.title_change <= -0.001 && Math.abs(g.playoff_change) < 0.001
+            {moot ? " · win or lose, your odds barely change"
+              : g.title_change <= -0.001 && Math.abs(g.playoff_change) < 0.001
               ? " · you're in either way; the playoff bracket after a win is a little tougher"
               : " · a win is worth"}
           </span>
         </span>
-        <Chips g={g} />
+        {!moot && <Chips g={g} />}
       </li>
     );
   }

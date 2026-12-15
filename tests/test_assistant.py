@@ -23,6 +23,7 @@ def no_real_claude(monkeypatch, tmp_path):
     monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
     monkeypatch.delenv("FANTASYGM_AI_FALLBACK", raising=False)
     monkeypatch.setenv("ANTHROPIC_CONFIG_DIR", str(tmp_path / "no-anthropic"))
+    monkeypatch.setattr(A, "GROQ_USAGE", tmp_path / "groq_usage.json")
 
 
 def ctx(ll):
@@ -168,8 +169,8 @@ def test_groq_runs_tools_then_answers(ll, monkeypatch):
     requests = []
     script = [
         tool_call("c1", "evaluate_trade", {"partner_id": "t4", "give": ["nfl:fake00RB3"], "get": ["nfl:fake04RB0"]}),
-        answer("They'd say no."),
         answer("Second answer."),
+        answer("Third answer."),
     ]
 
     def handler(request):
@@ -179,22 +180,44 @@ def test_groq_runs_tools_then_answers(ll, monkeypatch):
 
     a = groq_assistant(handler)
     out = a.ask(ll, "demo-football", "t0", "Would t4 take this?", None, Job("g1"))
-    assert out["text"] == "They'd say no." and out["cards"][0]["kind"] == "trade"
-    first, second = requests[0], requests[1]
+    # A trade result says it all: the reply is written from it, with no second request.
+    assert len(requests) == 1 and out["text"].startswith("You give") and "title odds" in out["text"]
+    assert out["cards"][0]["kind"] == "trade"
+    first = requests[0]
     assert first["model"] == A.GROQ_MODELS[0] and first["tools"][0]["type"] == "function"
     assert "team id t0" in first["messages"][0]["content"]
-    tool_msg = second["messages"][-1]
-    assert tool_msg["role"] == "tool" and tool_msg["tool_call_id"] == "c1"
-    assert json.loads(tool_msg["content"])["mine"]["title_odds_change_pts"] is not None
 
     # The next question gets the last turn whole, tool calls included.
-    script.append(answer("Third answer."))
     again = a.ask(ll, "demo-football", "t0", "And now?", out["conversation_id"], Job("g2"))
     assert again["text"] == "Second answer."
-    assert [m["role"] for m in requests[2]["messages"]] == ["system", "user", "assistant", "tool", "assistant", "user"]
+    sent = requests[1]["messages"]
+    assert [m["role"] for m in sent] == ["system", "user", "assistant", "tool", "assistant", "user"]
+    assert sent[3]["tool_call_id"] == "c1" and json.loads(sent[3]["content"])["mine"]["title_odds_change_pts"] is not None
     # A turn further back goes back as plain question and answer, without its tool calls.
     a.ask(ll, "demo-football", "t0", "And then?", out["conversation_id"], Job("g3"))
-    assert [m["role"] for m in requests[3]["messages"]] == ["system", "user", "assistant", "user", "assistant", "user"]
+    assert [m["role"] for m in requests[2]["messages"]] == ["system", "user", "assistant", "user", "assistant", "user"]
+
+
+def test_tools_that_need_reading_still_go_back_to_the_model(ll, monkeypatch):
+    monkeypatch.setenv("FANTASYGM_AI", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "g")
+    monkeypatch.delenv("GROQ_MODEL", raising=False)
+    import httpx
+
+    script = [tool_call("c1", "team_roster", {"team_id": "t1"}), answer("They're deep at WR.")]
+    out = groq_assistant(lambda request: httpx.Response(200, json=script.pop(0))).ask(
+        ll, "demo-football", "t0", "What does t1 have?", None, Job("w1"))
+    assert out["text"] == "They're deep at WR." and not script
+
+
+def test_written_answers_read_as_replies(ll):
+    c = ctx(ll)
+    for name, args in (("this_week", {}), ("luck", {}), ("who_to_root_for", {}), ("find_pickups", {"position": ""}),
+                       ("find_trades", {"partner_id": "", "max_players": 1, "involving": ""})):
+        out, failed = A._call_tool(c, name, args)
+        text = A._written_answer(name, json.loads(out))
+        assert not failed and text and "{" not in text and "_pts" not in text, (name, text)
+    assert A._written_answer("team_roster", {}) is None
 
 
 def test_groq_moves_to_the_next_model_when_one_is_out_of_free_requests(ll, monkeypatch):
@@ -294,6 +317,34 @@ def test_groq_fallback_can_be_turned_off(ll, monkeypatch):
         a.ask(ll, "demo-football", "t0", "Hi", None, Job("f3"))
 
 
+def test_free_questions_left_count_down_and_refill(ll, monkeypatch, tmp_path):
+    monkeypatch.setenv("FANTASYGM_AI", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "g")
+    monkeypatch.delenv("GROQ_MODEL", raising=False)
+    import httpx
+
+    left = [90]
+
+    def handler(request):
+        left[0] -= 1
+        return httpx.Response(200, json=answer("Hi."), headers={
+            "x-ratelimit-remaining-requests": str(left[0]), "x-ratelimit-limit-requests": "100"})
+
+    a = groq_assistant(handler)
+    assert a.free_left() is None  # Groq hasn't said yet
+    now = [1_000_000.0]
+    monkeypatch.setattr(A.time, "time", lambda: now[0])
+    out = a.ask(ll, "demo-football", "t0", "Hi", None, Job("u1"))
+    # The first model reported 89; the two not asked yet count as just as far along.
+    assert out["free_left"] == 3 * 89
+    now[0] += A.DAY / 100 * 5  # five requests' worth of the day later
+    assert a.free_left() == 3 * 94
+    # Kept across a restart.
+    assert groq_assistant(handler).free_left() == 3 * 94
+    monkeypatch.setenv("FANTASYGM_AI", "claude")
+    assert a.free_left() is None
+
+
 def test_groq_errors_read_as_messages(ll, monkeypatch):
     monkeypatch.setenv("FANTASYGM_AI", "groq")
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
@@ -353,7 +404,6 @@ def test_a_trade_question_without_a_card_gets_one_reminder(ll, monkeypatch):
         tool_call("c1", "league_overview", {}),
         answer("Sounds good to me."),  # no card: reminded
         tool_call("c2", "evaluate_trade", {"partner_id": "", "give": ["nfl:fake00RB3"], "get": ["nfl:fake04RB0"]}),
-        answer("They'd say no."),
         answer("The deadline is next week."),  # not about a trade card: no reminder needed after one
     ]
 
@@ -363,7 +413,7 @@ def test_a_trade_question_without_a_card_gets_one_reminder(ll, monkeypatch):
 
     a = groq_assistant(handler)
     out = a.ask(ll, "demo-football", "t0", "Is my RB3 for their RB0 a good trade?", None, Job("n1"))
-    assert out["text"] == "They'd say no." and [c["kind"] for c in out["cards"]] == ["trade"]
+    assert out["text"].startswith("You give") and [c["kind"] for c in out["cards"]] == ["trade"]
     assert requests[2]["messages"][-1]["content"] in A.NUDGES and "trade card" in requests[2]["messages"][-1]["content"]
     assert all("key" not in c for c in out["cards"])
     # A question with no trade words is never reminded.
@@ -436,7 +486,6 @@ def test_a_lineup_question_without_a_card_gets_one_reminder(ll, monkeypatch):
         tool_call("c1", "league_overview", {}),
         answer("Start your best players."),  # no card: reminded
         tool_call("c2", "this_week", {}),
-        answer("Your lineup is already the best one."),
     ]
 
     def handler(request):

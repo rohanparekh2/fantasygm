@@ -46,6 +46,7 @@ interface Props {
 export function ChatPanel({ league, me, open, onClose, chat, setChat, onOpenTrade, onOpenPickup, onOpenLineup, question, onQuestionSent }: Props) {
   const status = useAsync(api.assistant, []);
   const [draft, setDraft] = useState("");
+  const [freeLeft, setFreeLeft] = useState<number | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const job = chat.job;
@@ -57,6 +58,7 @@ export function ChatPanel({ league, me, open, onClose, chat, setChat, onOpenTrad
     const id = setInterval(async () => {
       try {
         const next = await api.job<AskResult>(job.id);
+        if (next.result?.free_left != null) setFreeLeft(next.result.free_left);
         setChat((c) => {
           if (c.job?.id !== next.id) return c;
           if (next.status === "running") return { ...c, job: next };
@@ -190,6 +192,9 @@ export function ChatPanel({ league, me, open, onClose, chat, setChat, onOpenTrad
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(draft); } }} />
         <button className="btn primary" type="submit" disabled={!draft.trim() || running || !!notSetUp}>Ask</button>
       </form>
+      {status.data?.provider === "groq" && !notSetUp && (
+        <FreeLeft left={freeLeft ?? status.data.free_left} fallback={status.data.fallback} />
+      )}
     </aside>
   );
 }
@@ -199,6 +204,16 @@ function stageLabel(stage: string) {
 }
 
 /** The GM's answer: paragraphs, "- " lists and **bold**, without rendering any HTML from it. */
+/** How many free questions are left today: Groq's daily limit, which comes back gradually. */
+function FreeLeft({ left, fallback }: { left: number | null; fallback: boolean }) {
+  if (left == null) return null;
+  const text = left <= 0
+    ? (fallback ? "Free questions are used up for now, so Claude is answering." : "Free questions are used up for now. More come back through the day.")
+    : `${left <= 20 ? "Only about" : "About"} ${left} free question${left === 1 ? "" : "s"} left today`
+      + (left <= 20 && fallback ? ", then Claude answers." : left <= 20 ? ". More come back through the day." : "");
+  return <p className={`chat-quota ${left <= 20 ? "low" : ""}`} role="status">{text}</p>;
+}
+
 function Prose({ text }: { text: string }) {
   const blocks: ReactNode[] = [];
   let list: string[] = [];

@@ -1,6 +1,6 @@
 import { useEffect, useRef, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import type { League, LineupSwap, Player, PlayerUpdate, StreamOption, TradeResult } from "../api";
-import { pts, tradeDeadline } from "../format";
+import { pts, signed, tradeDeadline } from "../format";
 import type { Tab } from "../hooks";
 import { useOpenPlayer } from "../playerContext";
 import { WeekChip } from "./MoveRows";
@@ -45,12 +45,17 @@ export function Home({ league, me, finder, setFinder, go, openTrade, onAsk, chil
   else if (!lineup.data) cards.push({ key: "lineup", node: <Pending kind="Lineup" label="Checking every lineup…" /> });
   else if (lineup.data.changes.length > 0) {
     const [first, ...rest] = lineup.data.changes;
+    // Category leagues pick the lineup that wins the most categories: that's its gain. Its chance to win
+    // the matchup can barely move (or dip a little), so that shows only as a chip, and only if it moves.
+    const cats = lineup.data.objective === "categories expected";
+    const lift = lineup.data.best - lineup.data.by_points;
+    const win = lineup.data.win_change;
     cards.push({ key: "lineup", node: (
       <MoveCard kind={`Lineup · ${first.day ? weekday(first.day) : "this week"}`}
         title={<SwapTitle s={first} />}
-        chips={<><WeekChip change={lineup.data.win_change} />{rest.length > 0 && <span className="pick-when inline">and {rest.length} more {rest.length === 1 ? "change" : "changes"}</span>}</>}
-        figure={lineup.data.win_change == null ? null : [pts(lineup.data.win_change), "win chance this week"]}
-        good={(lineup.data.win_change ?? 0) >= 0}
+        chips={<>{(!cats || (win != null && Math.abs(win) >= 0.005)) && <WeekChip change={win} />}{rest.length > 0 && <span className="pick-when inline">and {rest.length} more {rest.length === 1 ? "change" : "changes"}</span>}</>}
+        figure={cats ? [signed(lift, 2), "categories this week"] : win == null ? null : [pts(win), "win chance this week"]}
+        good={cats ? lift >= 0 : (win ?? 0) >= 0}
         actions={<button className="btn primary" onClick={() => go("lineup")}>See lineup</button>} />
     ) });
   } else {

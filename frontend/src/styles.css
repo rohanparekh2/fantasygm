@@ -817,4 +817,6 @@ button, select, input { font: inherit; color: inherit; }
 .chat-compose textarea { flex: 1; resize: none; font: inherit; font-size: 0.95rem; color: var(--ink); background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; padding: 11px 12px; min-height: 44px; max-height: 140px; field-sizing: content; }
 .chat-compose textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .chat-compose .btn { min-height: 44px; }
+.chat-quota { margin: 0; padding: 0 12px 10px; background: var(--surface); font-size: 0.76rem; color: var(--ink-2); }
+.chat-quota.low { color: var(--warn-ink); }
 @media (prefers-reduced-motion: reduce) { .chat-panel, .drawer, .move-progress span { transition: none; animation: none; } }

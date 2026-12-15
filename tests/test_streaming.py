@@ -11,6 +11,7 @@ from fantasygm.adapters.espn import parse_rules as espn_rules
 from fantasygm.adapters.sleeper import parse_transactions
 from fantasygm.adapters.yahoo import parse_rules as yahoo_rules
 from fantasygm.engine import replaceable_players, stream_plan
+from fantasygm.engine import streaming
 from fantasygm.engine.streaming import trade_week_change, week_win_change
 from fantasygm.engine.week import category_leverage
 from fantasygm.fake import fake_basketball_league, fake_football_league
@@ -422,3 +423,19 @@ def test_trade_week_change():
     assert trade_week_change(league, after, sport, me.id, n_sims=400) > 0
     past = replace(league, current_week=max(m.week for m in league.schedule) + 1)
     assert trade_week_change(past, past, sport, me.id) is None
+
+
+def test_basketball_streams_count_the_weeks_after_this_one():
+    from fantasygm.demo import demo_basketball
+
+    league, sport = demo_basketball()
+    me = league.team("t0")
+    drops = replaceable_players(league, sport, me)
+    options = streaming._basketball_options(league, sport, me, drops, 500, 0, date.today())
+    assert any(o.later < 0 for o in options)
+    for o in options:
+        assert o.total == pytest.approx(o.expected_wins_change + o.later)
+    # A stream that helps this week but costs more later (here, dropping Sabonis) isn't offered.
+    plan = stream_plan(league, sport, "t0", n_sims=500)
+    assert all(o.total > 0 for o in plan.options)
+    assert not any(o.drop.name == "Domantas Sabonis" for o in plan.options)

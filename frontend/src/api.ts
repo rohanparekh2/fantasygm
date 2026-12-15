@@ -107,6 +107,8 @@ export interface AssistantStatus {
   provider: "groq" | "claude";
   /** Whether Claude answers when every free Groq model is at its limit. */
   fallback: boolean;
+  /** About how many free (Groq) questions are left today; null until Groq has said, or not on Groq. */
+  free_left: number | null;
   /** What to do when it isn't set up; `code` spans in backticks. */
   setup: string;
 }
@@ -123,6 +125,7 @@ export interface AskResult {
   cards: ChatCard[];
   /** Who answered: "claude" on a Groq chat means the free tier was out and Claude stepped in. */
   provider?: "groq" | "claude";
+  free_left?: number | null;
   error?: string; // no credentials, the API refused, ...
 }
 
@@ -224,6 +227,8 @@ export interface StreamOption {
   move_on: string | null;
   drop_games: number;
   weeks: { week: number; win_change: number }[];
+  /** Basketball: what the swap is worth in the weeks after this one (in score's units; part of score). */
+  later: number;
   score: number;
   reasons: string[];
   /** The main reason, in one line. */

@@ -78,6 +78,11 @@ class BasketballModule(SportModule):
         # who starts, by who plays that day; and each player's game days, by week.
         self._day_lineups: dict[tuple, tuple[str, ...]] = {}
         self._days_cache: dict[tuple, set[date] | None] = {}
+        # The first sample of each team-week (seed, team, week, n): its totals and whose games counted.
+        # A later sample of the same team-week (after a trade or pickup) starts from it and redraws
+        # only the players whose counted games changed: each player's draws depend only on his own
+        # random stream and games, so the rest are the same numbers.
+        self._team_weeks: dict[tuple, tuple[dict, dict, dict[str, np.ndarray]]] = {}
         # The simulation lets a player miss games when the projections give each game's chances
         # of playing (game_line); the typical week does the same, with a game a few ahead's.
         self._chances = play_chances(4, False) if hasattr(projections, "game_line") else None
@@ -264,14 +269,39 @@ class BasketballModule(SportModule):
                     totals[stat] += value
 
         by_id = {p.id: p for p in team.roster}
-        for pid, (games, days) in self.counted_games(team, week, league).items():
-            lines = self.game_lines(by_id[pid], week, games, days)
-            if not lines:
-                continue
-            draws = sample_week(rand.for_player(pid, week), lines, n, points)
-            for stat in totals:
-                totals[stat] += draws.get(stat, 0.0)
-        return totals
+        counted = self.counted_games(team, week, league)
+
+        def add(player: Player, games: int, days: list[date] | None, sign: float) -> None:
+            lines = self.game_lines(player, week, games, days)
+            if lines:
+                draws = sample_week(rand.for_player(player.id, week), lines, n, points)
+                for stat in totals:
+                    totals[stat] += sign * draws.get(stat, 0.0)
+
+        key = (rand.seed, team.id, week, n, tuple(needed), points is None)
+        ref = self._team_weeks.get(key)
+        if ref is None:
+            played = {stat: np.zeros(n) for stat in needed}
+            totals, so_far = played, totals
+            for pid, (games, days) in counted.items():
+                add(by_id[pid], games, days, 1.0)
+            if len(self._team_weeks) < 5000:
+                self._team_weeks[key] = (dict(counted), by_id, {stat: v.copy() for stat, v in played.items()})
+            totals = {stat: so_far[stat] + played[stat] for stat in needed}
+            return totals
+
+        ref_counted, ref_players, ref_totals = ref
+        so_far = totals
+        totals = {stat: v.copy() for stat, v in ref_totals.items()}
+        for pid in ref_counted.keys() | counted.keys():
+            before, now = ref_counted.get(pid), counted.get(pid)
+            if before == now:
+                continue  # the same games: the same draws
+            if before is not None:
+                add(ref_players[pid], *before, -1.0)
+            if now is not None:
+                add(by_id[pid], *now, 1.0)
+        return {stat: so_far[stat] + totals[stat] for stat in needed}
 
     def score_matchup(self, a, b, scoring: ScoringSettings) -> WeekResult:
         if scoring.scoring_type is ScoringType.H2H_POINTS:

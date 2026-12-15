@@ -252,6 +252,15 @@ def status() -> dict:
             "setup": _GROQ_SETUP if p == "groq" else _SETUP}
 
 
+GROQ_USAGE = Path(".fantasygm/groq_usage.json")  # each model's daily requests left, as Groq last said
+DAY = 86400.0
+
+
+def _groq_models() -> list[str]:
+    custom = os.getenv("GROQ_MODEL", "").strip()
+    return [custom] if custom else list(GROQ_MODELS)
+
+
 class AssistantError(Exception):
     """A problem the page shows as a message (no credentials, the API refused)."""
 
@@ -311,6 +320,40 @@ class Assistant:
         self._client = None
         self._http = None  # an httpx.Client for Groq; tests pass one with a mock transport
         self._groq_busy: dict[str, float] = {}  # model -> when its per-minute (or daily) limit resets
+        self._usage_path = GROQ_USAGE
+        try:  # model -> {"left", "limit", "at"}: kept across restarts
+            self._groq_left: dict[str, dict] = json.loads(self._usage_path.read_text())
+        except (OSError, ValueError):
+            self._groq_left = {}
+
+    def free_left(self) -> int | None:
+        """About how many free questions are left: the Groq models' daily requests left (a question
+        usually takes one). Groq gives them back gradually, the day's limit over 24 hours, so the
+        count rises between questions. None until Groq has reported it, or when the chat isn't on Groq."""
+        if provider() != "groq":
+            return None
+        now, left, limits = time.time(), [], []
+        for model in _groq_models():
+            if u := self._groq_left.get(model):
+                left.append(min(u["limit"], u["left"] + max(0.0, now - u["at"]) * u["limit"] / DAY))
+                limits.append(u["limit"])
+        if not left:
+            return None
+        # A model not used since the app started: as far along as the ones that have been (it may have
+        # been used before, so not full; backups get less use, so this leans low).
+        unknown = len(_groq_models()) - len(left)
+        return int(sum(left) * (1 + unknown / len(left)))
+
+    def _note_usage(self, model: str, r) -> None:
+        left, limit = _header_float(r, "x-ratelimit-remaining-requests"), _header_float(r, "x-ratelimit-limit-requests")
+        if left is None or not limit:
+            return
+        self._groq_left[model] = {"left": left, "limit": limit, "at": time.time()}
+        try:
+            self._usage_path.parent.mkdir(parents=True, exist_ok=True)
+            self._usage_path.write_text(json.dumps(self._groq_left))
+        except OSError:
+            pass
 
     def http(self):
         if self._http is None:
@@ -360,7 +403,8 @@ class Assistant:
                 answered_by = "claude"
         job.stage = "done"
         cards = [{k: v for k, v in c.items() if k != "key"} for c in ctx.cards]
-        return {"conversation_id": conversation_id, "text": text, "cards": cards, "provider": answered_by}
+        return {"conversation_id": conversation_id, "text": text, "cards": cards, "provider": answered_by,
+                "free_left": self.free_left()}
 
     def _claude_backup(self, convo: Conversation, start: int, ctx: Context, job: Job, exhausted: GroqExhausted) -> str:
         """Answer a Groq conversation's question with Claude, given the earlier turns as plain text. The
@@ -439,8 +483,7 @@ class Assistant:
         key = os.getenv("GROQ_API_KEY")
         if not key:
             raise AssistantError(_GROQ_SETUP)
-        custom = os.getenv("GROQ_MODEL", "").strip()
-        models = [custom] if custom else list(GROQ_MODELS)
+        models = _groq_models()
         system = {"role": "system", "content": SYSTEM + "\n\n" + _context(ctx.ll, ctx.me)}
         tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
                                                    "parameters": t["input_schema"]}} for t in TOOLS]
@@ -463,15 +506,23 @@ class Assistant:
                     convo.messages.append({"role": "user", "content": nudge})
                     continue
                 break
+            written: list[str | None] = []
             for c in calls:
                 name = c["function"]["name"]
                 job.stage = STAGES.get(name, "Working…")
                 try:
                     args = json.loads(c["function"].get("arguments") or "{}")
-                    out, _ = _call_tool(ctx, name, args if isinstance(args, dict) else {})
+                    out, failed = _call_tool(ctx, name, args if isinstance(args, dict) else {})
                 except ValueError:
-                    out = "Error: the arguments weren't valid JSON."
+                    out, failed = "Error: the arguments weren't valid JSON.", True
                 convo.messages.append({"role": "tool", "tool_call_id": c["id"], "content": out})
+                written.append(None if failed else _written_answer(name, json.loads(out)))
+            # The free tier allows few requests a day: when the tools' results say it all (their cards show
+            # the detail), the reply is written from them rather than asking the model again.
+            if all(written):
+                text = "\n\n".join(dict.fromkeys(written))
+                convo.messages.append({"role": "assistant", "content": text})
+                break
         else:
             text = text or "That took more steps than I allow for one question. Try asking something narrower."
         return text
@@ -502,6 +553,7 @@ class Assistant:
                     if r.status_code == 400 and _groq_code(r) == "tool_use_failed" and attempt == 0:
                         continue  # the model wrote a broken tool call; one more try usually works
                     break
+                self._note_usage(model, r)
                 if r.status_code == 200:
                     left = _header_float(r, "x-ratelimit-remaining-tokens")
                     if left is not None and left < GROQ_REQUEST_TOKENS:  # the next request would fail: rest it
@@ -631,6 +683,67 @@ def _run_tool(ctx: Context, call) -> dict:
         args, bad = None, f"Error: {e}"
     out, failed = _call_tool(ctx, call.name, args) if args is not None else (bad, True)
     return {"type": "tool_result", "tool_use_id": call.id, "content": out, **({"is_error": True} if failed else {})}
+
+
+def _odds(side: dict) -> str:
+    before, after = side["title_odds_pct"].split(" -> ")
+    return f"title odds {before}% → {after}% ({side['title_odds_change_pts']:+} points)"
+
+
+def _week(pts) -> str:
+    return f", chance to win this week {pts:+} points" if pts else ""
+
+
+def _trade_line(t: dict) -> str:
+    return (f"With **{t['partner']}**: give {' and '.join(t['give'])}, get {' and '.join(t['get'])}. "
+            f"Your {_odds(t['mine'])}.").replace("Your title odds", "Your title odds go", 1)
+
+
+def _offer(text: str) -> str:
+    return re.sub(r"^(The offer as asked|Counteroffer \d+): ", "", text)
+
+
+def _written_answer(name: str, r: dict) -> str | None:
+    """The reply for a tool whose result answers the question by itself, with its cards showing the
+    detail; None when the model should read the result and answer (lookups, rosters, the standings)."""
+    if name == "evaluate_trade":
+        return r["summary"]
+    if name == "counteroffers":
+        if not r["counteroffers"]:
+            return f"{_offer(r['original'])}\n\n{r['note']}"
+        lines = "\n".join(f"- {_offer(c['summary'])}" for c in r["counteroffers"])
+        return f"{_offer(r['original'])}\n\nChanges that get it to about even for them:\n{lines}"
+    if name == "find_trades":
+        if r["trades"]:
+            lines = "\n".join(f"- {_trade_line(t)}" for t in r["trades"])
+            return f"Trades that raise your title odds and that the other team would likely accept:\n{lines}"
+        if "closest_offer" not in r:
+            return "No trade turned up that helps you and that the other team would likely accept."
+        text = ("No trade turned up that helps you and that the other team would likely accept. "
+                f"The closest straight swap: {_offer(r['closest_offer'])}")
+        if r["counteroffers"]:
+            text += "\n\nChanges that get it to about even for them:\n" + "\n".join(
+                f"- {_offer(c['summary'])}" for c in r["counteroffers"])
+        return text
+    if name == "this_week":
+        return r.get("summary") or r.get("reason")
+    if name == "find_pickups":
+        if not r["pickups"]:
+            return r.get("note")
+        return "Best pickups:\n" + "\n".join(
+            f"- Add **{p['add']}**" + (f", drop {p['drop']}" if p["drop"] else "") + f": {_odds(p['mine'])}"
+            + _week(p.get("this_week_win_change_pts")) + "." for p in r["pickups"])
+    if name == "evaluate_pickup":
+        drop = f" and dropping {r['drop']}" if r["drop"] else ""
+        return f"Adding {r['add']}{drop}: your {_odds(r['mine'])}{_week(r.get('this_week_win_change_pts'))}.".replace(
+            "your title odds", "your title odds go", 1)
+    if name == "who_to_root_for":
+        if not r["games"]:
+            return "No game this week moves your title odds enough to matter."
+        return "This week:\n" + "\n".join(f"- {g['summary']}" for g in r["games"])
+    if name == "luck":
+        return r.get("summary")
+    return None
 
 
 # --- The tools. Each returns compact JSON for the model and may add cards for the page. ---
@@ -938,7 +1051,8 @@ def this_week(ctx: Context) -> dict:
             ctx.cards.append({"kind": "lineup", "result": serialize.start_sit(ss, sport, league), "win": m.win})
         moves = "; ".join(
             f"start {c.start.name} over {c.sit.name}" + (f" on {c.day:%A}" if c.day else "")
-            + (f" ({_pct(c.win_change):+} points to win)" if c.win_change is not None else "") for c in ss.changes)
+            + (f" ({c.change:+.2f} categories)" if ss.objective == "categories expected"
+               else f" ({_pct(c.win_change):+} points to win)" if c.win_change is not None else "") for c in ss.changes)
         summary = (f"Against {league.team(m.opponent_id).name} you have a {_pct(m.win)}% chance to win. "
                    + (f"Best lineup changes: {moves}." if moves else "Your lineup is already the best one."))
         return {
@@ -1023,9 +1137,15 @@ def who_to_root_for_tool(ctx: Context) -> dict:
                 continue
             a = league.team(g.root_for).name
             b = league.team(g.team_b if g.root_for == g.team_a else g.team_a).name
-            summary = (f"Your own game: beating {b} is worth {_pct(g.title_change):+} points of title odds."
-                       if g.mine else f"Root for {a} over {b}: your title odds are {_pct(g.title_change):+} points "
-                                      f"better if {a} wins than if {b} wins.")
+            title, playoff = _pct(g.title_change), _pct(g.playoff_change)
+            if g.mine:
+                summary = (f"Your own game against {b}: win or lose, your odds barely change." if not (title or playoff)
+                           else f"Your own game: beating {b} is worth {title:+} points of title odds"
+                                + (f" and {playoff:+} of playoff odds." if playoff else "."))
+            else:
+                which, pts = ("title", title) if title else ("playoff", playoff)
+                summary = (f"Root for {a} over {b}: your {which} odds are {pts:+} points better if {a} wins "
+                           f"than if {b} wins.")
             out.append({"summary": summary, "root_for": a, "against": b, "my_game": g.mine,
                         "title_odds_change_pts": _pct(g.title_change),
                         "playoff_odds_change_pts": _pct(g.playoff_change)})

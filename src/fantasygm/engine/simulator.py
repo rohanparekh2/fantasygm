@@ -28,6 +28,8 @@ class SeasonOutlook:
     teams: dict[str, TeamOutlook]
     # With `track`: playoff week -> opponent id -> chance the tracked team plays them that week.
     meetings: dict[int, dict[str, float]] = field(default_factory=dict)
+    # With `keep`: that team's result in each simulation ("title", "playoffs": one bool per simulation).
+    by_sim: dict[str, np.ndarray] = field(default_factory=dict, compare=False, repr=False)
 
 
 class SampleCache:
@@ -76,6 +78,7 @@ def simulate_season(
     track: str | None = None,
     force: tuple[int, bool] | None = None,
     winners: dict[tuple[int, frozenset], str] | None = None,
+    keep: str | None = None,
 ) -> SeasonOutlook:
     """Pass `track` (a team id) to record who that team plays in each playoff week.
 
@@ -86,7 +89,10 @@ def simulate_season(
 
     `winners` = {(week, {team_a, team_b}): winner}: in those regular-season matchups, every simulation
     the other team won is flipped (the margin kept, so category tallies swap), in any scoring. Comparing
-    one winner with the other on the same seed measures what that game is worth to everyone else."""
+    one winner with the other on the same seed measures what that game is worth to everyone else.
+
+    `keep` (a team id) returns that team's result in every simulation as `by_sim`, so a comparison of two
+    runs on the same seed can tell a real difference from noise."""
     if sport.sport is not league.sport:
         raise ValueError(f"{type(sport).__name__} cannot simulate a {league.sport.value} league")
     if force is not None and (track is None or league.scoring.scoring_type is not ScoringType.H2H_POINTS):
@@ -209,4 +215,5 @@ def simulate_season(
             for tid, i in index.items()
         },
         meetings=meetings,
+        by_sim={"title": champions == index[keep], "playoffs": made_playoffs[index[keep]].copy()} if keep else {},
     )

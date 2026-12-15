@@ -509,7 +509,7 @@ def create_app(store: Store | None = None) -> FastAPI:
 
     @app.get("/api/assistant")
     def assistant_status():
-        return assistant_status_info()
+        return {**assistant_status_info(), "free_left": assistant.free_left()}
 
     @app.post("/api/leagues/{key}/ask")
     def ask(key: str, body: AskRequest):

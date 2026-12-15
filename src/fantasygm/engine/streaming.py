@@ -12,9 +12,11 @@ The plan in docs/model-plan.md, section 5 (M7):
 - **Basketball.** Each free agent with games left is tried in each replaceable player's spot, in
   simulation against this week's opponent, from the first day he can play. The best pairs are then
   tried starting on each of the pickup's later game days, with the dropped player playing until
-  then, so the advice says when to make the move. With a weekly pickup limit, the plan picks moves
-  one at a time (each on the roster the earlier ones leave) until the pickups run out or nothing
-  helps.
+  then, so the advice says when to make the move. A move counts this week's gain plus what the swap
+  is worth in the weeks after (the change in the team's typical-week strength, times the weeks it may
+  still play), so a stream that wins this week by dropping someone the team needs later isn't offered.
+  With a weekly pickup limit, the plan picks moves one at a time (each on the roster the earlier ones
+  leave) until the pickups run out or nothing helps.
 - **Football.** Each free agent is tried over the next LOOKAHEAD weeks the team plays (byes and
   matchups come from each week's projections), as the change in the chance to win each week. The
   lookahead runs on from the regular season into the playoffs; in an unset playoff week the
@@ -103,6 +105,7 @@ class StreamOption:
     drop_games: int = 0  # the dropped player's games that still count before the move
     weeks: tuple[tuple[int, float], ...] = ()  # football: (week, change in the chance to win it)
     total: float = 0.0  # what the options are ranked by
+    later: float = 0.0  # basketball: the swap's worth in the weeks after this one (part of total)
     reasons: tuple[str, ...] = ()  # the suggestion in words
     headline: str = ""  # the main reason, in one line
     schedule: tuple[ScheduleWeek, ...] = ()  # football: the weeks ahead, week by week
@@ -365,6 +368,20 @@ def _basketball_options(league: League, sport: BasketballModule, me: Team, drops
         return float(np.mean(r.wins > r.losses)), float(np.mean(r.wins)), by_line
 
     base_win, base_exp, base_lines = evaluate(me)
+    # The weeks after this one: the swap's change in typical-week strength (expected categories in a
+    # category league, else chance to win), times the weeks the team may still play.
+    ahead = max(0, len(_team_weeks(league, me.id)) - 1)
+    moments = {t.id: sport.week_moments(t, league) for t in league.teams}
+    base_strength = sport.strength(me, league, moments)
+    later_cache: dict[tuple[str, str], float] = {}
+
+    def later(add: Player, drop: Player) -> float:
+        key = (add.id, drop.id)
+        if key not in later_cache:
+            later_cache[key] = (sport.strength(_with_move(me, add, drop, None), league, moments)
+                                - base_strength) * ahead if ahead else 0.0
+        return later_cache[key]
+
     span = league.week_dates.get(week)
     progress = league.progress_for(week)
     now = progress.as_of if progress and progress.as_of else (span[0] if span and span[0] > today else today)
@@ -380,9 +397,10 @@ def _basketball_options(league: League, sport: BasketballModule, me: Team, drops
         games = counted.get(add.id, (0, None))[0]
         kept = counted.get(drop.id, (0, None))[0] if start is not None else 0
         exp_change = (exp - base_exp) if category_league else 0.0
+        after = later(add, drop)
         o = StreamOption(add, drop, games, win - base_win, exp_change, changes, start,
                          None if start is None else start - timedelta(days=league.rules.add_delay_days), kept,
-                         total=exp_change if category_league else win - base_win)
+                         total=(exp_change if category_league else win - base_win) + after, later=after)
         return replace(o, reasons=tuple(_basketball_reasons(o, counted.get(add.id, (0, None))[1], league)),
                        headline=_basketball_headline(o, league),
                        days=_day_strip(o, counted, sport, league, span, now))
@@ -467,6 +485,11 @@ def _basketball_reasons(o: StreamOption, days: list[date] | None, league: League
               else f"{o.win_change * 100:+.0f} pts chance to win this week")
     detail = _lines(o.stat_changes)
     out.append(effect + (f"; {detail}" if detail else "") + ".")
+    if abs(o.later) >= 0.01:
+        out.append((f"{o.later:+.2f} categories expected over the weeks after this one"
+                    if league.scoring.scoring_type is ScoringType.H2H_CATEGORIES
+                    else f"{o.later * 100:+.0f} pts chance to win, added up over the weeks after this one")
+                   + f", with {o.add.name} in {o.drop.name}'s place.")
     out.append(f"Assumes {scoring_words(league)}. {o.drop.name} is in a streaming spot; "
                "check Season impact before dropping anyone you'd miss later.")
     return out

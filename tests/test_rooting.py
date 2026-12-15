@@ -56,3 +56,30 @@ def test_no_games_left_in_the_playoffs():
     league, proj = fake_football_league(seed=5)
     league.current_week = league.regular_season_weeks + 1
     assert who_to_root_for(league, FootballModule(proj), "t0", n_sims=200) == []
+
+
+def test_a_change_within_the_noise_counts_as_none():
+    import numpy as np
+    from fantasygm.engine.rooting import _change
+
+    rng = np.random.default_rng(0)
+    # The same seasons either way, except a few flipped both ways: no real difference.
+    a = rng.random(2000) < 0.07
+    b = a.copy()
+    flip = rng.choice(2000, 40, replace=False)
+    b[flip[:20]] = ~b[flip[:20]]
+    a[flip[20:]] = ~a[flip[20:]]
+    assert _change(a, b) == 0.0
+    # A real difference: one side wins the title in many more seasons.
+    b = a.copy()
+    b[np.flatnonzero(a)[:60]] = False
+    assert _change(a, b) > 0.02
+
+
+def test_simulation_can_return_one_teams_seasons():
+    league, proj = fake_football_league(seed=1)
+    sport = FootballModule(proj)
+    out = simulate_season(league, sport, 300, 0, keep="t0")
+    assert out.by_sim["title"].shape == (300,)
+    assert out.by_sim["title"].mean() == out.teams["t0"].title_odds
+    assert out.by_sim["playoffs"].mean() == out.teams["t0"].playoff_odds

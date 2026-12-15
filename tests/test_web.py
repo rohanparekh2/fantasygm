@@ -242,6 +242,6 @@ def test_player_detail(client):
 
 
 def test_assistant_status_and_demo_odds_history(client):
-    assert set(client.get("/api/assistant").json()) == {"configured", "provider", "fallback", "setup"}
+    assert set(client.get("/api/assistant").json()) == {"configured", "provider", "fallback", "setup", "free_left"}
     out = client.get("/api/leagues/demo-football/outlook?sims=300").json()
     assert out["history"] == []  # demo leagues don't change, so they keep no history

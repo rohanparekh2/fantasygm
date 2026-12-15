@@ -97,9 +97,11 @@ function PickRow({ o, rank, categories, title, onSeasonImpact }: {
 
 /** The gain, as [number, what it measures]. */
 export function gain(o: StreamOption, categories: boolean, title: boolean): [string, string] {
-  if (categories) return [signed(o.expected_wins_change, 2), "categories"];
+  // Basketball counts the weeks after this one too (`later`): the figure is the whole of it.
+  const ahead = Math.abs(o.later ?? 0) >= 0.005;
+  if (categories) return ahead ? [signed(o.score, 2), "categories, this week and after"] : [signed(o.expected_wins_change, 2), "categories"];
   if (title) return [titlePts(o.score).replace(" pts", ""), "pts title odds"];
-  if (o.schedule.length > 0 && o.weeks.length > 1) return [pts(o.score).replace(" pts", ""), "pts to win, weeks ahead"];
+  if ((o.schedule.length > 0 && o.weeks.length > 1) || ahead) return [pts(o.score).replace(" pts", ""), "pts to win, weeks ahead"];
   return [pts(o.win_change).replace(" pts", ""), "pts to win this week"];
 }
 
