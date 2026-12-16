@@ -91,12 +91,11 @@ MODELED_KEYS = {
     "rush_yd", "rush_td", "rush_2pt", "rush_att", "rec", "rec_yd", "rec_td", "rec_2pt", "rec_tgt",
     "bonus_rec_te", "bonus_rec_wr", "bonus_rec_rb", "fum_lost",
     "fgm_0_19", "fgm_20_29", "fgm_30_39", "fgm_40_49", "fgm_50p", "fgm_50_59", "fgm_60p", "fgmiss", "xpm", "xpmiss",
-    "sack", "int", "fum_rec", "def_td", "safe", "blk_kick", "def_st_td",
+    "sack", "int", "fum_rec", "def_td", "safe", "blk_kick", "def_st_td", "ff", "yds_allow",
 }
 IDP_SLOTS = {"DL", "LB", "DB", "DE", "DT", "CB", "S", "IDP_FLEX"}
 RULE_GROUPS = [  # (key test, how to describe it)
     (lambda k: k.startswith("bonus_"), "yardage and long-play bonuses"),
-    (lambda k: k.startswith("yds_allow_"), "defense yards-allowed tiers"),
     (lambda k: k.endswith("_fd"), "first downs"),
     (lambda k: k.startswith(("pr_", "kr_", "st_", "def_st_", "def_pr_", "def_kr_")) or k == "fum_rec_td",
      "kick and punt returns, special-teams plays"),
@@ -110,7 +109,7 @@ def unmodeled_rules(scoring: dict[str, float], slots: Iterable[str] = ()) -> lis
     idp = bool(IDP_SLOTS & set(slots))
     groups: dict[str, list[str]] = {}
     for key, pts in sorted(scoring.items()):
-        if not pts or key in MODELED_KEYS or key.startswith("pts_allow_"):
+        if not pts or key in MODELED_KEYS or key.startswith(("pts_allow_", "yds_allow_")):
             continue
         if key.startswith("idp_"):
             if idp:
@@ -142,7 +141,7 @@ GAME_COLUMNS = [
 TEAM_COLUMNS = [
     "team", "season", "week", "season_type", "def_sacks", "def_interceptions", "fumble_recovery_opp",
     "def_tds", "fumble_recovery_tds", "def_safeties", "def_punt_blocks", "def_fg_blocks", "def_pat_blocks",
-    "special_teams_tds",
+    "special_teams_tds", "def_fumbles_forced", "opponent_team", "passing_yards", "sack_yards_lost", "rushing_yards",
 ]
 
 # Platform team abbreviations that differ from nflverse's.
@@ -320,13 +319,14 @@ def nflverse_team(abbr: str | None) -> str | None:
     return TEAM_ALIASES.get(up, up)
 
 
-def points_allowed_tiers(scoring: dict[str, float]) -> list[tuple[float, float, float]]:
-    """(low, high, points) from keys like pts_allow_0, pts_allow_7_13 and pts_allow_35p."""
+def points_allowed_tiers(scoring: dict[str, float], prefix: str = "pts_allow_") -> list[tuple[float, float, float]]:
+    """(low, high, points) from keys like pts_allow_0, pts_allow_7_13 and pts_allow_35p (or, with
+    prefix yds_allow_, yards-allowed tiers like yds_allow_0_99 and yds_allow_550p)."""
     tiers = []
     for key, pts in scoring.items():
-        if not key.startswith("pts_allow_"):
+        if not key.startswith(prefix):
             continue
-        parts = key[len("pts_allow_"):].split("_")
+        parts = key[len(prefix):].split("_")
         try:
             if len(parts) == 1 and parts[0].endswith("p"):
                 tiers.append((float(parts[0][:-1]), math.inf, pts))
@@ -347,6 +347,41 @@ def points_allowed_points(points: float, scoring: dict[str, float]) -> float:
     return 0.0
 
 
+def tier_ranges(scoring: dict[str, float], prefix: str) -> list[tuple[float, float, float]]:
+    """The tiers as [low, high) ranges over a continuous number, in order: each ends where the next
+    begins (Sleeper's yds_allow_0_100 and yds_allow_100_199 share 100), the first reaches down to -inf
+    (a defense can allow negative yards) and an inclusive whole-number top like 99 becomes 100."""
+    tiers = sorted(points_allowed_tiers(scoring, prefix))
+    out = []
+    for i, (lo, hi, pts) in enumerate(tiers):
+        top = hi + 1 if hi != math.inf else hi
+        if i + 1 < len(tiers):
+            top = min(top, tiers[i + 1][0])
+        out.append((-math.inf if i == 0 and lo <= 0 else lo, top, pts))
+    return out
+
+
+def yards_allowed_points(yards: float, scoring: dict[str, float]) -> float:
+    """Fantasy points for a defense that allowed `yards` (net passing plus rushing): tiers and per yard."""
+    pts = scoring.get("yds_allow", 0.0) * yards
+    for lo, hi, tier in tier_ranges(scoring, "yds_allow_"):
+        if lo <= yards < hi:
+            return pts + tier
+    return pts
+
+
+def net_yards(row: dict) -> float:
+    """A team's offensive yards in a game from its nflverse team row: passing, less sacks, plus rushing."""
+    return float(row.get("passing_yards") or 0) + float(row.get("sack_yards_lost") or 0) + float(
+        row.get("rushing_yards") or 0)  # sack_yards_lost is negative
+
+
+def yards_allowed_by_game(team_rows: Iterable[dict]) -> dict[tuple[int, int, str], float]:
+    """(season, week, defense) -> net yards its opponent gained, from the opponent's own row."""
+    return {(r["season"], r["week"], r["opponent_team"]): net_yards(r)
+            for r in team_rows if r.get("opponent_team") and r.get("passing_yards") is not None}
+
+
 def _clean(row: dict) -> dict:
     return {k: (0.0 if v is None else v) for k, v in row.items()}
 
@@ -356,17 +391,20 @@ def player_game_points(row: dict, scoring: dict[str, float]) -> float:
     return sum(scoring.get(key, 0.0) * float(read(r)) for key, read in PLAYER_STATS.items() if scoring.get(key))
 
 
-def defense_game_points(row: dict, points_allowed: float | None, scoring: dict[str, float]) -> float:
+def defense_game_points(row: dict, points_allowed: float | None, scoring: dict[str, float],
+                        yards_allowed: float | None = None) -> float:
     r = _clean(row)
     stats = {
         "sack": r["def_sacks"], "int": r["def_interceptions"], "fum_rec": r["fumble_recovery_opp"],
         "def_td": r["def_tds"] + r["fumble_recovery_tds"], "safe": r["def_safeties"],
         "blk_kick": r["def_punt_blocks"] + r["def_fg_blocks"] + r["def_pat_blocks"],
-        "def_st_td": r["special_teams_tds"],
+        "def_st_td": r["special_teams_tds"], "ff": r.get("def_fumbles_forced", 0.0),
     }
     pts = sum(scoring.get(k, 0.0) * float(v) for k, v in stats.items())
     if points_allowed is not None:
         pts += points_allowed_points(points_allowed, scoring)
+    if yards_allowed is not None:
+        pts += yards_allowed_points(yards_allowed, scoring)
     return pts
 
 
@@ -498,9 +536,11 @@ class NflProjections:
             if g["home_score"] is not None:
                 allowed[(g["season"], g["week"], g["home_team"])] = g["away_score"]
                 allowed[(g["season"], g["week"], g["away_team"])] = g["home_score"]
+        yards = yards_allowed_by_game(self.team_games)
         out: dict[str, dict[int, list[tuple[int, float]]]] = defaultdict(lambda: defaultdict(list))
         for r in self.team_games:
-            pts = defense_game_points(r, allowed.get((r["season"], r["week"], r["team"])), scoring)
+            key = (r["season"], r["week"], r["team"])
+            pts = defense_game_points(r, allowed.get(key), scoring, yards.get(key))
             out[r["team"]][r["season"]].append((r["week"], pts))
         return out
 

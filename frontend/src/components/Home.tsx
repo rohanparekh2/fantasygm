@@ -84,7 +84,7 @@ export function Home({ league, me, finder, setFinder, go, openTrade, onAsk, chil
         good={!/^[−-]/.test(value)}
         actions={<button className="btn primary" onClick={() => go("pickups")}>See pickups</button>} />
     ) });
-  } else cards.push({ key: "pickup", done: streams.data.note?.replace(/\.$/, "").toLowerCase() ?? "no pickup is worth making this week" });
+  } else cards.push({ key: "pickup", done: streams.data.note ?? "no pickup is worth making this week" });
 
   // Trade
   if (!tradesOpen) cards.push({ key: "trade", done: `trades are closed. ${tradeDeadline(league)}` });
@@ -126,7 +126,7 @@ export function Home({ league, me, finder, setFinder, go, openTrade, onAsk, chil
       </div>
       <div className="feed">{live.map((c) => <div key={c.key}>{c.node}</div>)}</div>
       <div className="feed-foot">
-        <span>{done.length > 0 && <>Done: {done.map((d) => d.done).join(" · ")}</>}</span>
+        <span>{done.length > 0 && <>Done: {done.map((d) => sentence(d.done)).join(" ")}</>}</span>
         <button className="link-btn" onClick={onAsk}>Ask your GM a question →</button>
       </div>
       {children}
@@ -226,4 +226,10 @@ export function MyInjuries({ league, me }: { league: League; me: string }) {
       </div>
     </div>
   );
+}
+
+/** "trades are closed" -> "Trades are closed.": the done items read as sentences in a row. */
+function sentence(s: string): string {
+  const t = s.trim();
+  return t.charAt(0).toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? "" : ".");
 }

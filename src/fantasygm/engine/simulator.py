@@ -88,7 +88,8 @@ def simulate_season(
     Head-to-head points leagues only.
 
     `winners` = {(week, {team_a, team_b}): winner}: in those regular-season matchups, every simulation
-    the other team won is flipped (the margin kept, so category tallies swap), in any scoring. Comparing
+    the other team won is flipped (the margin kept, so category tallies swap), in any scoring; in a
+    playoff game between them, the winner advances in every simulation. Comparing
     one winner with the other on the same seed measures what that game is worth to everyone else.
 
     `keep` (a team id) returns that team's result in every simulation as `by_sim`, so a comparison of two
@@ -193,6 +194,10 @@ def simulate_season(
                 r = sport.score_matchup(a, b, league.scoring)
                 a_wins = (r.wins > r.losses) | ((r.wins == r.losses) & (sa[j] < sb[j]))  # ties: higher seed
                 a_advances[j] = np.where(tb[j] < 0, True, np.where(ta[j] < 0, False, a_wins))
+            for (w, pair), winner in (winners or {}).items():  # a playoff game's result, set
+                if w == week and winner in index and len(pair) == 2:
+                    wi, li = index[winner], index[next(t for t in pair if t != winner)]
+                    a_advances = np.where(((ta == wi) & (tb == li)) | ((ta == li) & (tb == wi)), ta == wi, a_advances)
             if force is not None and week == force[0]:
                 me = index[track]
                 a_advances = np.where(ta == me, force[1], np.where(tb == me, not force[1], a_advances))

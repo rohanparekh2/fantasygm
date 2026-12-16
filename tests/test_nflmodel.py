@@ -134,3 +134,51 @@ def test_forecast_wind_fills_outdoor_games_and_caches(tmp_path, monkeypatch):
     again = [_week7(gametime="13:00")]
     assert nfl.forecast_wind(again, today, tmp_path) == 1 and len(calls) == 1  # cached
     assert again[0]["wind"] == pytest.approx(14.0)
+
+
+YARDS_TIERS = {"yds_allow_0_99": 5, "yds_allow_100_199": 3, "yds_allow_200_299": 2, "yds_allow_300_349": 0,
+               "yds_allow_350_399": -1, "yds_allow_400_449": -3, "yds_allow_450_499": -5, "yds_allow_500_549": -6,
+               "yds_allow_550p": -7}
+
+
+def test_yards_allowed_tiers_score_a_game():
+    assert nfl.yards_allowed_points(99, YARDS_TIERS) == 5 and nfl.yards_allowed_points(100, YARDS_TIERS) == 3
+    assert nfl.yards_allowed_points(-12, YARDS_TIERS) == 5 and nfl.yards_allowed_points(620, YARDS_TIERS) == -7
+    assert nfl.yards_allowed_points(349.5, YARDS_TIERS) == 0
+    assert nfl.yards_allowed_points(300, {"yds_allow": -0.01}) == pytest.approx(-3)
+    # Sleeper's tiers share their edges: 100 belongs to the higher tier.
+    assert nfl.yards_allowed_points(100, {"yds_allow_0_100": 5, "yds_allow_100_199": 3}) == 3
+    # Net yards: sack yards come off (nflverse stores them as negative).
+    assert nfl.net_yards({"passing_yards": 250, "sack_yards_lost": -15, "rushing_yards": 100}) == 335
+
+
+def test_expected_yards_points_average_the_tiers():
+    assert nflmodel.expected_yards_points(330, {}) == 0.0
+    # Far from any edge, the tier's own points; in between, a blend that falls as yards rise.
+    assert nflmodel.expected_yards_points(-400, YARDS_TIERS) == pytest.approx(5)
+    vals = [nflmodel.expected_yards_points(y, YARDS_TIERS) for y in (200, 300, 400, 500)]
+    assert vals == sorted(vals, reverse=True) and -7 < vals[-1] < vals[0] < 5
+
+
+def test_defenses_are_judged_on_the_yards_their_opponent_gains():
+    players, teams, games, snaps = _league()
+    for r in teams:  # KC's offense gains 450 a game, BUF's 250
+        r.update(opponent_team="BUF" if r["team"] == "KC" else "KC", sack_yards_lost=0.0,
+                 passing_yards=320.0 if r["team"] == "KC" else 170.0, rushing_yards=130.0 if r["team"] == "KC" else 80.0)
+    m = NflModel(players, teams, games, YARDS_TIERS, snaps)
+    st = m.as_of(SEASON, 7)
+    assert st.yards_allowed("KC", "BUF") < 300 < 400 < st.yards_allowed("BUF", "KC")
+    plain = NflModel(players, teams, games, {}, snaps).as_of(SEASON, 7)
+    tiers = st.defense_points("KC", "BUF", 21) - plain.defense_points("KC", "BUF", 21)
+    assert tiers > 0 > st.defense_points("BUF", "KC", 21) - plain.defense_points("BUF", "KC", 21)
+
+
+def test_forced_fumbles_count_for_a_defense():
+    row = dict.fromkeys(TEAM_COLUMNS, 0.0) | {"def_fumbles_forced": 2, "def_sacks": 3}
+    assert nfl.defense_game_points(row, None, {"ff": 1, "sack": 1}) == 5
+    players, teams, games, snaps = _league()
+    for r in teams:
+        r["def_fumbles_forced"] = 1.0
+    st = NflModel(players, teams, games, {"ff": 1.0}, snaps).as_of(SEASON, 7)
+    without = NflModel(players, teams, games, {"ff": 0.0}, snaps).as_of(SEASON, 7)
+    assert st.defense_points("KC", "BUF", 21) - without.defense_points("KC", "BUF", 21) == pytest.approx(1.0, abs=0.01)

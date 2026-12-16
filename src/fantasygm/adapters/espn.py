@@ -97,27 +97,48 @@ ESPN_FOOTBALL_SCORING: dict[int, list[tuple[str, float]]] = {
     47: [("rec_yd", 1 / 5)], 48: [("rec_yd", 1 / 10)], 49: [("rec_yd", 1 / 20)], 50: [("rec_yd", 1 / 25)],
     51: [("rec_yd", 1 / 50)], 52: [("rec_yd", 1 / 100)], 53: [("rec", 1)], 58: [("rec_tgt", 1)],
     72: [("fum_lost", 1)], 73: [("pass_int", 1), ("fum_lost", 1)], 64: [("pass_sack", 1)],
-    76: [("fgmiss", 1)], 79: [("fgmiss", 1)], 82: [("fgmiss", 1)],
     74: [("fgm_50p", 1)], 77: [("fgm_40_49", 1)], 80: [("fgm_0_19", 1), ("fgm_20_29", 1), ("fgm_30_39", 1)],
     83: [("fgm_0_19", 1), ("fgm_20_29", 1), ("fgm_30_39", 1), ("fgm_40_49", 1), ("fgm_50p", 1)],
-    85: [("fgmiss", 1)], 86: [("xpm", 1)], 88: [("xpmiss", 1)],
+    85: [("fgmiss", 1)], 86: [("xpm", 1)], 88: [("xpmiss", 1)], 198: [("fgm_50_59", 1)], 201: [("fgm_60p", 1)],
     89: [("pts_allow_0", 1)], 90: [("pts_allow_1_6", 1)], 91: [("pts_allow_7_13", 1)], 92: [("pts_allow_14_17", 1)],
     121: [("pts_allow_18_21", 1)], 122: [("pts_allow_22_27", 1)], 123: [("pts_allow_28_34", 1)],
     124: [("pts_allow_35_45", 1)], 125: [("pts_allow_46p", 1)],
-    93: [("def_td", 1)], 94: [("def_td", 1)], 95: [("int", 1)], 96: [("fum_rec", 1)], 97: [("blk_kick", 1)],
-    98: [("safe", 1)], 99: [("sack", 1)], 101: [("def_st_td", 1)], 102: [("def_st_td", 1)],
-    103: [("def_td", 1)], 104: [("def_td", 1)],
+    127: [("yds_allow", 1)], 128: [("yds_allow_0_99", 1)], 129: [("yds_allow_100_199", 1)],
+    130: [("yds_allow_200_299", 1)], 131: [("yds_allow_300_349", 1)], 132: [("yds_allow_350_399", 1)],
+    133: [("yds_allow_400_449", 1)], 134: [("yds_allow_450_499", 1)], 135: [("yds_allow_500_549", 1)],
+    136: [("yds_allow_550p", 1)],
+    94: [("def_td", 1)], 95: [("int", 1)], 96: [("fum_rec", 1)], 97: [("blk_kick", 1)],
+    98: [("safe", 1)], 99: [("sack", 1)], 106: [("ff", 1)],
 }
 
 
+# ESPN rules for kinds of one event our stats only count in total: a defensive touchdown is an
+# interception return, a fumble return or a blocked kick, never two of them. Each kind's points count by
+# how often it happens (NFL shares), so a league scoring all three at 6 scores a defensive TD 6, not 18.
+ESPN_KINDS: dict[str, dict[int, float]] = {
+    "def_td": {103: 0.55, 104: 0.35, 93: 0.10},  # interception, fumble, blocked-kick return TDs
+    "def_st_td": {101: 0.4, 102: 0.6},  # kickoff and punt return TDs, by a team's defense/special teams
+    "fgmiss": {82: 0.3, 79: 0.35, 76: 0.35},  # misses under 40, 40-49, 50+ (on top of any-miss, id 85)
+}
+ESPN_SCORED_IDS = set(ESPN_FOOTBALL_SCORING) | {i for kinds in ESPN_KINDS.values() for i in kinds}
+
+
 def espn_football_scoring(scoring_format: list[dict]) -> dict[str, float]:
-    """The league's scoring in fantasygm.data.nfl's keys. Unmodeled rules (bonuses, yards allowed) are left out."""
+    """The league's scoring in fantasygm.data.nfl's keys, and only the league's: a rule it doesn't have is
+    worth 0, never a standard value (ESPN lists every rule a league scores). Unmodeled rules are left out."""
+    from fantasygm.data.nfl import DEFAULT_SCORING
+
     out: dict[str, float] = {}
-    for item in scoring_format:
-        for key, mult in ESPN_FOOTBALL_SCORING.get(int(item.get("id", -1)), []):
-            out[key] = out.get(key, 0.0) + float(item.get("points") or 0.0) * mult
-    for key in ("pass_yd", "rush_yd", "rec_yd", "rec", "pass_td", "rush_td", "rec_td"):
-        out.setdefault(key, 0.0)  # a league that doesn't score something shouldn't get the default
+    points = {int(item.get("id", -1)): float(item.get("points") or 0.0) for item in scoring_format}
+    for sid, pts in points.items():
+        for key, mult in ESPN_FOOTBALL_SCORING.get(sid, []):
+            out[key] = out.get(key, 0.0) + pts * mult
+    for key, kinds in ESPN_KINDS.items():
+        if any(points.get(i) for i in kinds):
+            out[key] = out.get(key, 0.0) + sum(share * points.get(i, 0.0) for i, share in kinds.items())
+    for key in DEFAULT_SCORING:
+        if not key.startswith("pts_allow_"):  # the league's own tiers replace the default ones
+            out.setdefault(key, 0.0)
     return out
 
 
@@ -133,13 +154,12 @@ def espn_scoring_notes(scoring_format: list[dict], slots: Any = ()) -> list[str]
     unmapped = []
     for item in scoring_format:
         sid = int(item.get("id", -1))
-        if item.get("points") and sid not in ESPN_FOOTBALL_SCORING and not 89 <= sid <= 92 and not 121 <= sid <= 125:
+        if item.get("points") and sid not in ESPN_SCORED_IDS:
             name = str(PLAYER_STATS_MAP.get(sid, f"stat {sid}"))
-            unmapped.append(re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", name).lower())
-    notes = unmodeled_rules(espn_football_scoring(scoring_format), slots)
-    if unmapped:
-        notes.append(", ".join(unmapped))
-    return notes
+            name = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", name).lower()
+            unmapped.append(re.sub(r"(?<=[a-z])(?=\d)", " ", name))  # "defensive400 to449" -> "defensive 400 to 449"
+    # One note per rule, so the page can count them.
+    return unmodeled_rules(espn_football_scoring(scoring_format), slots) + [f"Points for {u}" for u in unmapped]
 
 
 def blend_projections(
@@ -230,15 +250,44 @@ def _playoff_kind(m: dict) -> str | None:
     return "playoff" if tier == "WINNERS_BRACKET" else "consolation"
 
 
-def parse_schedule(raw_schedule: list[dict], regular_weeks: int) -> list[Matchup]:
+def _kinds(raw_schedule: list[dict], regular_weeks: int, seeds: set[str] | None) -> list[str | None]:
+    """Each game's kind ("regular", "playoff", "consolation", or None to leave out). ESPN marks the bracket
+    with playoffTierType, but some responses leave it out: then, given the playoff teams (`seeds`), a game
+    between two that are still alive is in the winners bracket and any other is consolation. Losers are
+    taken out week by week, so a third-place game between two knocked-out teams isn't a playoff game."""
+    kinds: list[str | None] = []
+    alive = set(seeds or ())
+    for week in sorted({m.get("matchupPeriodId", 0) for m in raw_schedule}):
+        out_now = set()
+        for i, m in enumerate(raw_schedule):
+            if m.get("matchupPeriodId", 0) != week:
+                continue
+            home, away = m.get("home", {}).get("teamId"), m.get("away", {}).get("teamId")
+            if week <= regular_weeks:
+                kind = "regular"
+            elif m.get("playoffTierType") is not None or not seeds:
+                kind = _playoff_kind(m)
+            elif home is not None and away is not None:
+                kind = "playoff" if {str(home), str(away)} <= alive else "consolation"
+            else:
+                kind = None
+            kinds.append((i, kind))
+            loser = {"HOME": away, "AWAY": home}.get(m.get("winner"))
+            if kind == "playoff" and loser is not None:
+                out_now.add(str(loser))
+        alive -= out_now
+    order = dict(kinds)
+    return [order.get(i) for i in range(len(raw_schedule))]
+
+
+def parse_schedule(raw_schedule: list[dict], regular_weeks: int, seeds: set[str] | None = None) -> list[Matchup]:
     """Regular-season matchups, plus playoff and consolation matchups once ESPN has set them."""
     out = []
-    for m in raw_schedule:
+    for m, kind in zip(raw_schedule, _kinds(raw_schedule, regular_weeks, seeds)):
         week = m.get("matchupPeriodId", 0)
         home, away = m.get("home", {}).get("teamId"), m.get("away", {}).get("teamId")
         if home is None or away is None:
             continue  # a bye
-        kind = "regular" if week <= regular_weeks else _playoff_kind(m)
         if kind:
             out.append(Matchup(week, str(home), str(away), kind))
     return out
@@ -272,11 +321,11 @@ def parse_results(raw_schedule: list[dict], regular_weeks: int, current_week: in
     return out
 
 
-def parse_eliminated(raw_schedule: list[dict], regular_weeks: int) -> set[str]:
+def parse_eliminated(raw_schedule: list[dict], regular_weeks: int, seeds: set[str] | None = None) -> set[str]:
     """Teams that have lost a decided winners-bracket game."""
     out = set()
-    for m in raw_schedule:
-        if m.get("matchupPeriodId", 0) <= regular_weeks or _playoff_kind(m) != "playoff":
+    for m, kind in zip(raw_schedule, _kinds(raw_schedule, regular_weeks, seeds)):
+        if m.get("matchupPeriodId", 0) <= regular_weeks or kind != "playoff":
             continue
         home, away = m.get("home", {}).get("teamId"), m.get("away", {}).get("teamId")
         loser = {"HOME": away, "AWAY": home}.get(m.get("winner"))
@@ -429,7 +478,7 @@ class ESPNAdapter(PlatformAdapter):
         teams, records, my_team = [], {}, None
         for t in lg.teams:
             tid = str(t.team_id)
-            teams.append(Team(id=tid, name=t.team_name, roster=[to_player(p) for p in t.roster]))
+            teams.append(Team(id=tid, name=(t.team_name or "").strip() or f"Team {tid}", roster=[to_player(p) for p in t.roster]))
             records[tid] = Record(float(t.wins), float(t.losses), float(t.ties))
             if self.swid and any(_swid_matches(o, self.swid) for o in getattr(t, "owners", [])):
                 my_team = tid
@@ -442,7 +491,7 @@ class ESPNAdapter(PlatformAdapter):
             from espn_api.basketball.constant import STATS_MAP
             stat_names = {str(k): v for k, v in STATS_MAP.items()}
         league = League(
-            id=str(league_id), name=lg.settings.name, platform=Platform.ESPN, sport=sport,
+            id=str(league_id), name=(lg.settings.name or "").strip(), platform=Platform.ESPN, sport=sport,
             season=season, teams=teams,
             scoring=ScoringSettings(stype, categories=categories, points=points, lineup_slots=slots),
             schedule=parse_schedule(raw.get("schedule", []), regular_weeks), records=records,
@@ -462,7 +511,9 @@ class ESPNAdapter(PlatformAdapter):
                 str(t.team_id): int(t.standing) for t in lg.teams
                 if getattr(t, "standing", 0) and int(t.standing) <= league.playoff_teams
             }
-            league.eliminated = parse_eliminated(raw.get("schedule", []), regular_weeks)
+            seeded = set(league.playoff_seeds)
+            league.schedule = parse_schedule(raw.get("schedule", []), regular_weeks, seeded)
+            league.eliminated = parse_eliminated(raw.get("schedule", []), regular_weeks, seeded)
         if sport is Sport.FOOTBALL:
             try:
                 league.scoring_notes = espn_scoring_notes(lg.settings.scoring_format, slots)

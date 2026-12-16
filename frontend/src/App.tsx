@@ -539,7 +539,7 @@ function ScoringNotes({ notes }: { notes: string[] }) {
   return (
     <details className="news">
       <summary>
-        Projections leave out {notes.length} of this league's scoring {notes.length === 1 ? "rule" : "rules"}
+        Projections leave out {notes.length} of this league's scoring rules
       </summary>
       <p className="muted small">
         Players who earn these points are a little underrated, and odds lean slightly toward teams without them.

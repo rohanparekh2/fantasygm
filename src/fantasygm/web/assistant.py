@@ -1045,7 +1045,11 @@ def this_week(ctx: Context) -> dict:
         league, sport = ll.league, ll.sport
         m = matchup_outlook(league, sport, me)
         if m is None:
-            return {"matchup": None, "reason": no_matchup_reason(league, me)}
+            reason = no_matchup_reason(league, me)
+            if reason.startswith("You have a bye"):  # still in it: say what's left to do
+                reason += (" Your lineup doesn't count this week. Ask for pickups to set up next round, "
+                           "or who to root for in this round's games.")
+            return {"matchup": None, "reason": reason}
         ss = start_sit(league, sport, me)
         if not any(c["kind"] == "lineup" for c in ctx.cards):
             ctx.cards.append({"kind": "lineup", "result": serialize.start_sit(ss, sport, league), "win": m.win})

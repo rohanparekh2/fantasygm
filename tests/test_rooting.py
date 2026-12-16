@@ -83,3 +83,28 @@ def test_simulation_can_return_one_teams_seasons():
     assert out.by_sim["title"].shape == (300,)
     assert out.by_sim["title"].mean() == out.teams["t0"].title_odds
     assert out.by_sim["playoffs"].mean() == out.teams["t0"].playoff_odds
+
+
+def _round_one(league):
+    """Week 15, first playoff round: seeds 1 and 2 have byes, 3 v 6 and 4 v 5 play."""
+    from fantasygm.models import Matchup
+
+    league.current_week = league.regular_season_weeks + 1
+    league.playoff_seeds = {f"t{i}": i + 1 for i in range(6)}
+    league.schedule = [m for m in league.schedule if m.week <= league.regular_season_weeks] + [
+        Matchup(15, "t2", "t5", "playoff"), Matchup(15, "t3", "t4", "playoff"), Matchup(15, "t6", "t7", "consolation")]
+    return league
+
+
+def test_a_playoff_games_set_winner_knocks_the_loser_out():
+    league, proj = fake_football_league(seed=5)
+    _round_one(league)
+    out = simulate_season(league, FootballModule(proj), 300, 0, winners={(15, frozenset(("t2", "t5"))): "t2"}).teams
+    assert out["t5"].title_odds == 0.0 and out["t2"].title_odds > 0
+
+
+def test_root_for_covers_this_rounds_playoff_games_only():
+    league, proj = fake_football_league(seed=5)
+    _round_one(league)
+    games = who_to_root_for(league, FootballModule(proj), "t0", n_sims=300)
+    assert [(g.team_a, g.team_b) for g in games] == [("t2", "t5"), ("t3", "t4")]  # not the consolation game

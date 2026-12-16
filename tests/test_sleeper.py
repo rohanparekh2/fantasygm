@@ -302,7 +302,8 @@ def test_unmodeled_scoring_rules_are_listed():
                "idp_tkl": 1, "yds_allow_0_100": 5, "pts_allow_0": 10, "pass_sack": -0.5}
     notes = unmodeled_rules(scoring, ["QB", "RB", "FLEX"])
     assert any("bonus_rec_yd_100" in n for n in notes) and not any("bonus_rush_yd_200" in n for n in notes)
-    assert any("first downs" in n for n in notes) and any("yards-allowed" in n for n in notes)
+    assert any("first downs" in n for n in notes)
+    assert not any("yds_allow" in n for n in notes)  # yards-allowed tiers are projected
     assert any("sacks taken" in n for n in notes)
     assert not any("IDP" in n for n in notes)  # no defensive-player slots in this league
     assert any("IDP" in n for n in unmodeled_rules(scoring, ["QB", "DL", "LB"]))

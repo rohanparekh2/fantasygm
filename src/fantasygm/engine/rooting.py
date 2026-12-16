@@ -38,13 +38,18 @@ class GameStakes:
 
 def who_to_root_for(league: League, sport: SportModule, team_id: str, n_sims: int = 2000, seed: int = 0,
                     cache: SampleCache | None = None) -> list[GameStakes]:
-    """This week's regular-season games, the team's own first, then the rest by what they're worth to it."""
+    """This week's games (regular season or winners bracket), the team's own first, then the rest by what
+    they're worth to it."""
     week = league.current_week
     if cache is None:
         cache = SampleCache()
         simulate_season(league, sport, n_sims, seed, cache)
         cache.freeze()
-    games = [m for m in league.remaining_matchups() if m.week == week]
+    # This week's games that count: regular-season ones, or the winners bracket's in the playoffs
+    # (who advances decides who a team still alive plays next, or whether it's out).
+    games = [m for m in league.schedule if m.week == week and (
+        (m.kind == "regular" and week <= league.regular_season_weeks)
+        or (m.kind == "playoff" and m.team_a not in league.eliminated and m.team_b not in league.eliminated))]
 
     def by_sim(winner: str, m) -> dict[str, np.ndarray]:
         return simulate_season(league, sport, n_sims, seed, cache, keep=team_id,

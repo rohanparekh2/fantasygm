@@ -79,3 +79,16 @@ def test_week_odds_match_the_matchup_page():
     b = odds[a.opponent_id]
     assert b.opponent_id == "t0" and abs(a.win + b.win + a.tie - 1) < 1e-9
     assert abs(a.win - matchup_outlook(league, sport, "t0", n_sims=1000).win) < 1e-9
+
+
+def test_a_playoff_bye_says_the_lineup_does_not_count():
+    from fantasygm.models import Matchup
+
+    league, proj = fake_football_league(seed=5)
+    league.current_week = league.regular_season_weeks + 1
+    league.playoff_seeds = {f"t{i}": i + 1 for i in range(6)}
+    league.schedule = [m for m in league.schedule if m.week <= league.regular_season_weeks] + [
+        Matchup(15, "t2", "t5", "playoff"), Matchup(15, "t3", "t4", "playoff")]
+    r = start_sit(league, FootballModule(proj), "t0")
+    assert "bye" in r.note and "doesn't count" in r.note
+    assert "bye" not in (start_sit(league, FootballModule(proj), "t2").note or "")

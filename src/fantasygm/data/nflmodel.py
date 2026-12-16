@@ -14,7 +14,9 @@ out, he's dropped and his share goes to teammates, mostly at his position. The
 starting QB comes from the depth chart (or, in backtests, who actually started).
 Kickers scale with implied points. Team defenses come from their own sack and
 turnover rates, the opponent offense's tendencies, and the opponent's implied
-points (points-allowed tiers are scored over a distribution, not a point guess).
+points (points-allowed tiers are scored over a distribution, not a point guess). Yards-allowed
+tiers are scored the same way, around the yards the opponent's offense gains against an average
+defense, scaled by what this defense gives up.
 
 Everything is weighted toward recent games (half-life HALF_LIFE weeks); last
 season counts at PRIOR_SEASON weight. `backtest` measures the model against the
@@ -31,8 +33,8 @@ from typing import Callable, Iterable
 import numpy as np
 
 from fantasygm.data.nfl import (
-    PLAYER_STATS, _clean, defense_game_points, league_scoring, player_game_points, points_allowed_points,
-    weighted_projection,
+    PLAYER_STATS, _clean, defense_game_points, league_scoring, net_yards, player_game_points, points_allowed_points,
+    tier_ranges, weighted_projection, yards_allowed_by_game,
 )
 
 HALF_LIFE = 5.0  # weeks
@@ -141,6 +143,18 @@ def expected_tier_points(mean: float, scoring: dict[str, float], sd: float = SCO
         total += p * points_allowed_points(pts, scoring)
         norm += p
     return total / norm if norm else 0.0
+
+
+YARDS_SD = 80.0  # spread of a team's yards around what its offense and the defense predict (2024-25)
+YARDS_SHRINK_GAMES = 6.0  # games of league average mixed into each offense's and defense's yards
+LEAGUE_YARDS = 332.0  # net yards per team-game, 2024-25, when there's no history
+
+
+def expected_yards_points(mean: float, scoring: dict[str, float], sd: float = YARDS_SD) -> float:
+    """Yards-allowed scoring (tiers and per yard) averaged over a normal distribution of yards allowed."""
+    cdf = lambda x: 0.0 if x == -math.inf else 1.0 if x == math.inf else 0.5 * (1 + math.erf((x - mean) / (sd * math.sqrt(2))))
+    return scoring.get("yds_allow", 0.0) * mean + sum(
+        pts * (cdf(hi) - cdf(lo)) for lo, hi, pts in tier_ranges(scoring, "yds_allow_"))
 
 
 def _sum(d: dict, key, value: float, weight: float) -> None:
@@ -440,10 +454,18 @@ class ModelState:
                 "sack": r["def_sacks"], "int": r["def_interceptions"], "fum_rec": r["fumble_recovery_opp"],
                 "def_td": r["def_tds"] + r["fumble_recovery_tds"], "safe": r["def_safeties"],
                 "blk_kick": r["def_punt_blocks"] + r["def_fg_blocks"] + r["def_pat_blocks"],
-                "def_st_td": r["special_teams_tds"],
+                "def_st_td": r["special_teams_tds"], "ff": r.get("def_fumbles_forced", 0.0),
             }
             _sum(ts, "dst_n", 1.0, wt)
             _sum(league, "dst_n", 1.0, wt)
+            if r.get("opponent_team") and "passing_yards" in r:  # this offense's yards, the opponent's allowed
+                y = net_yards(r)
+                _sum(ts, "off_yds", y, wt)
+                _sum(ts, "off_yds_n", 1.0, wt)
+                _sum(team[r["opponent_team"]], "dst_yds", y, wt)
+                _sum(team[r["opponent_team"]], "dst_yds_n", 1.0, wt)
+                _sum(league, "yds", y, wt)
+                _sum(league, "yds_n", 1.0, wt)
             for k, v in stats.items():
                 _sum(ts, "dst_" + k, v, wt)
                 _sum(league, "dst_" + k, v, wt)
@@ -922,7 +944,7 @@ class ModelState:
         ts, os_, lg, sc = self.team.get(team, {}), self.team.get(opp, {}), self.league, self.scoring
         n = ts.get("dst_n", 0.0)
         exp = {}
-        for k in ("sack", "int", "fum_rec", "def_td", "safe", "blk_kick", "def_st_td"):
+        for k in ("sack", "int", "fum_rec", "def_td", "safe", "blk_kick", "def_st_td", "ff"):
             avg = lg.get("dst_" + k, 0.0) / lg["dst_n"] if lg.get("dst_n") else 0.0
             exp[k] = (ts.get("dst_" + k, 0.0) + DST_SHRINK_GAMES * avg) / (n + DST_SHRINK_GAMES)
         # Opponent tendencies: sacks taken, interceptions thrown (relative to average, shrunk).
@@ -932,7 +954,17 @@ class ModelState:
                 opp_rate = (os_.get(off, 0.0) + DST_SHRINK_GAMES * avg) / (os_.get("n", 0.0) + DST_SHRINK_GAMES)
                 exp[k] *= opp_rate / avg
         pts = sum(sc.get(k, 0.0) * v for k, v in exp.items())
+        if any(v for k, v in sc.items() if k.startswith("yds_allow")):
+            pts += expected_yards_points(self.yards_allowed(team, opp), sc)
         return pts + expected_tier_points(opp_implied, sc)
+
+    def yards_allowed(self, team: str, opp: str) -> float:
+        """Expected net yards `team`'s defense allows `opp`: the offense's yards per game times the
+        defense's allowed per game over the league average, each shrunk toward that average."""
+        lg = self.league
+        avg = lg["yds"] / lg["yds_n"] if lg.get("yds_n") else LEAGUE_YARDS
+        rate = lambda d, k: (d.get(k, 0.0) + YARDS_SHRINK_GAMES * avg) / (d.get(k + "_n", 0.0) + YARDS_SHRINK_GAMES)
+        return rate(self.team.get(team, {}), "dst_yds") * rate(self.team.get(opp, {}), "off_yds") / avg
 
 
 # --- Week-level helpers ---
@@ -1064,10 +1096,11 @@ def backtest(
         if g["home_score"] is not None:
             allowed[(g["season"], g["week"], g["home_team"])] = g["away_score"]
             allowed[(g["season"], g["week"], g["away_team"])] = g["home_score"]
+    yards = yards_allowed_by_game(model.team_rows)
     dst_history: dict[str, list[tuple[int, int, float]]] = defaultdict(list)
     for r in model.team_rows:
-        pa = allowed.get((r["season"], r["week"], r["team"]))
-        dst_history[r["team"]].append((r["season"], r["week"], defense_game_points(r, pa, sc)))
+        key = (r["season"], r["week"], r["team"])
+        dst_history[r["team"]].append((r["season"], r["week"], defense_game_points(r, allowed.get(key), sc, yards.get(key))))
     avail_models = {}
 
     def baseline(hist: list[tuple[int, int, float]], season: int, week: int) -> float | None:

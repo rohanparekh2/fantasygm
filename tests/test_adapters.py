@@ -263,3 +263,49 @@ def test_trade_deadlines():
     # Yahoo's date is the last day trades are allowed.
     assert _trade_deadline("2027-03-05") == datetime(2027, 3, 5, 23, 59, 59, tzinfo=timezone.utc)
     assert _trade_deadline(None) is None and _trade_deadline("") is None
+
+
+def test_espn_playoff_games_without_a_tier_are_told_apart_by_seeds():
+    # ESPN sometimes leaves playoffTierType out; the seeds say which games are the winners bracket.
+    raw = [
+        {"matchupPeriodId": 15, "home": {"teamId": 1}},  # a bye
+        {"matchupPeriodId": 15, "home": {"teamId": 2}, "away": {"teamId": 3}, "winner": "HOME"},
+        {"matchupPeriodId": 15, "home": {"teamId": 7}, "away": {"teamId": 8}},
+        {"matchupPeriodId": 16, "home": {"teamId": 1}, "away": {"teamId": 2}},
+        {"matchupPeriodId": 16, "home": {"teamId": 3}, "away": {"teamId": 4}},  # 3 is out by now
+    ]
+    seeds = {"1", "2", "3", "4"}
+    got = [(m.week, m.team_a, m.team_b, m.kind) for m in parse_schedule(raw, regular_weeks=14, seeds=seeds)]
+    assert got == [(15, "2", "3", "playoff"), (15, "7", "8", "consolation"),
+                   (16, "1", "2", "playoff"), (16, "3", "4", "consolation")]
+    from fantasygm.adapters.espn import parse_eliminated
+    assert parse_eliminated(raw, regular_weeks=14, seeds=seeds) == {"3"}
+
+
+def test_espn_yards_allowed_tiers_are_scored():
+    from fantasygm.adapters.espn import espn_football_scoring, espn_scoring_notes
+
+    fmt = [{"id": 128, "points": 5}, {"id": 133, "points": -3}, {"id": 136, "points": -7}]
+    sc = espn_football_scoring(fmt)
+    assert sc["yds_allow_0_99"] == 5 and sc["yds_allow_400_449"] == -3 and sc["yds_allow_550p"] == -7
+    assert espn_scoring_notes(fmt) == []
+
+
+def test_espn_scoring_is_only_the_leagues():
+    from fantasygm.adapters.espn import espn_football_scoring, espn_scoring_notes
+
+    # Interception, fumble and blocked-kick return TDs at 6 each: a defensive TD is worth 6, not 18.
+    fmt = [{"id": 103, "points": 6}, {"id": 104, "points": 6}, {"id": 93, "points": 6},
+           {"id": 101, "points": 6}, {"id": 102, "points": 6}, {"id": 106, "points": 1},
+           {"id": 77, "points": 4}, {"id": 198, "points": 5}, {"id": 201, "points": 6}, {"id": 85, "points": -1}]
+    sc = espn_football_scoring(fmt)
+    assert sc["def_td"] == pytest.approx(6) and sc["def_st_td"] == pytest.approx(6)
+    assert sc["ff"] == 1 and sc["fgm_50_59"] == 5 and sc["fgm_60p"] == 6 and sc["fgmiss"] == -1
+    # Rules the league doesn't have are worth nothing, not the standard values.
+    assert sc["xpmiss"] == 0 and sc["fgm_50p"] == 0 and sc["sack"] == 0 and sc["rec"] == 0
+    assert not any(k.startswith("pts_allow_") for k in sc)  # no default tiers to mix with the league's
+    assert espn_scoring_notes(fmt) == []
+    # Only interception-return TDs scored: other defensive TDs count for nothing.
+    assert espn_football_scoring([{"id": 103, "points": 6}])["def_td"] == pytest.approx(6 * 0.55)
+    # A league scoring every defensive TD (id 94) gets those points on top.
+    assert espn_football_scoring([{"id": 94, "points": 6}])["def_td"] == 6

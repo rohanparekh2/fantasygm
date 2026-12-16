@@ -132,6 +132,13 @@ def _football(league: League, sport: FootballModule, team_id: str, n: int, seed:
         return StartSit(week, opp_id, "chance to win", 0.0, 0.0, locked=locked,
                         note="Nobody left to start: every game is over or nobody has one.")
 
+    if opp_id is None and week > league.regular_season_weeks and league.playoff_seeds:
+        from fantasygm.engine.week import no_matchup_reason
+        reason = no_matchup_reason(league, team_id)
+        if not reason.startswith("The platform"):  # a bye, or out: this week's lineup counts for nothing
+            return StartSit(week, None, "chance to win", 0.0, 0.0, locked=locked,
+                            note=f"{reason} Your lineup doesn't count this week.")
+
     rand = RandomSource(seed)
     draws = sport.player_draws(candidates, week, league, rand, n)
     if opp_id is not None:
