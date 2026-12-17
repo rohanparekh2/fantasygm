@@ -8,6 +8,7 @@ the weeks before this one are played out once to produce standings.
 from __future__ import annotations
 
 import logging
+import os
 from datetime import date, timedelta
 
 import numpy as np
@@ -118,8 +119,9 @@ def _week_containing(week_dates: dict[int, tuple[date, date]], day: date, last: 
 # --- Basketball ---
 
 def demo_basketball(seed: int = 0, today: date | None = None, real_players: bool = True) -> tuple[League, SportModule]:
-    """A 10-team 9-cat league in progress. Real NBA players when NBA.com is reachable, else synthetic."""
-    if real_players:
+    """A 10-team 9-cat league in progress. Real NBA players when NBA.com is reachable, else synthetic.
+    FANTASYGM_OFFLINE=1 skips NBA.com (the tests set it: an unreachable NBA.com costs a minute's timeout)."""
+    if real_players and os.getenv("FANTASYGM_OFFLINE", "").lower() not in ("1", "true", "yes"):
         try:
             return _real_nba_league(seed, today or date.today())
         except Exception as e:  # network down, NBA.com changed: the demo should still work

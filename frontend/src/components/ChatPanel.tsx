@@ -20,7 +20,7 @@ export interface ChatState {
 export const emptyChat = (league: string, me: string): ChatState =>
   ({ league, me, conversationId: null, messages: [], job: null });
 
-const STARTERS = [
+export const STARTERS = [
   "Who should I start this week?",
   "Find me a trade that raises my title odds",
   "Who should I root for this week?",

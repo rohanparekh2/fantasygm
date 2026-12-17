@@ -3,6 +3,7 @@ import type { League, LineupSwap, Player, PlayerUpdate, StreamOption, TradeResul
 import { pts, signed, tradeDeadline } from "../format";
 import type { Tab } from "../hooks";
 import { useOpenPlayer } from "../playerContext";
+import { STARTERS } from "./ChatPanel";
 import { WeekChip } from "./MoveRows";
 import { gain } from "./PickupList";
 import { useRootFor } from "./Rooting";
@@ -16,8 +17,8 @@ interface Props {
   setFinder: Dispatch<SetStateAction<FinderState | null>>;
   go: (tab: Tab) => void;
   openTrade: (partner: string, give: string[], get: string[]) => void;
-  onAsk: () => void;
-  /** The demo banner, injury news and the like, shown under the feed. */
+  onAsk: (question?: string) => void;
+  /** The demo banner, injury news and the like, shown beside the feed. */
   children?: ReactNode;
 }
 
@@ -71,9 +72,8 @@ export function Home({ league, me, finder, setFinder, go, openTrade, onAsk, chil
     const week = thisWeeks(o, league);
     const objective = streams.data.objective;
     const [value, measure] = gain(o, objective === "categories", objective === "title");
-    const target = o.weeks.find((w) => w.win_change > 0)?.week;
     cards.push({ key: "pickup", node: (
-      <MoveCard kind={target == null || target === league.current_week ? "Pickup · this week" : `Pickup · for week ${target}`}
+      <MoveCard kind={`Pickup · ${pickupWeeks(o, league)}`}
         title={<>Add <Name p={o.add} />, drop <Name p={o.drop} /></>}
         chips={<>
           <WeekChip change={week} />
@@ -119,18 +119,32 @@ export function Home({ league, me, finder, setFinder, go, openTrade, onAsk, chil
   const done = cards.filter((c): c is { key: string; done: string } => "done" in c);
 
   return (
-    <>
-      <div className="feed-head">
-        <h1>{live.length === 0 ? "Nothing to do this week" : `${live.length} ${live.length === 1 ? "move" : "moves"} this week`}</h1>
-        <span className="muted">What to do before this week's games, and what each is worth</span>
-      </div>
-      <div className="feed">{live.map((c) => <div key={c.key}>{c.node}</div>)}</div>
-      <div className="feed-foot">
-        <span>{done.length > 0 && <>Done: {done.map((d) => sentence(d.done)).join(" ")}</>}</span>
-        <button className="link-btn" onClick={onAsk}>Ask your GM a question →</button>
-      </div>
-      {children}
-    </>
+    <div className="today">
+      <section className="today-main">
+        <div className="feed-head">
+          <h1>{live.length === 0 ? "Nothing to do this week" : `${live.length} ${live.length === 1 ? "move" : "moves"} this week`}</h1>
+          <span className="muted">What to do before this week's games, and what each is worth</span>
+        </div>
+        <div className="feed">{live.map((c) => <div key={c.key}>{c.node}</div>)}</div>
+      </section>
+      <aside className="today-side">
+        {done.length > 0 && (
+          <div className="side-card">
+            <h3 className="side-title">Already handled</h3>
+            <ul className="done-list">
+              {done.map((d) => <li key={d.key}><span className="done-mark" aria-hidden>✓</span>{sentence(d.done)}</li>)}
+            </ul>
+          </div>
+        )}
+        <div className="side-card">
+          <h3 className="side-title">Ask your GM</h3>
+          <div className="side-asks">
+            {STARTERS.slice(0, 3).map((q) => <button key={q} className="side-ask" onClick={() => onAsk(q)}>{q}<span aria-hidden>→</span></button>)}
+          </div>
+        </div>
+        {children}
+      </aside>
+    </div>
   );
 }
 
@@ -203,6 +217,15 @@ function SwapTitle({ s }: { s: LineupSwap }) {
 }
 
 const weekday = (day: string) => new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { weekday: "long" });
+
+/** The weeks a pickup helps, for its card: "this week", "for week 16", "for weeks 16–17". The reason line
+ * under it names the week that matters most, so the card covers every week it helps. */
+function pickupWeeks(o: StreamOption, league: League): string {
+  const helped = o.weeks.filter((w) => w.win_change > 0).map((w) => w.week);
+  if (helped.length === 0 || (helped.length === 1 && helped[0] === league.current_week)) return "this week";
+  if (helped.length === 1) return `for week ${helped[0]}`;
+  return `${helped[0] === league.current_week ? "" : "for "}weeks ${helped[0]}–${helped[helped.length - 1]}`;
+}
 
 /** A pickup's change in the chance to win this week's matchup; null when its first week isn't this one (a bye). */
 function thisWeeks(o: StreamOption, league: League): number | null {

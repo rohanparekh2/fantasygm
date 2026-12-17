@@ -142,7 +142,7 @@ export default function App() {
           <div className="topbar-inner">
             <a className="brand" href="/" aria-label="fantasygm home">
               <span className="brand-mark" aria-hidden>
-                <svg viewBox="0 0 32 32" width="30" height="30">
+                <svg viewBox="0 0 32 32" width="28" height="28">
                   <rect width="32" height="32" rx="8" fill="var(--volt)" />
                   <path d="M9 12h12l-3-3M23 20H11l3 3" stroke="var(--chrome)" strokeWidth="2.8" fill="none"
                     strokeLinecap="round" strokeLinejoin="round" />
@@ -151,61 +151,70 @@ export default function App() {
               <span className="brand-name">fantasy<b>gm</b></span>
             </a>
 
+            {!connecting && (
+              <nav className="tabs" aria-label="Views">
+                {NAV.map((n) => {
+                  const active = n.tabs.includes(url.tab);
+                  return (
+                    <button key={n.label} className={`tab ${active ? "active" : ""}`}
+                      aria-current={active ? "page" : undefined}
+                      onClick={() => setUrl({ tab: n.tabs[0] })} disabled={!league.data}>
+                      {n.label}
+                    </button>
+                  );
+                })}
+              </nav>
+            )}
+
             <div className="topbar-actions">
               {sources.data && sources.data.length > 0 && (
-                <label className="league-switch">
-                  <span>League</span>
-                  <select value={leagueKey ?? ""} onChange={(e) => { setConnecting(false); selectLeague(e.target.value); }}>
-                    {ownLeagues.length > 0 && (
-                      <optgroup label="Your leagues">
-                        {ownLeagues.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
-                      </optgroup>
-                    )}
-                    {demoLeagues.length > 0 && (
-                      <optgroup label="Demo leagues">
-                        {demoLeagues.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
-                      </optgroup>
-                    )}
-                  </select>
-                </label>
+                <select className="switcher" aria-label="League" value={leagueKey ?? ""}
+                  onChange={(e) => { setConnecting(false); selectLeague(e.target.value); }}>
+                  {ownLeagues.length > 0 && (
+                    <optgroup label="Your leagues">
+                      {ownLeagues.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+                    </optgroup>
+                  )}
+                  {demoLeagues.length > 0 && (
+                    <optgroup label="Demo leagues">
+                      {demoLeagues.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+                    </optgroup>
+                  )}
+                </select>
+              )}
+              {showLeague && (
+                <select className="switcher team" aria-label="Viewing as" title="Viewing as" value={me!}
+                  onChange={(e) => selectMe(e.target.value)}>
+                  {league.data!.teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                </select>
               )}
               {showLeague && (
                 <button className="btn ask-btn" onClick={() => (chatOpen ? setChatOpen(false) : ask())} aria-expanded={chatOpen}>
                   <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden><path d="M4 5h12v8H9l-4 3v-3H4z" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" /></svg>
-                  Ask your GM
+                  <span className="ask-label">Ask your GM</span>
                 </button>
               )}
-              <button className={`btn volt ${connecting ? "on" : ""}`} onClick={() => setConnecting(true)}
-                aria-pressed={connecting}>
-                <span aria-hidden>+</span> Connect league
-              </button>
+              <Menu>
+                {showLeague && !source?.demo && (
+                  <button onClick={() => { setRefreshing(true); league.reload(); }}>
+                    <span aria-hidden>↻</span> Refresh rosters and stats
+                  </button>
+                )}
+                <button onClick={() => setConnecting(true)}><span aria-hidden>+</span> Connect a league</button>
+                {source?.removable && (
+                  <button className="danger" onClick={() => removeLeague(source.key, source.label)}>
+                    <span aria-hidden>×</span> Remove this league
+                  </button>
+                )}
+              </Menu>
             </div>
           </div>
         </div>
 
         {showLeague && (
-          <LeagueBand league={league.data!} team={myTeam!} demo={source?.demo ?? false} onMe={selectMe}
-            onRemove={source?.removable ? () => removeLeague(source.key, source.label) : undefined}
-            onRefresh={() => { setRefreshing(true); league.reload(); }} />
+          <Scoreboard league={league.data!} team={myTeam!} demo={source?.demo ?? false} />
         )}
       </header>
-
-      {!connecting && (
-        <nav className="tabs" aria-label="Views">
-          <div className="tabs-inner">
-            {NAV.map((n) => {
-              const active = n.tabs.includes(url.tab);
-              return (
-                <button key={n.label} className={`tab ${active ? "active" : ""}`}
-                  aria-current={active ? "page" : undefined}
-                  onClick={() => setUrl({ tab: n.tabs[0] })} disabled={!league.data}>
-                  {n.label}
-                </button>
-              );
-            })}
-          </div>
-        </nav>
-      )}
 
       <main className={`content ${connecting ? "wide" : ""}`}>
         {sources.error ? (
@@ -237,7 +246,7 @@ export default function App() {
               <NewDataNotice since={league.data!} newer={newer} me={me!} onShow={league.reload} />
             )}
             <SubNav tab={url.tab} go={(tab) => setUrl({ tab })} plan={hasPlan(league.data)} />
-            <ViewSwitch league={league.data!} me={me!} url={url} setUrl={setUrl} openTrade={openTrade} onAsk={() => ask()}
+            <ViewSwitch league={league.data!} me={me!} url={url} setUrl={setUrl} openTrade={openTrade} onAsk={ask}
               finder={finder} setFinder={setFinder} pickups={pickups} setPickups={setPickups} plan={plan} setPlan={setPlan}>
               {source?.demo && <DemoBanner hasOwn={ownLeagues.length > 0} onConnect={() => setConnecting(true)} />}
               <InjuryNews league={league.data!} me={me!} />
@@ -258,6 +267,21 @@ export default function App() {
               onTrade={openTrade} onPickup={(add) => openPickup(add, null)} onAsk={ask} />
           )}
         </>
+      )}
+
+      {!connecting && (
+        <nav className="bottom-tabs" aria-label="Views">
+          {NAV.map((n) => {
+            const active = n.tabs.includes(url.tab);
+            return (
+              <button key={n.label} className={active ? "active" : ""} aria-current={active ? "page" : undefined}
+                onClick={() => setUrl({ tab: n.tabs[0] })} disabled={!league.data}>
+                <NavIcon name={n.label} />
+                <span>{n.label}</span>
+              </button>
+            );
+          })}
+        </nav>
       )}
 
       <footer className="footer">
@@ -282,7 +306,7 @@ interface ViewProps {
   openTrade: (partner: string, give: string[], get: string[]) => void;
   finder: FinderState | null;
   setFinder: Dispatch<SetStateAction<FinderState | null>>;
-  onAsk: () => void;
+  onAsk: (question?: string) => void;
   pickups: PickupsState | null;
   setPickups: (s: PickupsState | null) => void;
   plan: PlanState | null;
@@ -361,14 +385,11 @@ function ViewSwitch({ league, me, url, setUrl, openTrade, onAsk, finder, setFind
   );
 }
 
-/** My team front and center, with the numbers that matter always in view: title and playoff odds, this week. */
-function LeagueBand({ league, team, demo, onMe, onRefresh, onRemove }: {
-  league: League; team: TeamSummary; demo: boolean; onMe: (id: string) => void; onRefresh: () => void;
-  onRemove?: () => void;
-}) {
+/** My team at a glance, under the top bar: who, where they stand, and the numbers that matter. */
+function Scoreboard({ league, team, demo }: { league: League; team: TeamSummary; demo: boolean }) {
   const playoffs = league.current_week > league.regular_season_weeks;
   const format = league.sport === "basketball"
-    ? league.scoring_type === "h2h_points" ? "H2H points" : `${league.categories.length}-cat H2H`
+    ? league.scoring_type === "h2h_points" ? "H2H points" : `${league.categories.length}-cat`
     : "H2H points";
   const outlook = useShared(`${league.key}|${league.loaded_at ?? ""}|outlook`, () => api.outlook(league.key));
   const matchup = useMatchup(league, team.id);
@@ -377,68 +398,87 @@ function LeagueBand({ league, team, demo, onMe, onRefresh, onRemove }: {
   const rank = mine ? rows.indexOf(mine) + 1 : null;
   const m = matchup.data?.matchup;
   return (
-    <div className="league-band">
-      <div className="band-inner">
-        <TeamAvatar id={team.id} name={team.name} size={56} />
-        <div className="band-text">
-          <div className="band-eyebrow">
-            <span className="sport-chip">{league.sport === "basketball" ? "NBA" : "NFL"}</span>
-            {league.name}
-            {demo && <span className="demo-chip">Demo</span>}
-          </div>
-          <h1>{team.name}</h1>
-          <div className="band-stats">
-            <span><b>{record(team.record)}</b>{rank && <> · <b>{ordinal(rank)}</b> in title odds</>}</span>
-            <span><b>{playoffs ? "Playoffs" : `Week ${league.current_week}`}</b>{playoffs ? "" : ` of ${league.regular_season_weeks}`}</span>
-            <span>{league.teams.length} teams · top {league.playoff_teams} make playoffs · {format}</span>
+    <div className="scoreboard">
+      <div className="sb-inner">
+        <div className="sb-team">
+          <TeamAvatar id={team.id} name={team.name} size={48} />
+          <div className="sb-text">
+            <div className="sb-eyebrow">
+              <span className="sport-chip">{league.sport === "basketball" ? "NBA" : "NFL"}</span>
+              <span className="sb-league">{league.name}</span>
+              {demo && <span className="demo-chip">Demo</span>}
+            </div>
+            <h1>{team.name}</h1>
+            <div className="sb-sub">
+              <b>{record(team.record)}</b>
+              {rank && <> · <b>{ordinal(rank)}</b> of {rows.length}</>}
+              {" · "}{playoffs ? <b className="volt-text">Playoffs</b> : <>Week <b>{league.current_week}</b> of {league.regular_season_weeks}</>}
+              <span className="sb-format"> · {league.teams.length} teams, top {league.playoff_teams} make it · {format}</span>
+            </div>
           </div>
         </div>
-        <div className="band-actions">
-          <label className="band-picker">
-            <span>Viewing as</span>
-            <select value={team.id} onChange={(e) => onMe(e.target.value)}>
-              {league.teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-            </select>
-          </label>
-          {!demo && (
-            <button className="btn on-dark small" onClick={onRefresh} title="Fetch the latest rosters and stats">
-              ↻ Refresh
-            </button>
-          )}
-          {onRemove && (
-            <button className="btn on-dark small" onClick={onRemove} title="Disconnect this league so you can connect it again">
-              Remove league
-            </button>
-          )}
-        </div>
-      </div>
-      <div className="odds-strip">
-        <div className="odds-inner">
-          <div className="odds-item">
-            <span className="odds-label">Title odds</span>
-            <span className="odds-row">
-              <b className="odds-value volt">{mine ? pct(mine.title_odds) : "…"}</b>
-              {outlook.data && <Trend outlook={outlook.data} team={team.id} />}
-            </span>
+        <div className="sb-stats">
+          <div className="sb-stat hot">
+            <span className="sb-label">Title odds</span>
+            <b className="sb-value">{mine ? pct(mine.title_odds) : "…"}</b>
+            {outlook.data && <Trend outlook={outlook.data} team={team.id} />}
           </div>
-          <div className="odds-item">
-            <span className="odds-label">Playoff odds</span>
-            <b className="odds-value">{mine ? pct(mine.playoff_odds, 0) : "…"}</b>
+          <div className="sb-stat">
+            <span className="sb-label">Playoffs</span>
+            <b className="sb-value">{mine ? pct(mine.playoff_odds, 0) : "…"}</b>
           </div>
-          <div className="odds-item">
-            <span className="odds-label">
-              {m ? `${m.kind === "playoff" ? m.round_name ?? "Playoffs" : "This week"} vs ${m.opponent_name}` : "This week"}
+          <div className="sb-stat">
+            <span className="sb-label">
+              {m ? (m.kind === "playoff" ? m.round_name ?? "Playoffs" : "This week") : "This week"}
               {m?.in_progress && <> <span className="live-dot">Live</span></>}
             </span>
-            <b className="odds-value">{m ? <>{pct(m.win, 0)} <small>to {m.kind === "playoff" ? "advance" : "win"}</small></> : matchup.data ? <small>No game</small> : "…"}</b>
+            <b className="sb-value">{m ? pct(m.win, 0) : matchup.data ? <small>{playoffs ? "Bye" : "No game"}</small> : "…"}</b>
+            {m && <span className="sb-note">to {m.kind === "playoff" ? "advance" : "win"} vs {m.opponent_name}</span>}
           </div>
-          <div className="odds-item">
-            <span className="odds-label">Projected</span>
-            <b className="odds-value">{mine ? <>{mine.expected_wins.toFixed(1)} <small>{league.wins_label}</small></> : "…"}</b>
+          <div className="sb-stat">
+            <span className="sb-label">Projected</span>
+            <b className="sb-value">{mine ? mine.expected_wins.toFixed(1) : "…"}</b>
+            <span className="sb-note">{league.wins_label}</span>
           </div>
         </div>
       </div>
     </div>
+  );
+}
+
+/** The ⋯ menu: things done now and then (refresh, connect, remove). Closes on a choice, Escape or a click outside. */
+function Menu({ children }: { children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent | KeyboardEvent) => {
+      if (e instanceof KeyboardEvent ? e.key === "Escape" : !(e.target as Element).closest?.(".menu")) setOpen(false);
+    };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", close);
+    return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", close); };
+  }, [open]);
+  return (
+    <div className="menu">
+      <button className="btn icon-btn" aria-label="More" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden><circle cx="4" cy="10" r="1.8" fill="currentColor" /><circle cx="10" cy="10" r="1.8" fill="currentColor" /><circle cx="16" cy="10" r="1.8" fill="currentColor" /></svg>
+      </button>
+      {open && <div className="menu-pop" role="menu" onClick={() => setOpen(false)}>{children}</div>}
+    </div>
+  );
+}
+
+function NavIcon({ name }: { name: string }) {
+  const paths: Record<string, string> = {
+    "Today": "M11 2 4 12h6l-1 6 7-10h-6z",
+    "My team": "M7 3 3 6l2 3 2-1v9h6V8l2 1 2-3-4-3c0 1.5-1.3 2.5-3 2.5S7 4.5 7 3z",
+    "Trades": "M4 7h11l-3-3M16 13H5l3 3",
+    "League": "M6 3h8v3a4 4 0 0 1-8 0zM6 5H3a3 3 0 0 0 3 3M14 5h3a3 3 0 0 1-3 3M10 10v4M7 17h6M8 14h4",
+  };
+  return (
+    <svg width="22" height="22" viewBox="0 0 20 20" aria-hidden>
+      <path d={paths[name]} fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
   );
 }
 

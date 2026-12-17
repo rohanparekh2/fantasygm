@@ -15,29 +15,11 @@ export function Standings({ league, me, onTeam }: { league: League; me: string; 
   const rows = [...outlook.data.teams].sort(
     (a, b) => b.title_odds - a.title_odds || b.playoff_odds - a.playoff_odds,
   );
-  const mine = rows.find((r) => r.team_id === me)!;
-  const rank = rows.indexOf(mine) + 1;
   const winsLabel = league.wins_label;
   const thisWeek = Object.fromEntries((week.data?.teams ?? []).map((w) => [w.team_id, w]));
 
   return (
     <>
-      <div className="hero">
-        <div className="hero-main">
-          <div className="eyebrow">Chance to win the league</div>
-          <div className="hero-figure">{pct(mine.title_odds)}</div>
-          <div className="hero-sub">
-            <span className="rank-chip">{ordinal(rank)}</span> best odds of {rows.length} teams
-          </div>
-        </div>
-        <div className="tiles">
-          <Tile label="Playoff odds" value={pct(mine.playoff_odds)} />
-          <Tile label={`Projected ${winsLabel}`} value={mine.expected_wins.toFixed(1)}
-            sub={`${mine.expected_losses.toFixed(1)} losses at season's end`} />
-          <Tile label="Current record" value={record(byId[me].record)} />
-        </div>
-      </div>
-
       <Section title="Power rankings" sub={`Ranked by title odds, from ${outlook.data.n_sims.toLocaleString()} simulations of the rest of the regular season and the playoffs. Highlighted ranks: more likely than not to make the playoffs.`}>
         <div className="table-wrap">
           <table className="table standings">
@@ -98,20 +80,4 @@ function WeekCell({ odds, loading }: { odds?: WeekOdds["teams"][number]; loading
       <span className="pn-sub">vs {odds.opponent_name}</span>
     </span>
   );
-}
-
-function Tile({ label, value, sub }: { label: string; value: string; sub?: string }) {
-  return (
-    <div className="tile">
-      <div className="tile-label">{label}</div>
-      <div className="tile-value">{value}</div>
-      {sub && <div className="muted small">{sub}</div>}
-    </div>
-  );
-}
-
-function ordinal(n: number) {
-  const s = ["th", "st", "nd", "rd"];
-  const v = n % 100;
-  return n + (s[(v - 20) % 10] || s[v] || s[0]);
 }

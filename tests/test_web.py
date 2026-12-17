@@ -245,3 +245,14 @@ def test_assistant_status_and_demo_odds_history(client):
     assert set(client.get("/api/assistant").json()) == {"configured", "provider", "fallback", "setup", "free_left"}
     out = client.get("/api/leagues/demo-football/outlook?sims=300").json()
     assert out["history"] == []  # demo leagues don't change, so they keep no history
+
+
+def test_offline_setting_keeps_the_basketball_demo_off_nba_com(monkeypatch):
+    import fantasygm.demo as demo
+
+    def no_network(*a, **k):
+        raise AssertionError("the demo tried NBA.com")
+
+    monkeypatch.setattr(demo, "_real_nba_league", no_network)
+    league, _ = demo_basketball()  # real players asked for, but FANTASYGM_OFFLINE (conftest) wins
+    assert len(league.teams) == 10
