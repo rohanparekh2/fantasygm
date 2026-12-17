@@ -426,16 +426,24 @@ def test_trade_week_change():
 
 
 def test_basketball_streams_count_the_weeks_after_this_one():
-    from fantasygm.demo import demo_basketball
-
-    league, sport = demo_basketball()
+    # A free agent who plays every day this week but is worse per game than the player he'd replace:
+    # more games now, a weaker roster for every week after. (The fake league, not the NBA demo: CI
+    # can't reach NBA.com, and the demo's real players change from day to day.)
+    league, sport, drop, _ = _bball()
+    proj = sport.projections
+    busy = Player("nba:busy", "Busy Bench", Sport.BASKETBALL, ("SF",), "BUSY")
+    proj.days[("BUSY", 1)] = {MON + timedelta(days=i) for i in range(7)}
+    for w in range(2, league.regular_season_weeks + 1):  # after this week, both play a normal schedule
+        proj.days[("BUSY", w)] = proj.days[("EARLY", w)] = proj.days[("NBA00", w)]
+    proj.per_game_stats[busy.id] = {k: v * 0.7 for k, v in proj.per_game_stats[drop.id].items()}
+    league.free_agents = [busy]
     me = league.team("t0")
-    drops = replaceable_players(league, sport, me)
-    options = streaming._basketball_options(league, sport, me, drops, 500, 0, date.today())
-    assert any(o.later < 0 for o in options)
+    options = streaming._basketball_options(league, sport, me, replaceable_players(league, sport, me), 500, 0, MON)
+    swap = next(o for o in options if o.add == busy and o.drop == drop)
+    assert swap.expected_wins_change > 0 > swap.later  # helps this week, costs the weeks after
     for o in options:
         assert o.total == pytest.approx(o.expected_wins_change + o.later)
-    # A stream that helps this week but costs more later (here, dropping Sabonis) isn't offered.
-    plan = stream_plan(league, sport, "t0", n_sims=500)
+    # A stream that helps this week but costs more later isn't offered.
+    plan = stream_plan(league, sport, "t0", n_sims=500, today=MON)
     assert all(o.total > 0 for o in plan.options)
-    assert not any(o.drop.name == "Domantas Sabonis" for o in plan.options)
+    assert not any(o.add == busy and o.drop == drop for o in plan.options)

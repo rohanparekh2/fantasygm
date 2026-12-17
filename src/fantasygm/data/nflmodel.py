@@ -947,6 +947,9 @@ class ModelState:
         for k in ("sack", "int", "fum_rec", "def_td", "safe", "blk_kick", "def_st_td", "ff"):
             avg = lg.get("dst_" + k, 0.0) / lg["dst_n"] if lg.get("dst_n") else 0.0
             exp[k] = (ts.get("dst_" + k, 0.0) + DST_SHRINK_GAMES * avg) / (n + DST_SHRINK_GAMES)
+        # Forced fumbles: the league average for everyone. Teams' own rates are noise (D/ST backtest,
+        # 2025-26: correlation with actual points 0.320 with them, 0.327 without).
+        exp["ff"] = lg.get("dst_ff", 0.0) / lg["dst_n"] if lg.get("dst_n") else 0.0
         # Opponent tendencies: sacks taken, interceptions thrown (relative to average, shrunk).
         for k, off in (("sack", "sacks_taken"), ("int", "ints_thrown")):
             avg = lg.get("team_" + off, 0.0) / lg["team_n"] if lg.get("team_n") else 0.0
