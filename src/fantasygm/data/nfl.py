@@ -148,6 +148,21 @@ TEAM_COLUMNS = [
 TEAM_ALIASES = {"LAR": "LA", "JAC": "JAX", "WSH": "WAS", "OAK": "LV", "SD": "LAC", "STL": "LA"}
 
 
+def only_league(scoring: dict[str, float]) -> dict[str, float]:
+    """A platform's full list of a league's rules, with every rule it doesn't list worth 0: ESPN and
+    Sleeper score only what's listed, so the standard values mustn't fill the gaps. Points-allowed tiers
+    are filled only when the league has none (its own tiers replace the standard ones). An empty list
+    (nothing came back) stays empty, so the standard scoring applies instead of zeros."""
+    if not scoring:
+        return {}
+    out = dict(scoring)
+    own_tiers = any(k.startswith("pts_allow_") for k in out)
+    for key in DEFAULT_SCORING:
+        if not (own_tiers and key.startswith("pts_allow_")):
+            out.setdefault(key, 0.0)
+    return out
+
+
 def league_scoring(scoring: dict[str, float] | None) -> dict[str, float]:
     """The league's scoring over the defaults, without counting 50+ yard field goals twice."""
     scoring = dict(scoring or {})

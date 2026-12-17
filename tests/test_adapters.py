@@ -303,7 +303,9 @@ def test_espn_scoring_is_only_the_leagues():
     assert sc["ff"] == 1 and sc["fgm_50_59"] == 5 and sc["fgm_60p"] == 6 and sc["fgmiss"] == -1
     # Rules the league doesn't have are worth nothing, not the standard values.
     assert sc["xpmiss"] == 0 and sc["fgm_50p"] == 0 and sc["sack"] == 0 and sc["rec"] == 0
-    assert not any(k.startswith("pts_allow_") for k in sc)  # no default tiers to mix with the league's
+    assert all(v == 0 for k, v in sc.items() if k.startswith("pts_allow_"))  # no tiers: not scored
+    tiers = espn_football_scoring([{"id": 89, "points": 5}, {"id": 125, "points": -5}])
+    assert sorted(k for k in tiers if k.startswith("pts_allow_")) == ["pts_allow_0", "pts_allow_46p"]  # no mix
     assert espn_scoring_notes(fmt) == []
     # Only interception-return TDs scored: other defensive TDs count for nothing.
     assert espn_football_scoring([{"id": 103, "points": 6}])["def_td"] == pytest.approx(6 * 0.55)

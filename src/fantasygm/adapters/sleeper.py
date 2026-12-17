@@ -207,7 +207,7 @@ class SleeperAdapter(PlatformAdapter):
     def load_league(self, league_id: str, sport: Sport, season: int | None = None) -> League:
         if sport is not Sport.FOOTBALL:
             raise NotImplementedError("Sleeper basketball leagues are points leagues, which aren't supported")
-        from fantasygm.data.nfl import NflProjections, unmodeled_rules
+        from fantasygm.data.nfl import NflProjections, only_league, unmodeled_rules
 
         raw = self.get(f"league/{league_id}")
         if raw is None:
@@ -268,7 +268,8 @@ class SleeperAdapter(PlatformAdapter):
         playoff_matchups, eliminated = parse_brackets(winners, losers, playoff_start, round_type)
         schedule += playoff_matchups
 
-        scoring = {k: float(v) for k, v in (raw.get("scoring_settings") or {}).items()}
+        # Sleeper lists every rule the league scores (unscored ones at 0, or not at all): nothing else counts.
+        scoring = only_league({k: float(v) for k, v in (raw.get("scoring_settings") or {}).items()})
         slots = parse_slots(raw.get("roster_positions") or [])
 
         # Projections for every player who could matter: rostered, plus anyone on an NFL team.

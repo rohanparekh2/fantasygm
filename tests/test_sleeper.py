@@ -329,3 +329,16 @@ def test_trade_deadline_week(monkeypatch, tmp_path):
 def test_no_trade_deadline(sleeper_league):
     league, _ = sleeper_league
     assert league.rules.trade_deadline_week is None and not league.rules.trades_closed(league.current_week)
+
+
+def test_sleeper_scoring_is_only_the_leagues():
+    from fantasygm.data.nfl import league_scoring, only_league
+
+    # A real Sleeper league (2018) lists no fgmiss: it doesn't score misses, so they're worth 0, not -1.
+    sc = league_scoring(only_league({"rec": 0.5, "pts_allow_0": 10, "pts_allow_35p": -4, "xpmiss": -1}))
+    assert sc["fgmiss"] == 0 and sc["xpmiss"] == -1 and sc["sack"] == 0
+    assert "pts_allow_7_13" not in sc  # the league's own tiers, no standard ones mixed in
+    # No tiers at all: points allowed isn't scored.
+    assert all(v == 0 for k, v in league_scoring(only_league({"rec": 1})).items() if k.startswith("pts_allow_"))
+    # Nothing came back: the standard scoring, not zeros.
+    assert league_scoring(only_league({}))["pass_td"] == 4

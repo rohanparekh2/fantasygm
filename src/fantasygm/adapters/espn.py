@@ -126,7 +126,7 @@ ESPN_SCORED_IDS = set(ESPN_FOOTBALL_SCORING) | {i for kinds in ESPN_KINDS.values
 def espn_football_scoring(scoring_format: list[dict]) -> dict[str, float]:
     """The league's scoring in fantasygm.data.nfl's keys, and only the league's: a rule it doesn't have is
     worth 0, never a standard value (ESPN lists every rule a league scores). Unmodeled rules are left out."""
-    from fantasygm.data.nfl import DEFAULT_SCORING
+    from fantasygm.data.nfl import only_league
 
     out: dict[str, float] = {}
     points = {int(item.get("id", -1)): float(item.get("points") or 0.0) for item in scoring_format}
@@ -136,10 +136,7 @@ def espn_football_scoring(scoring_format: list[dict]) -> dict[str, float]:
     for key, kinds in ESPN_KINDS.items():
         if any(points.get(i) for i in kinds):
             out[key] = out.get(key, 0.0) + sum(share * points.get(i, 0.0) for i, share in kinds.items())
-    for key in DEFAULT_SCORING:
-        if not key.startswith("pts_allow_"):  # the league's own tiers replace the default ones
-            out.setdefault(key, 0.0)
-    return out
+    return only_league(out)
 
 
 def espn_scoring_notes(scoring_format: list[dict], slots: Any = ()) -> list[str]:
