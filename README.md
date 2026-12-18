@@ -119,6 +119,8 @@ Things tried and left out because they didn't help in the backtest: shifting sna
 
 ESPN leagues blend the model 50/50 with ESPN's own projections. Each time the league loads, both projections are logged before kickoff (`.cache/projlog/`), and `fantasygm compare-projections` scores them once games are final. It reports each one's error and the blend weight that would have done best.
 
+**Injuries past this week.** The injury report covers one game, but a player who is Out or Doubtful now often misses the next one too. The model learns from past seasons how often a player with each status and practice line plays one, two and three team games later, and how much of his usual role he gets back, relative to a healthy player at the same position. A running back listed Out plays his next game about 30% of the time and his third game about 65%. In the 2024–2025 backtest (rates fit only on earlier seasons) this cut the error on the next game by 42% for players listed Out, 18% for anyone with a tag, and 2% overall, with teammates about the same (−0.8%).
+
 Scoring rules the model doesn't project, such as yardage bonuses, first downs or yards-allowed tiers, are read from the league and listed in the web app, so they aren't silently ignored.
 
 ### The NBA projection model
@@ -236,6 +238,8 @@ Every simulated trade (from the trade builder, the trade finder or the season pl
 ### Injury news
 
 While the web app is open it reloads your platform leagues every 30 minutes (`FANTASYGM_REFRESH_MINUTES`). nflverse's injury report and depth charts refresh on the same schedule. Each reload compares every player's status with the last load. Changes show up as injury news, with your team's first, and the page offers the updated odds.
+
+Official reports lag the news: a player can be Questionable on ESPN while beat reporters say he won't play. With a Groq key the app also searches the web (`data/news.py`, Groq's browser search on `openai/gpt-oss-20b`) for injured football players on rostered teams, yours first. It asks for whether he plays this week, whether his season is over, and when he is expected back, each with a dated source. A source counts only if its site came up in the search, and an answer without one is ignored. News can only lower a player's outlook (Questionable to Doubtful or Out, a later return week, the season over), never raise it above what the platform lists. Results are kept for 6 hours in `.fantasygm/news.json`, and the free tier is respected: 2 players per request, a minute between requests, at most 60 requests a day (`FANTASYGM_NEWS=off` turns it off). The player panel shows what was found, with links.
 
 ## Frontend development
 

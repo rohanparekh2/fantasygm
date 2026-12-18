@@ -10,12 +10,21 @@ from fantasygm.engine import (
 )
 from fantasygm.engine.faab import FaabBid, faab_bids
 from fantasygm.engine.luck import LuckReport
-from fantasygm.models import League, Player, ScoringType, Trade
+from fantasygm.models import League, Player, ScoringType, Sport, Trade
 from fantasygm.sports import SportModule
 
 
 def r(x: float, digits: int = 4) -> float:
     return round(float(x), digits)
+
+
+def _news(p: Player, league: League) -> dict | None:
+    """The injury news behind a player's status, when the app has looked it up (data/news.py)."""
+    from fantasygm.data import news
+
+    if p.sport is not Sport.FOOTBALL or not news.hurt(p) or not news.enabled():
+        return None
+    return news.desk().note(p, league.current_week)
 
 
 def player(p: Player, sport: SportModule, league: League) -> dict:
@@ -27,6 +36,7 @@ def player(p: Player, sport: SportModule, league: League) -> dict:
         "injury_status": p.injury_status,
         "out_until_week": p.out_until_week,
         "injured_slot": p.injured_slot,
+        "news": _news(p, league),
         "value": r(sport.player_value(p, league), 2),
         "stats": {k: r(v, 3) for k, v in sport.display_stats(p, league).items()},
     }

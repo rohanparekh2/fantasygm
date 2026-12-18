@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { api, type League } from "../api";
+import { api, type League, type PlayerNews } from "../api";
 import { useAsync } from "../hooks";
 import { ErrorCard, Loading } from "./common";
 
@@ -59,8 +59,10 @@ export function PlayerDrawer({ league, me, id, onClose, onTrade, onPickup, onAsk
               <div className="drawer-tiles">
                 <div className="drawer-tile"><b>{p.value.toFixed(1)}</b><span>player value</span></div>
                 <div className="drawer-tile"><b>{d.position}{d.position_rank}</b><span>of {d.position_count} {d.position}s</span></div>
-                <div className={`drawer-tile ${status ? "warn" : ""}`}><b className={(status ?? "").length > 7 ? "long" : undefined}>{status ?? "Healthy"}</b><span>{p.out_until_week ? `out until week ${p.out_until_week}` : "status"}</span></div>
+                <div className={`drawer-tile ${status ? "warn" : ""}`}><b className={(status ?? "").length > 7 ? "long" : undefined}>{status ?? "Healthy"}</b><span>{p.out_until_week ? (p.out_until_week >= 99 ? "out for the season" : `out until week ${p.out_until_week}`) : "status"}</span></div>
               </div>
+
+              {p.news && <NewsNote news={p.news} />}
 
               {stats.length > 0 && (
                 <div>
@@ -104,3 +106,29 @@ export function PlayerDrawer({ league, me, id, onClose, onTrade, onPickup, onAsk
 
 const formatStat = (k: string, v: number) =>
   k.includes("%") ? v.toFixed(3).replace(/^0/, "") : Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1);
+
+const PLAYS: Record<string, string> = {
+  yes: "Expected to play", likely: "Likely to play", uncertain: "Uncertain to play", unlikely: "Unlikely to play",
+  no: "Not expected to play", unknown: "No clear news",
+};
+
+/** What the news says, with its sources: the reason his status here may be worse than his platform's. */
+function NewsNote({ news }: { news: PlayerNews }) {
+  const headline = news.season_over ? "Season over" : news.back_week ? `Expected back week ${news.back_week}` : `${PLAYS[news.plays_this_week]} in week ${news.week}`;
+  const checked = new Date(news.checked_at * 1000);
+  return (
+    <section className="news-note" aria-label="Injury news">
+      <div className="news-head">
+        <span className="news-kicker">News</span>
+        <b>{headline}</b>
+      </div>
+      {news.summary && <p>{news.summary}</p>}
+      <ul className="news-sources">
+        {news.sources.map((s) => (
+          <li key={s.url}><a href={s.url} target="_blank" rel="noreferrer noopener">{s.title}</a>{s.date && <span> · {s.date}</span>}</li>
+        ))}
+      </ul>
+      <p className="news-foot">Found on the web {checked.toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" })}. It can only lower his outlook in the projections, never raise it.</p>
+    </section>
+  );
+}

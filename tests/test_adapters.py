@@ -311,3 +311,24 @@ def test_espn_scoring_is_only_the_leagues():
     assert espn_football_scoring([{"id": 103, "points": 6}])["def_td"] == pytest.approx(6 * 0.55)
     # A league scoring every defensive TD (id 94) gets those points on top.
     assert espn_football_scoring([{"id": 94, "points": 6}])["def_td"] == 6
+
+
+def test_availability_learns_the_next_games_too():
+    from fantasygm.data.nflavail import fit_availability
+
+    snaps, injuries = [], {}
+    for i in range(60):
+        pid = f"p{i}"
+        for w in range(1, 8):
+            missed = i < 40 and w in (4, 5)  # 40 of the 60 listed Out in week 4 also miss week 5
+            if w == 6 and i % 10 == 0:
+                missed = True
+            snaps.append({"season": 2024, "week": w, "player_id": pid, "team": "KC", "offense_pct": 0.0 if missed else 0.8,
+                          "played": not missed})
+        injuries[(2024, 4, pid)] = {"status": "Out", "practice": "DNP", "team": "KC", "position": "WR"}
+        injuries[(2024, 6, pid)] = {"status": "", "practice": "Full", "team": "KC", "position": "WR"}  # all play week 7
+    am = fit_availability(injuries, snaps, [2024])
+    out_next, out_later = am.chance_ahead("Out", "DNP", "WR", 1)[0], am.chance_ahead("Out", "DNP", "WR", 2)[0]
+    assert out_next < 0.6 < out_later  # most are back two games later
+    assert am.chance("Out", "DNP", "WR") == (0.0, 0.0)  # this week, Out is out
+    assert am.chance_ahead("", "Full", "WR", 1)[0] == pytest.approx(1.0)  # healthy: nothing extra

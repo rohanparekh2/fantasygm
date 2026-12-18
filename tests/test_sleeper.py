@@ -342,3 +342,39 @@ def test_sleeper_scoring_is_only_the_leagues():
     assert all(v == 0 for k, v in league_scoring(only_league({"rec": 1})).items() if k.startswith("pts_allow_"))
     # Nothing came back: the standard scoring, not zeros.
     assert league_scoring(only_league({}))["pass_td"] == 4
+
+
+def test_a_player_out_now_is_unlikely_next_game_too():
+    """Listed Out this week: his learned chance for the team's next game (relative to a healthy
+    player's) cuts his projection then, and his teammates get his share in the games he misses."""
+    n = fake_nfl()
+    n.games += [game(6, "KC", "BUF")]
+    n._availability.ahead = {1: {("*", "*", "*"): [900, 1000, 1000, 1000], ("", "*", "*"): [900, 1000, 1000, 1000],
+                                 ("Out", "*", "*"): [300, 1000, 900, 300]}}
+    wr1 = Player("sleeper:201", "WR One", Sport.FOOTBALL, ("WR",), "KC")
+    wr4 = Player("sleeper:204", "WR Four", Sport.FOOTBALL, ("WR",), "KC")
+    healthy = n.build([wr1, wr4], "sleeper", {"rec": 1.0}, current_week=4)
+    n.injuries[(SEASON, 4, "g-wr1")] = {"status": "Out", "practice": "DNP", "team": "KC", "position": "WR"}
+    hurt = n.build([wr1, wr4], "sleeper", {"rec": 1.0}, current_week=4)
+    # Week 6 is KC's next game (week 5 is a bye): about a third of a chance, as healthy players play 90%.
+    ratio = hurt.overrides[("sleeper:201", 6)]["FPTS"] / healthy.overrides[("sleeper:201", 6)]["FPTS"]
+    assert 0.2 < ratio < 0.45
+    assert hurt.overrides[("sleeper:204", 6)]["FPTS"] > healthy.overrides[("sleeper:204", 6)]["FPTS"]
+    # With the platform's return week, that wins: back in week 6, at full strength.
+    back = Player("sleeper:201", "WR One", Sport.FOOTBALL, ("WR",), "KC", out_until_week=6)
+    returning = n.build([back, wr4], "sleeper", {"rec": 1.0}, current_week=4)
+    assert returning.overrides[("sleeper:201", 6)]["FPTS"] == pytest.approx(healthy.overrides[("sleeper:201", 6)]["FPTS"])
+
+
+def test_midweek_report_takes_the_platforms_game_status():
+    """Wednesday's report has practice but no game status yet: the platform's tag fills it in."""
+    n = fake_nfl()
+    n._availability.cells[("Questionable", "DNP", "*")] = [100, 1000, 1000, 1000]
+    n._availability.cells[("", "DNP", "*")] = [900, 1000, 1000, 1000]
+    tagged = Player("sleeper:201", "WR One", Sport.FOOTBALL, ("WR",), "KC", injury_status="QUESTIONABLE")
+    wr4 = Player("sleeper:204", "WR Four", Sport.FOOTBALL, ("WR",), "KC")
+    n.injuries[(SEASON, 4, "g-wr1")] = {"status": "", "practice": "DNP", "team": "KC", "position": "WR"}
+    healthy = n.build([Player("sleeper:201", "WR One", Sport.FOOTBALL, ("WR",), "KC"), wr4], "sleeper", {"rec": 1.0},
+                      current_week=4)
+    proj = n.build([tagged, wr4], "sleeper", {"rec": 1.0}, current_week=4)
+    assert proj.overrides[("sleeper:201", 4)]["FPTS"] < 0.3 * healthy.overrides[("sleeper:201", 4)]["FPTS"]

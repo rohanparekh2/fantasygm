@@ -465,12 +465,14 @@ class ESPNAdapter(PlatformAdapter):
             ret = getattr(p, "expected_return_date", None)
             if out_until and ret and week_dates:
                 out_until = week_of(ret) or out_until
-            return Player(
+            from fantasygm.data import news
+
+            return news.adjust(Player(
                 id=f"espn:{p.playerId}", name=p.name, sport=sport,
                 positions=tuple(sorted(positions & BASE_POSITIONS[sport])),
                 pro_team=p.proTeam, injury_status=status, out_until_week=out_until,
                 injured_slot=in_injured_slot(slot),
-            )
+            ), current_week)
 
         teams, records, my_team = [], {}, None
         for t in lg.teams:
@@ -518,6 +520,11 @@ class ESPNAdapter(PlatformAdapter):
                 log.warning("Couldn't read the league's scoring rules: %s", e)
             players = [p for t in lg.teams for p in t.roster] + list(espn_free_agents)
             self._football = self._football_projections(players, current_week, int(lg.finalScoringPeriod))
+            # ESPN's own number doesn't know a player is ruled out (by the news): don't let it count.
+            from fantasygm.data.nflavail import platform_status
+            for pl in [*league.all_players]:
+                if platform_status(pl.injury_status) == "Out" and pl.available(current_week):
+                    self._football.overrides[(pl.id, current_week)] = {"FPTS": 0.0}
             if self.projection_source != "espn":
                 espn_only = self._football
                 self._football = self._with_model(self._football, league, lg)

@@ -573,7 +573,9 @@ class NflProjections:
         charts for who's on each team. This week, a player on the official injury report (or with
         a Questionable/Doubtful platform tag before it's out) gets his designation's learned chance
         of playing; his projection and his teammates' blend the games with and without him.
-        A player out for a week has his share spread to his teammates that week.
+        A player out for a week has his share spread to his teammates that week. In later weeks he
+        gets the learned chance of playing that many games after being listed so (Out this week:
+        about a third for the next game), unless the platform gives his return week.
         """
         from fantasygm.data.nflavail import platform_status
         from fantasygm.data.nflmodel import NflModel, project_week, week_games
@@ -591,8 +593,14 @@ class NflProjections:
         report = {g: e for (s, w, g), e in self.injuries.items() if s == self.season and w == week}
         for g, p in known.items():  # platform tags fill in before the official report is out
             status = platform_status(p.injury_status)
-            if g not in report and status and p.available(week):
+            if not status or not p.available(week):
+                continue
+            if g not in report:
                 report[g] = {"status": status, "practice": "", "position": (p.positions or ("",))[0]}
+            elif not report[g]["status"] and report[g]["practice"] in ("DNP", "Limited"):
+                # Midweek: practice so far, the game status comes Friday. (A full practice with no
+                # status reads as cleared: the report wins over an older platform tag.)
+                report[g] = {**report[g], "status": status}
         am = self.availability()
         chances = {}
         for g, e in report.items():
@@ -602,6 +610,32 @@ class NflProjections:
                 chances[g] = am.chance(e["status"], e["practice"], e["position"])
             elif e["status"] == "Doubtful":
                 chances[g] = (0.0, 0.0)
+
+        team_weeks: dict[str, set[int]] = defaultdict(set)
+        for gm in self.games:
+            if gm["season"] == self.season:
+                team_weeks[gm["home_team"]].add(gm["week"])
+                team_weeks[gm["away_team"]].add(gm["week"])
+
+        def chances_in(w: int) -> dict[str, tuple[float, float]] | None:
+            """Injured players' chances in week `w`: this week's designations, or for a later week
+            the chance of playing that many of his team's games after this report."""
+            if w == week:
+                return {g: c for g, c in chances.items() if c[0] > 0} or None
+            if am is None:
+                return None
+            out = {}
+            for g, e in report.items():
+                p = known.get(g)
+                if p is not None and p.out_until_week:  # the platform's return week says more
+                    continue
+                weeks = team_weeks.get(team_of.get(g, ""), set())
+                if w not in weeks:
+                    continue
+                c = am.chance_ahead(e["status"], e["practice"], e["position"], sum(1 for x in weeks if week < x <= w))
+                if c[0] < 0.999:
+                    out[g] = c
+            return out or None
 
         def available(w: int) -> Callable[[str], bool | None]:
             """Platform status for players it reports on (depth charts still list injured
@@ -627,7 +661,7 @@ class NflProjections:
             by_week[w] = project_week(
                 state, week_games(self.games, self.season, w), available(w), team_of,
                 self.starting_qbs if w <= week + 1 else None,
-                chances={g: c for g, c in chances.items() if c[0] > 0} if w == week else None,
+                chances=chances_in(w),
             )
 
         weekly: dict[str, StatLine] = {}

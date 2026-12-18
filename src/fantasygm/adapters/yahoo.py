@@ -295,8 +295,10 @@ def parse_players(raw: dict) -> list[dict]:
 
 
 def to_player(entry: dict, sport: Sport, current_week: int) -> Player:
+    from fantasygm.data import news
+
     positions = [SLOT_NAMES[sport].get(p, p) for p in entry.get("eligible_positions", [])]
-    return Player(
+    return news.adjust(Player(
         id=f"yahoo:{entry['player_id']}",
         name=entry["name"],
         sport=sport,
@@ -305,7 +307,7 @@ def to_player(entry: dict, sport: Sport, current_week: int) -> Player:
         injury_status=entry.get("status") or None,
         out_until_week=out_until_week(entry.get("status"), entry.get("selected_position"), current_week),
         injured_slot=in_injured_slot(entry.get("selected_position")),
-    )
+    ), current_week)
 
 
 # --- Adapter ---

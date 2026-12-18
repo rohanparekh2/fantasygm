@@ -129,6 +129,16 @@ export interface AskResult {
   error?: string; // no credentials, the API refused, ...
 }
 
+export interface PlayerNews {
+  plays_this_week: "yes" | "likely" | "uncertain" | "unlikely" | "no" | "unknown";
+  season_over: boolean;
+  back_week: number | null;
+  summary: string;
+  sources: { title: string; url: string; date: string }[];
+  checked_at: number;
+  week: number;
+}
+
 export interface Player {
   id: string;
   name: string;
@@ -138,6 +148,8 @@ export interface Player {
   out_until_week: number | null;
   /** In an IR slot: can't be dropped for a pickup. */
   injured_slot: boolean;
+  /** Injury news the app found on the web (football), behind his status. */
+  news?: PlayerNews | null;
   value: number;
   stats: Record<string, number>;
 }

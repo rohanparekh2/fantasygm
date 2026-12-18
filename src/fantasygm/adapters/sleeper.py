@@ -62,12 +62,14 @@ def to_player(sleeper_id: str, info: dict | None, current_week: int, slot: str |
     if info.get("position") == "DEF":
         name = f"{info.get('first_name', sleeper_id)} {info.get('last_name', '')} D/ST".replace("  ", " ")
     status = info.get("injury_status")
-    return Player(
+    from fantasygm.data import news
+
+    return news.adjust(Player(
         id=player_id(sleeper_id), name=name or sleeper_id, sport=Sport.FOOTBALL,
         positions=tuple(sorted({"DST" if p == "DEF" else p for p in positions})),
         pro_team=info.get("team"), injury_status=status,
         out_until_week=out_until_week(status, slot, current_week), injured_slot=in_injured_slot(slot),
-    )
+    ), current_week)
 
 
 def pair_matchups(entries: list[dict], week: int, kind: str = "regular") -> list[Matchup]:

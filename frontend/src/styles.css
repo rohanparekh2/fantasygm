@@ -945,3 +945,15 @@ button, select, input { font: inherit; color: inherit; }
   .account-card { padding: 22px 18px; }
   .sb-stats .live-dot { font-size: 0; gap: 0; } /* just the dot: "Live" ran into the next label */
 }
+
+/* --- Injury news (player panel) --- */
+.news-note { border: 1px solid rgba(251, 191, 36, 0.28); background: var(--warn-bg); border-radius: 12px; padding: 12px 14px;
+  display: flex; flex-direction: column; gap: 6px; }
+.news-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.news-kicker { font-size: 0.68rem; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase; color: var(--warn-ink); }
+.news-head b { color: var(--ink); font-size: 0.95rem; }
+.news-note p { margin: 0; font-size: 0.86rem; color: var(--ink-2); }
+.news-sources { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; font-size: 0.82rem; }
+.news-sources a { color: var(--warn-ink); text-decoration: underline; text-underline-offset: 2px; }
+.news-sources span { color: var(--ink-3); }
+.news-note .news-foot { font-size: 0.74rem; color: var(--ink-3); }

@@ -122,6 +122,8 @@ def create_app(store: Store | None = None) -> FastAPI:
         store = Store()
         # Reload open platform leagues in the background so injury news shows up on its own.
         store.start_auto_refresh(float(os.getenv("FANTASYGM_REFRESH_MINUTES", "30")))
+        # Injury news from the web for injured rostered players (data/news.py; FANTASYGM_NEWS=off to stop).
+        store.start_news_checks()
     app.state.store = store
     accounts = store.accounts
     accounts.prune_sessions()

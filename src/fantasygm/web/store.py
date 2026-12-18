@@ -311,6 +311,49 @@ class Store:
         if minutes > 0:
             threading.Thread(target=loop, name="fantasygm-refresh", daemon=True).start()
 
+    def check_news(self) -> int:
+        """Look up injury news for the injured players on open football leagues' rosters (your own
+        team's first), a few at a time, and reload a league whose players' outlook changed.
+        Returns how many players were looked up."""
+        from fantasygm.data import news
+
+        if not news.enabled():
+            return 0
+        looked = 0
+        for (owner, key), ll in list(self.leagues.items()):
+            league = ll.league
+            if ll.source.demo or league.sport is not Sport.FOOTBALL:
+                continue
+            teams = sorted(league.teams, key=lambda t: t.id != league.my_team_id)
+            due = news.desk().due([p for t in teams for p in t.roster], league.current_week)[:news.BATCH * 2]
+            if not due:
+                continue
+            looked += len(due)
+            if news.desk().check(due, league.current_week, league.season):
+                try:
+                    self.get(key, refresh=True, user_id=owner)
+                except Exception as e:  # keep serving the last good copy
+                    log.warning("Reloading %s after injury news failed: %s", key, e)
+        return looked
+
+    def start_news_checks(self, minutes: float = 5) -> None:
+        """check_news now and then: each player is looked up at most every news.FRESH_HOURS."""
+        from fantasygm.data import news
+
+        if minutes <= 0 or not news.enabled():
+            return
+
+        def loop() -> None:
+            time.sleep(30)  # let the first league load
+            while True:
+                try:
+                    self.check_news()
+                except Exception as e:
+                    log.warning("Injury news check failed: %s", e)
+                time.sleep(minutes * 60)
+
+        threading.Thread(target=loop, name="fantasygm-news", daemon=True).start()
+
     def start_job(self, work: Callable[[Job], Any], chat: bool = False, owner: int | None = None) -> Job:
         job = Job(secrets.token_urlsafe(12), owner=owner)
         self.jobs[job.id] = job
