@@ -11,11 +11,12 @@ from html import escape
 
 W, H = 1200, 630
 FONT = "system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
-INK, INK_2, INK_3 = "#191919", "#5f6368", "#8a8f96"
-HAIRLINE, SURFACE_2 = "#e7e7e7", "#f2f4f7"
-ACCENT, BEFORE = "#257de0", "#b8bcc2"
-GOOD, BAD = "#006c10", "#c62f30"
-GOOD_WASH, BAD_WASH = "#e6f6e9", "#fbe9e9"
+# The app's dark look, so a shared card reads as the same brand: volt is the one accent.
+PAGE, SURFACE_2 = "#131821", "#1b212c"
+INK, INK_2, INK_3 = "#f2f5f9", "#a3adbb", "#6f7a8a"
+HAIRLINE, ACCENT, ON_ACCENT, BEFORE = "#2a3342", "#c6f432", "#0a0d12", "#4a5568"
+GOOD, BAD = "#4ade80", "#f87171"
+GOOD_WASH, BAD_WASH = "#16301f", "#3a1d20"
 PLAYOFF_WEIGHT = 0.25  # the same ranking as trade suggestions (engine/search.py)
 EVEN = 0.005  # a side whose score moves less than this comes out even
 MAX_PLAYERS = 3  # per side; the rest are "+N more"
@@ -37,6 +38,10 @@ def headline(result: dict) -> tuple[str, str]:
         return "A wash", INK
     winner = me if mine > theirs else partner
     return f"{winner} wins this trade", GOOD if winner == me else BAD
+
+
+WORDMARK = (f'<text x="102" y="60" font-size="25" font-weight="800" fill="{INK}" letter-spacing="0.5">'
+            f'FANTASY<tspan fill="{ACCENT}">GM</tspan></text>')
 
 
 def _text(x: float, y: float, s: str, size: int, fill: str = INK, weight: int = 400, anchor: str = "start",
@@ -126,12 +131,12 @@ def trade_card_svg(result: dict, context: dict) -> str:
     parts: list[str] = []
 
     # Header: the app's mark and name, and the league.
-    parts.append(f'<rect width="{W}" height="{H}" fill="#ffffff"/>')
+    parts.append(f'<rect width="{W}" height="{H}" fill="{PAGE}"/>')
     parts.append(f'<rect width="{W}" height="6" fill="{ACCENT}"/>')
     parts.append(f'<rect x="56" y="34" width="34" height="34" rx="9" fill="{ACCENT}"/>')
-    parts.append('<g transform="translate(56 34) scale(1.0625)"><path d="M9 12h12l-3-3M23 20H11l3 3" stroke="#fff" '
+    parts.append(f'<g transform="translate(56 34) scale(1.0625)"><path d="M9 12h12l-3-3M23 20H11l3 3" stroke="{ON_ACCENT}" '
                  'stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></g>')
-    parts.append(_text(102, 59, "fantasygm", 24, INK, 750))
+    parts.append(WORDMARK)
     where = " · ".join(s for s in (context.get("league_name"), f"Week {context['week']}" if context.get("week") else None)
                        if s)
     parts.append(_text(W - 56, 59, fit(where, 640, 18), 18, INK_2, 500, "end"))
@@ -193,11 +198,11 @@ def recap_card_svg(recap: dict, context: dict) -> str:
     score = (f"{recap['score']:.1f}–{recap['opponent_score']:.1f}" if points
              else f"{_num(recap['score'])}–{_num(recap['opponent_score'])}")
     tone = GOOD if won else BAD if recap["result"] == "loss" else INK
-    parts: list[str] = [f'<rect width="{W}" height="{H}" fill="#ffffff"/>', f'<rect width="{W}" height="6" fill="{ACCENT}"/>',
+    parts: list[str] = [f'<rect width="{W}" height="{H}" fill="{PAGE}"/>', f'<rect width="{W}" height="6" fill="{ACCENT}"/>',
                         f'<rect x="56" y="34" width="34" height="34" rx="9" fill="{ACCENT}"/>',
-                        '<g transform="translate(56 34) scale(1.0625)"><path d="M9 12h12l-3-3M23 20H11l3 3" stroke="#fff" '
+                        f'<g transform="translate(56 34) scale(1.0625)"><path d="M9 12h12l-3-3M23 20H11l3 3" stroke="{ON_ACCENT}" '
                         'stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></g>',
-                        _text(102, 59, "fantasygm", 24, INK, 750),
+                        WORDMARK,
                         _text(W - 56, 59, fit(f"{context.get('league_name') or ''} · Week {recap['week']} recap", 640, 18),
                               18, INK_2, 500, "end")]
     parts.append(_text(56, 140, fit(f"{me} {verb} {them}", W - 112, 44), 44, tone, 800))

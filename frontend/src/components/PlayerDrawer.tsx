@@ -59,7 +59,7 @@ export function PlayerDrawer({ league, me, id, onClose, onTrade, onPickup, onAsk
               <div className="drawer-tiles">
                 <div className="drawer-tile"><b>{p.value.toFixed(1)}</b><span>player value</span></div>
                 <div className="drawer-tile"><b>{d.position}{d.position_rank}</b><span>of {d.position_count} {d.position}s</span></div>
-                <div className={`drawer-tile ${status ? "warn" : ""}`}><b>{status ?? "Healthy"}</b><span>{p.out_until_week ? `out until week ${p.out_until_week}` : "status"}</span></div>
+                <div className={`drawer-tile ${status ? "warn" : ""}`}><b className={(status ?? "").length > 7 ? "long" : undefined}>{status ?? "Healthy"}</b><span>{p.out_until_week ? `out until week ${p.out_until_week}` : "status"}</span></div>
               </div>
 
               {stats.length > 0 && (
