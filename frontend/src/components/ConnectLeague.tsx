@@ -301,7 +301,7 @@ export function ConnectLeague({ sources, onConnected, onRemove, onCancel }: Prop
                           placeholder="{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}" />
                       </label>
                     </div>
-                    <p className="hint">Saved only on this computer, in <code>.fantasygm/connections.json</code>.</p>
+                    <p className="hint">Saved encrypted in your account. Only you can see this league.</p>
                   </>
                 ) : (
                   <p className="hint">Public leagues can be read with just the link. If loading fails, switch to Private and add the cookies.</p>
@@ -356,7 +356,7 @@ export function ConnectLeague({ sources, onConnected, onRemove, onCancel }: Prop
             <h2 className="aside-title">Good to know</h2>
             <ul className="facts">
               <li><b>Read-only.</b> Nothing in your league is changed.</li>
-              <li><b>Stays on this computer.</b> Logins and cookies are saved locally, never sent anywhere but the platform.</li>
+              <li><b>Yours alone.</b> Logins and cookies are saved encrypted in your account and only ever sent to the platform itself.</li>
               <li><b>Always current.</b> Rosters, scores and injuries reload from the platform automatically.</li>
             </ul>
           </section>

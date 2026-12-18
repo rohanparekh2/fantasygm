@@ -906,3 +906,42 @@ button, select, input { font: inherit; color: inherit; }
 .picker select option, .field select option { background: var(--surface-2); color: var(--ink); }
 /* A long status ("Questionable") gets a smaller face instead of being cut off. */
 .drawer-tile b.long { font-size: 0.86rem; letter-spacing: 0; line-height: 1.95; }
+
+/* --- Accounts --- */
+/* The tabs keep their size; the league and team pickers give up width first (ellipsis), so a
+   Sign in button never pushes them over the tabs. */
+.tabs { flex: 0 0 auto; }
+.topbar-actions { flex: 1 1 auto; min-width: 0; justify-content: flex-end; }
+.topbar-actions .switcher { flex: 0 1 210px; min-width: 96px; }
+.btn.sign-in-btn { background: transparent; border-color: var(--chrome-line); color: var(--chrome-ink); font-weight: 700; }
+.btn.sign-in-btn:hover:not(:disabled) { background: var(--chrome-3); }
+.menu-label { padding: 8px 12px 10px; margin-bottom: 4px; border-bottom: 1px solid var(--hairline); font-size: 0.8rem; color: var(--ink-3);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-label b { color: var(--ink); font-weight: 650; }
+.account-page { display: flex; justify-content: center; padding: 24px 0 8px; }
+.account-card { width: 100%; max-width: 440px; display: flex; flex-direction: column; gap: 14px; padding: 28px; }
+.account-card h1 { font-family: var(--display); font-size: 2rem; line-height: 1.05; text-transform: uppercase; overflow-wrap: anywhere; }
+.account-card .kicker { margin-bottom: -6px; }
+.account-card > p { margin: 0; }
+.account-card h1.account-email { font-family: inherit; text-transform: none; font-size: 1.35rem; font-weight: 750; }
+.segmented.account-switch { display: grid; grid-template-columns: 1fr 1fr; border-radius: 999px; padding: 4px; }
+.segmented.account-switch button { border-radius: 999px; padding: 8px; font-weight: 650; }
+.segmented.account-switch button.on { background: var(--volt); color: var(--on-accent); }
+.account-card .field input { background: var(--surface-2); }
+.account-submit { width: 100%; justify-content: center; padding: 11px; font-size: 0.95rem; }
+.form-error { margin: 0; padding: 9px 12px; border-radius: 8px; background: rgba(248, 113, 113, 0.1); color: var(--bad); font-size: 0.86rem; }
+.account-promises { list-style: none; margin: 4px 0 0; padding: 14px 0 0; border-top: 1px solid var(--hairline); display: flex; flex-direction: column; gap: 6px;
+  font-size: 0.82rem; color: var(--ink-2); }
+.account-promises li { display: flex; gap: 8px; }
+.account-promises li::before { content: "✓"; color: var(--volt); font-weight: 800; }
+.account-back { align-self: center; color: var(--ink-2); }
+.account-section { display: flex; flex-direction: column; gap: 12px; padding-top: 16px; border-top: 1px solid var(--hairline); }
+.account-section h2 { font-size: 1rem; }
+.account-section .btn { align-self: flex-start; }
+.btn.danger { background: rgba(248, 113, 113, 0.12); border-color: rgba(248, 113, 113, 0.35); color: var(--bad); }
+.btn.danger:hover:not(:disabled) { background: rgba(248, 113, 113, 0.2); }
+@media (max-width: 760px) {
+  .btn.sign-in-btn { display: none; } /* it's in the ⋯ menu; the top bar stays two rows */
+  .account-card { padding: 22px 18px; }
+  .sb-stats .live-dot { font-size: 0; gap: 0; } /* just the dot: "Live" ran into the next label */
+}

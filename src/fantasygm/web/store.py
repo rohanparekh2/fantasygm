@@ -1,20 +1,21 @@
 """In-memory state for the web app: loaded leagues, cached baseline simulations, background jobs.
 
-One process serves one user, so this keeps everything in memory. Each league
-has a lock: the sport modules cache values as they go, so work on one league
-runs one request at a time.
+Demo leagues are everyone's; a league connected in the app belongs to the account that saved it
+(web.accounts), and each account gets its own loaded copy, read with its own login. Each league
+has a lock: the sport modules cache values as they go, so work on one league runs one request at
+a time.
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import secrets
 import threading
 import time
-import uuid
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from fantasygm.config import Settings, load_settings
@@ -24,6 +25,7 @@ from fantasygm.models import League, Platform, Player, Sport
 from fantasygm.sports import SportModule
 
 Builder = Callable[[bool], tuple[League, SportModule]]  # refresh -> (league, sport)
+INSTALL_OWNER = 1  # the first account made on this install
 
 log = logging.getLogger(__name__)
 MAX_UPDATES = 50
@@ -80,6 +82,7 @@ class Source:
     demo: bool
     build: Builder
     connection: Any = None  # a web.connections.Connection, for leagues connected in the app
+    owner: int | None = None  # the account it belongs to; None: everyone's (the demo leagues)
 
 
 @dataclass
@@ -142,6 +145,7 @@ class Job:
     result: Any = None
     error: str | None = None
     started_at: float = field(default_factory=time.time)
+    owner: int | None = None  # the account that started it: only it can read the result
 
 
 def default_sources(settings: Settings | None = None) -> list[Source]:
@@ -158,10 +162,11 @@ def default_sources(settings: Settings | None = None) -> list[Source]:
     for platform in names:
         for sport in (Sport.BASKETBALL, Sport.FOOTBALL):
             if settings.league_id(platform, sport):
+                # Leagues set in .env are the install's own: they show for its first account only.
                 sources.append(Source(
                     f"{platform.value}-{sport.value}",
                     f"My {names[platform]} {sport.value} league",
-                    sport, platform, False, _platform_builder(platform, sport, settings),
+                    sport, platform, False, _platform_builder(platform, sport, settings), owner=INSTALL_OWNER,
                 ))
     return sources
 
@@ -174,27 +179,28 @@ def _platform_builder(platform: Platform, sport: Sport, settings: Settings, leag
     return build
 
 
-def connection_source(c, settings: Settings) -> Source:
-    """A league connected in the app, read with its own credentials."""
-    return Source(c.key, c.name(), c.sport, c.platform, False,
-                  _platform_builder(c.platform, c.sport, c.settings(settings), c.league_id), connection=c)
-
-
 class Store:
     def __init__(self, sources: list[Source] | None = None, settings: Settings | None = None,
-                 connections_path: Path | None = None):
+                 accounts=None, legacy_path: Path | None = None):
+        """With no `sources`, the demo leagues and any in .env, accounts in .fantasygm, and the old
+        plain-text connections file moved into the first account made. With `sources` (tests),
+        accounts live in memory unless given."""
         from fantasygm.web import connections
+        from fantasygm.web.accounts import Accounts
+        from fantasygm.web.vault import Vault, load_key
 
         self.settings = settings or load_settings()
         self.sources = {s.key: s for s in (sources if sources is not None else default_sources(self.settings))}
-        # Leagues connected in the app; with explicit sources (tests), only when a path is given too.
-        self.connections_path = connections_path or (connections.PATH if sources is None else None)
-        if self.connections_path is not None:
-            for c in connections.load(self.connections_path):
-                self.sources.setdefault(c.key, connection_source(c, self.settings))
-        self.leagues: dict[str, LoadedLeague] = {}
+        if accounts is None:
+            accounts = (Accounts(Vault(load_key())) if sources is None
+                        else Accounts(Vault(secrets.token_bytes(32)), ":memory:"))
+        self.accounts = accounts
+        self.legacy_path = legacy_path or (connections.PATH if sources is None else None)
+        self._user_sources: dict[int, dict[str, Source]] = {}
+        self.leagues: dict[tuple[int | None, str], LoadedLeague] = {}
         self.jobs: dict[str, Job] = {}
-        self._load_locks: dict[str, threading.Lock] = {k: threading.Lock() for k in self.sources}
+        self._lock = threading.Lock()
+        self._load_locks: dict[tuple[int | None, str], threading.Lock] = {}
         self._executor = ThreadPoolExecutor(max_workers=2)
         # Chat questions get their own workers, so they never wait behind a long trade search.
         self._chat_executor = ThreadPoolExecutor(max_workers=2)
@@ -202,68 +208,111 @@ class Store:
 
     def save_card(self, result: dict, context: dict) -> str:
         """Keep a trade result for its shareable card; returns the card's id. Only the last MAX_CARDS stay."""
-        card_id = uuid.uuid4().hex[:12]
+        card_id = secrets.token_urlsafe(12)
         self.cards[card_id] = (result, context)
         while len(self.cards) > MAX_CARDS:
             self.cards.pop(next(iter(self.cards)))
         return card_id
 
-    def connect(self, c) -> Source:
-        """Add a league connected in the app (replacing one with the same key) and save it."""
-        source = connection_source(c, self.settings)
-        self.sources[source.key] = source
-        self._load_locks.setdefault(source.key, threading.Lock())
-        self.leagues.pop(source.key, None)
-        self._save_connections()
+    # --- Whose leagues ---
+
+    def _connection_source(self, c, user_id: int) -> Source:
+        """A league saved in an account, read with that account's login only: never the install's
+        own .env cookies or Yahoo file, and cached on disk apart from other accounts' copies."""
+        base = replace(self.settings, espn_s2=None, espn_swid=None, sleeper_username=None,
+                       cache_tag=f"u{user_id}", yahoo_tokens=self.accounts.yahoo_tokens(user_id))
+        return Source(c.key, c.name(), c.sport, c.platform, False,
+                      _platform_builder(c.platform, c.sport, c.settings(base), c.league_id), connection=c, owner=user_id)
+
+    def user_sources(self, user_id: int | None) -> dict[str, Source]:
+        if user_id is None:
+            return {}
+        with self._lock:
+            if user_id not in self._user_sources:
+                self._user_sources[user_id] = {
+                    c.key: self._connection_source(c, user_id) for c in self.accounts.leagues(user_id)}
+            return self._user_sources[user_id]
+
+    def visible(self, user_id: int | None) -> list[Source]:
+        """The leagues this account (None: someone not signed in) can open: theirs, then the demos."""
+        install = [s for s in self.sources.values() if s.owner is None or s.owner == user_id]
+        own = list(self.user_sources(user_id).values())
+        return [s for s in install if not s.demo] + own + [s for s in install if s.demo]
+
+    def source(self, key: str, user_id: int | None = None) -> Source:
+        found = self.user_sources(user_id).get(key) or self.sources.get(key)
+        if found is None or (found.owner is not None and found.owner != user_id):
+            raise KeyError(key)
+        return found
+
+    def connect(self, user_id: int, c) -> Source:
+        """Save a league to the account (replacing one with the same key)."""
+        self.accounts.save_league(user_id, c)
+        source = self._connection_source(c, user_id)
+        self.user_sources(user_id)[source.key] = source
+        self.leagues.pop((user_id, source.key), None)
         return source
 
-    def disconnect(self, key: str) -> None:
-        source = self.sources.get(key)
-        if source is None or source.connection is None:
+    def disconnect(self, user_id: int, key: str) -> None:
+        if not self.accounts.remove_league(user_id, key):
             raise KeyError(key)
-        del self.sources[key]
-        self.leagues.pop(key, None)
-        self._save_connections()
+        self.user_sources(user_id).pop(key, None)
+        self.leagues.pop((user_id, key), None)
 
-    def _save_connections(self) -> None:
-        from fantasygm.web import connections
+    def forget_user(self, user_id: int) -> None:
+        """Drop a deleted account's leagues from memory."""
+        with self._lock:
+            self._user_sources.pop(user_id, None)
+        for slot in [k for k in self.leagues if k[0] == user_id]:
+            self.leagues.pop(slot, None)
 
-        if self.connections_path is not None:
-            connections.save([s.connection for s in self.sources.values() if s.connection is not None],
-                             self.connections_path)
+    def move_in_legacy(self, user_id: int) -> int:
+        """The first account made takes the leagues saved before accounts existed (sealed, and the
+        plain-text file deleted). Returns how many moved."""
+        if self.legacy_path is None or self.accounts.count() != 1:
+            return 0
+        moved = self.accounts.import_legacy(user_id, self.legacy_path)
+        with self._lock:
+            self._user_sources.pop(user_id, None)
+        return moved
 
-    def get(self, key: str, refresh: bool = False) -> LoadedLeague:
-        source = self.sources.get(key)
-        if source is None:
-            raise KeyError(key)
-        with self._load_locks[key]:
-            if refresh or key not in self.leagues:
+    def loaded(self, key: str, user_id: int | None = None) -> bool:
+        return (self.source(key, user_id).owner, key) in self.leagues
+
+    def get(self, key: str, refresh: bool = False, user_id: int | None = None) -> LoadedLeague:
+        """The league as this account sees it: KeyError for one that isn't theirs (or doesn't exist)."""
+        source = self.source(key, user_id)
+        slot = (source.owner, key)
+        with self._lock:
+            gate = self._load_locks.setdefault(slot, threading.Lock())
+        with gate:
+            if refresh or slot not in self.leagues:
                 league, sport = source.build(refresh)
-                old = self.leagues.get(key)
+                old = self.leagues.get(slot)
                 updates = []
                 if old is not None:
                     updates = (player_updates(old.league, league) + old.updates)[:MAX_UPDATES]
-                self.leagues[key] = LoadedLeague(source, league, sport, updates=updates)
-            return self.leagues[key]
+                self.leagues[slot] = LoadedLeague(source, league, sport, updates=updates)
+            return self.leagues[slot]
 
     def start_auto_refresh(self, minutes: float) -> None:
         """Reload every open platform league every `minutes`, so injury news and live scores show up."""
         def loop() -> None:
             while True:
                 time.sleep(minutes * 60)
-                for key in list(self.leagues):
-                    if self.sources[key].demo:
+                for (owner, key), ll in list(self.leagues.items()):
+                    if ll.source.demo:
                         continue
                     try:
-                        self.get(key, refresh=True)
+                        self.get(key, refresh=True, user_id=owner)
                     except Exception as e:  # keep serving the last good copy
                         log.warning("Auto-refresh of %s failed: %s", key, e)
 
         if minutes > 0:
             threading.Thread(target=loop, name="fantasygm-refresh", daemon=True).start()
 
-    def start_job(self, work: Callable[[Job], Any], chat: bool = False) -> Job:
-        job = Job(uuid.uuid4().hex[:12])
+    def start_job(self, work: Callable[[Job], Any], chat: bool = False, owner: int | None = None) -> Job:
+        job = Job(secrets.token_urlsafe(12), owner=owner)
         self.jobs[job.id] = job
         self._prune_jobs()
 

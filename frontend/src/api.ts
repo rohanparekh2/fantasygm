@@ -445,11 +445,20 @@ export interface YahooAuth {
 export class ApiError extends Error {
   status: number;
   login: { platform: string; url: string } | null;
-  constructor(status: number, message: string, login: ApiError["login"] = null) {
+  /** The server wants a fantasygm account first (signed out, or the session ended). */
+  account: boolean;
+  constructor(status: number, message: string, login: ApiError["login"] = null, account = false) {
     super(message);
     this.status = status;
     this.login = login;
+    this.account = account;
   }
+}
+
+export interface Account {
+  user: { email: string } | null;
+  /** New accounts can be made here (FANTASYGM_SIGNUPS). */
+  signups: boolean;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -460,14 +469,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     let detail = res.statusText;
     let login = null;
+    let account = false;
     try {
       const body = await res.json();
       detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail);
       login = body.login ?? null;
+      account = body.account === true;
     } catch {
       /* not JSON */
     }
-    throw new ApiError(res.status, detail, login);
+    throw new ApiError(res.status, detail, login, account);
   }
   return res.json() as Promise<T>;
 }
@@ -475,6 +486,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 const post = <T,>(path: string, body: unknown) => request<T>(path, { method: "POST", body: JSON.stringify(body) });
 
 export const api = {
+  account: () => request<Account>("/account"),
+  signup: (email: string, password: string) =>
+    post<{ user: { email: string }; moved: number }>("/account/signup", { email, password }),
+  login: (email: string, password: string) => post<{ user: { email: string } }>("/account/login", { email, password }),
+  logout: () => post<{ ok: boolean }>("/account/logout", {}),
+  changePassword: (password: string, new_password: string) =>
+    post<{ ok: boolean }>("/account/password", { password, new_password }),
+  deleteAccount: (password: string) => post<{ ok: boolean }>("/account/delete", { password }),
   sources: () => request<Source[]>("/sources"),
   league: (key: string, refresh = false) => request<League>(`/leagues/${key}${refresh ? "?refresh=true" : ""}`),
   outlook: (key: string) => request<Outlook>(`/leagues/${key}/outlook`),

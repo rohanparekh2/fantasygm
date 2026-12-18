@@ -3,6 +3,9 @@
 Run with `fantasygm serve`. Simulation endpoints are plain `def`s, so FastAPI
 runs them in its thread pool; the trade search runs as a background job the
 page polls for progress.
+
+Anyone can open the demo leagues. Connecting a league takes an account (web.accounts): a session
+cookie says who's asking, and every league endpoint answers only for leagues that account can see.
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ from fantasygm.engine.week import no_matchup_reason, week_odds
 from fantasygm.loader import current_season
 from fantasygm.models import Platform, ScoringType, Sport, Trade
 from fantasygm.web import cards, connections, history
+from fantasygm.web.accounts import AccountError, User
 from fantasygm.web import serialize
 from fantasygm.web.assistant import Assistant, AssistantError, status as assistant_status_info
 from fantasygm.web.store import Job, LoadedLeague, Store
@@ -90,7 +94,26 @@ class ConnectRequest(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    code: str = Field(min_length=1)
+    code: str = Field(min_length=1, max_length=200)
+
+
+class AccountRequest(BaseModel):
+    email: str = Field(min_length=1, max_length=254)
+    password: str = Field(min_length=1, max_length=200)
+
+
+class PasswordRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=200)
+    new_password: str | None = Field(None, max_length=200)
+
+
+SESSION_COOKIE = "fgm_session"
+UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+def signups_open(accounts) -> bool:
+    """FANTASYGM_SIGNUPS=closed lets only the first account be made (a copy for you and nobody else)."""
+    return os.getenv("FANTASYGM_SIGNUPS", "open").lower() != "closed" or accounts.count() == 0
 
 
 def create_app(store: Store | None = None) -> FastAPI:
@@ -100,6 +123,40 @@ def create_app(store: Store | None = None) -> FastAPI:
         # Reload open platform leagues in the background so injury news shows up on its own.
         store.start_auto_refresh(float(os.getenv("FANTASYGM_REFRESH_MINUTES", "30")))
     app.state.store = store
+    accounts = store.accounts
+    accounts.prune_sessions()
+
+    @app.middleware("http")
+    async def same_origin_only(request: Request, call_next):
+        """A change (POST, DELETE...) must come from this app's own pages, not another site using
+        the visitor's cookie. Browsers send Origin with those requests; it has to match the host."""
+        if request.method in UNSAFE and request.url.path.startswith("/api/"):
+            origin = request.headers.get("origin")
+            if origin and origin != "null":
+                host = origin.split("://", 1)[-1]
+                if host != request.headers.get("host"):
+                    return JSONResponse(status_code=403, content={"detail": "Requests from other sites aren't allowed."})
+            elif origin == "null":
+                return JSONResponse(status_code=403, content={"detail": "Requests from other sites aren't allowed."})
+        return await call_next(request)
+
+    def user_of(request: Request) -> User | None:
+        return accounts.session_user(request.cookies.get(SESSION_COOKIE))
+
+    def uid(request: Request) -> int | None:
+        u = user_of(request)
+        return u.id if u else None
+
+    def need_user(request: Request) -> User:
+        u = user_of(request)
+        if u is None:
+            raise HTTPException(401, {"message": "Sign in first.", "account": True})
+        return u
+
+    def set_session(response: Response, request: Request, user: User) -> None:
+        secure = request.url.scheme == "https" or os.getenv("FANTASYGM_SECURE_COOKIES", "").lower() in ("1", "true", "yes")
+        response.set_cookie(SESSION_COOKIE, accounts.start_session(user.id), max_age=30 * 86400, httponly=True,
+                            samesite="lax", secure=secure, path="/")
 
     # --- Errors: setup problems become messages the page can show ---
 
@@ -115,15 +172,25 @@ def create_app(store: Store | None = None) -> FastAPI:
                      "login": {"platform": e.platform.value, "url": e.url}},
         )
 
+    @app.exception_handler(HTTPException)
+    def http_error(_: Request, e: HTTPException):
+        if isinstance(e.detail, dict):  # {"message", "account": True}: the page shows the sign-in form
+            return JSONResponse(status_code=e.status_code, content={"detail": e.detail["message"], **{
+                k: v for k, v in e.detail.items() if k != "message"}}, headers=e.headers)
+        return JSONResponse(status_code=e.status_code, content={"detail": e.detail}, headers=e.headers)
+
     @app.exception_handler(NotImplementedError)
     def not_supported(_: Request, e: NotImplementedError):
         return JSONResponse(status_code=501, content={"detail": f"Not supported yet: {e}"})
 
-    def loaded(key: str, refresh: bool = False) -> LoadedLeague:
+    def loaded(request: Request, key: str, refresh: bool = False) -> LoadedLeague:
+        user = uid(request)
         try:
-            return store.get(key, refresh)
+            return store.get(key, refresh, user_id=user)
         except KeyError:
-            raise HTTPException(404, f"No league source {key!r}") from None
+            if user is None and not key.startswith("demo-"):
+                raise HTTPException(401, {"message": "Sign in to open this league.", "account": True}) from None
+            raise HTTPException(404, f"No league {key!r} in your account.") from None
 
     def with_card(ll: LoadedLeague, result: dict, n_sims: int) -> dict:
         """A trade result with the id of its shareable card."""
@@ -143,14 +210,91 @@ def create_app(store: Store | None = None) -> FastAPI:
         if team_id not in {t.id for t in ll.league.teams}:
             raise HTTPException(404, f"No team {team_id!r} in {ll.league.name}")
 
+    # --- Accounts ---
+
+    @app.get("/api/account")
+    def account(request: Request):
+        u = user_of(request)
+        return {"user": {"email": u.email} if u else None, "signups": signups_open(accounts)}
+
+    def sign_in_response(request: Request, user: User, **extra) -> JSONResponse:
+        response = JSONResponse({"user": {"email": user.email}, **extra})
+        set_session(response, request, user)
+        return response
+
+    def client_key(request: Request) -> str:
+        return "ip:" + (request.client.host if request.client else "?")
+
+    @app.post("/api/account/signup")
+    def signup(request: Request, body: AccountRequest):
+        if not signups_open(accounts):
+            raise HTTPException(403, "New accounts are closed on this copy of fantasygm.")
+        if accounts.throttle.blocked(client_key(request) + ":signup"):
+            raise HTTPException(429, "Too many new accounts from here. Try again in a few minutes.")
+        try:
+            user = accounts.create_user(body.email, body.password)
+        except AccountError as e:
+            raise HTTPException(400, str(e)) from None
+        accounts.throttle.fail(client_key(request) + ":signup")  # counts accounts made, not failures
+        return sign_in_response(request, user, moved=store.move_in_legacy(user.id))
+
+    @app.post("/api/account/login")
+    def login(request: Request, body: AccountRequest):
+        keys = ("email:" + body.email.strip().lower(), client_key(request))
+        if accounts.throttle.blocked(*keys):
+            raise HTTPException(429, "Too many tries. Wait 15 minutes, then sign in again.")
+        user = accounts.authenticate(body.email, body.password)
+        if user is None:
+            accounts.throttle.fail(*keys)
+            raise HTTPException(400, "That email and password don't match an account.")
+        accounts.throttle.clear(keys[0])
+        return sign_in_response(request, user)
+
+    @app.post("/api/account/logout")
+    def logout(request: Request):
+        accounts.end_session(request.cookies.get(SESSION_COOKIE))
+        response = JSONResponse({"ok": True})
+        response.delete_cookie(SESSION_COOKIE, path="/")
+        return response
+
+    def recheck(request: Request, user: User, password: str) -> None:
+        """Changing the password or deleting the account asks for the password again."""
+        key = "email:" + user.email
+        if accounts.throttle.blocked(key) or accounts.authenticate(user.email, password) is None:
+            accounts.throttle.fail(key)
+            raise HTTPException(400, "That password isn't right.")
+
+    @app.post("/api/account/password")
+    def change_password(request: Request, body: PasswordRequest):
+        user = need_user(request)
+        recheck(request, user, body.password)
+        try:
+            accounts.change_password(user.id, body.new_password or "")
+        except AccountError as e:
+            raise HTTPException(400, str(e)) from None
+        accounts.end_other_sessions(user.id, request.cookies.get(SESSION_COOKIE))
+        return {"ok": True}
+
+    @app.post("/api/account/delete")
+    def delete_account(request: Request, body: PasswordRequest):
+        """The account, its saved leagues and their logins, gone for good."""
+        user = need_user(request)
+        recheck(request, user, body.password)
+        accounts.delete_user(user.id)
+        store.forget_user(user.id)
+        response = JSONResponse({"ok": True})
+        response.delete_cookie(SESSION_COOKIE, path="/")
+        return response
+
     # --- Leagues ---
 
     @app.get("/api/sources")
-    def sources():
+    def sources(request: Request):
+        user = uid(request)
         return [
             {"key": s.key, "label": s.label, "sport": s.sport.value, "platform": s.platform.value,
-             "demo": s.demo, "loaded": s.key in store.leagues, "removable": s.connection is not None}
-            for s in store.sources.values()
+             "demo": s.demo, "loaded": (s.owner, s.key) in store.leagues, "removable": s.connection is not None}
+            for s in store.visible(user)
         ]
 
     @app.get("/api/connect/options")
@@ -166,7 +310,8 @@ def create_app(store: Store | None = None) -> FastAPI:
         }
 
     @app.post("/api/sources")
-    def connect(body: ConnectRequest):
+    def connect(request: Request, body: ConnectRequest):
+        user = need_user(request)
         try:
             c = connections.validate(connections.Connection(
                 Platform(body.platform), Sport(body.sport), body.league_id, body.label, body.espn_s2, body.swid,
@@ -176,19 +321,21 @@ def create_app(store: Store | None = None) -> FastAPI:
             raise HTTPException(400, str(e)) from None
         if c.platform is Platform.YAHOO and not (store.settings.yahoo_consumer_key and store.settings.yahoo_consumer_secret):
             raise ConfigError("Yahoo needs the app's YAHOO_CONSUMER_KEY and YAHOO_CONSUMER_SECRET in .env first.")
-        source = store.connect(c)
+        source = store.connect(user.id, c)
         return {"key": source.key, "label": source.label}
 
     @app.delete("/api/sources/{key}")
-    def disconnect(key: str):
+    def disconnect(request: Request, key: str):
+        user = need_user(request)
         try:
-            store.disconnect(key)
+            store.disconnect(user.id, key)
         except KeyError:
             raise HTTPException(404, "Only leagues connected in the app can be removed here.") from None
         return {"ok": True}
 
     @app.get("/api/sleeper/leagues")
-    def sleeper_leagues(username: str = Query(min_length=1, max_length=100)):
+    def sleeper_leagues(request: Request, username: str = Query(min_length=1, max_length=100)):
+        need_user(request)
         try:
             return connections.sleeper_leagues(username, current_season(Sport.FOOTBALL))
         except ValueError as e:
@@ -201,28 +348,29 @@ def create_app(store: Store | None = None) -> FastAPI:
         host = (request.headers.get("host") or "").rsplit(":", 1)[0].strip("[]")
         if host not in ("127.0.0.1", "localhost", "::1"):
             raise HTTPException(403, "Importing browser cookies only works when the app is opened at localhost.")
+        need_user(request)
         try:
             return connections.espn_browser_cookies()
         except ValueError as e:
             raise HTTPException(404, str(e)) from None
 
     @app.get("/api/leagues/{key}")
-    def league(key: str, refresh: bool = False):
-        ll = loaded(key, refresh)
+    def league(request: Request, key: str, refresh: bool = False):
+        ll = loaded(request, key, refresh)
         return serialize.league_summary(key, ll.league, ll.source.demo, ll.loaded_at, ll.updates)
 
     @app.get("/api/leagues/{key}/outlook")
-    def outlook(key: str, sims: int = Query(2000, ge=100, le=20000)):
-        ll = loaded(key)
+    def outlook(request: Request, key: str, sims: int = Query(2000, ge=100, le=20000)):
+        ll = loaded(request, key)
         out, _ = ll.baseline(sims)
         demo = ll.source is not None and ll.source.demo
         past = [] if demo else history.record(key, ll.league.current_week, out)
         return {**serialize.season_outlook(out), "history": past}
 
     @app.get("/api/leagues/{key}/players/{player_id}")
-    def player_detail(key: str, player_id: str):
+    def player_detail(request: Request, key: str, player_id: str):
         """One player, for the player panel: who has him and where his value ranks at his position."""
-        ll = loaded(key)
+        ll = loaded(request, key)
         with ll.lock:
             league, sport = ll.league, ll.sport
             owner = next((t for t in league.teams if any(p.id == player_id for p in t.roster)), None)
@@ -242,8 +390,8 @@ def create_app(store: Store | None = None) -> FastAPI:
             }
 
     @app.get("/api/leagues/{key}/teams/{team_id}")
-    def team(key: str, team_id: str):
-        ll = loaded(key)
+    def team(request: Request, key: str, team_id: str):
+        ll = loaded(request, key)
         check_team(ll, team_id)
         with ll.lock:
             league, sport = ll.league, ll.sport
@@ -259,8 +407,8 @@ def create_app(store: Store | None = None) -> FastAPI:
             }
 
     @app.get("/api/leagues/{key}/free-agents")
-    def free_agents(key: str, limit: int = Query(50, ge=1, le=200)):
-        ll = loaded(key)
+    def free_agents(request: Request, key: str, limit: int = Query(50, ge=1, le=200)):
+        ll = loaded(request, key)
         with ll.lock:
             league, sport = ll.league, ll.sport
             players = sorted(
@@ -272,8 +420,8 @@ def create_app(store: Store | None = None) -> FastAPI:
     # --- Trades ---
 
     @app.post("/api/leagues/{key}/evaluate")
-    def evaluate(key: str, body: EvaluateRequest):
-        ll = loaded(key)
+    def evaluate(request: Request, key: str, body: EvaluateRequest):
+        ll = loaded(request, key)
         check_team(ll, body.me)
         check_team(ll, body.partner)
         if body.me == body.partner:
@@ -294,9 +442,9 @@ def create_app(store: Store | None = None) -> FastAPI:
                                                         week_change=week), body.sims)
 
     @app.post("/api/leagues/{key}/counteroffers")
-    def counter(key: str, body: EvaluateRequest):
+    def counter(request: Request, key: str, body: EvaluateRequest):
         """Small changes to a trade that the other team would accept and that still help me."""
-        ll = loaded(key)
+        ll = loaded(request, key)
         check_team(ll, body.me)
         check_team(ll, body.partner)
         if body.me == body.partner:
@@ -329,11 +477,11 @@ def create_app(store: Store | None = None) -> FastAPI:
                     })
             return {"counteroffers": out}
 
-        return {"job_id": store.start_job(work).id}
+        return {"job_id": store.start_job(work, owner=uid(request)).id}
 
     @app.post("/api/leagues/{key}/search")
-    def search(key: str, body: SearchRequest):
-        ll = loaded(key)
+    def search(request: Request, key: str, body: SearchRequest):
+        ll = loaded(request, key)
         check_team(ll, body.me)
         if body.partner is not None:
             check_team(ll, body.partner)
@@ -368,13 +516,13 @@ def create_app(store: Store | None = None) -> FastAPI:
                     ]
                 }
 
-        return {"job_id": store.start_job(work).id}
+        return {"job_id": store.start_job(work, owner=uid(request)).id}
 
     # --- This week ---
 
     @app.get("/api/leagues/{key}/matchup")
-    def matchup(key: str, team: str):
-        ll = loaded(key)
+    def matchup(request: Request, key: str, team: str):
+        ll = loaded(request, key)
         check_team(ll, team)
         with ll.lock:
             m = matchup_outlook(ll.league, ll.sport, team)
@@ -383,9 +531,9 @@ def create_app(store: Store | None = None) -> FastAPI:
             return {"matchup": serialize.matchup(m, ll.league), "reason": None}
 
     @app.get("/api/leagues/{key}/luck")
-    def luck(key: str, team: str):
+    def luck(request: Request, key: str, team: str):
         """Each team's record against what its weekly scores deserved, and the team's last week."""
-        ll = loaded(key)
+        ll = loaded(request, key)
         check_team(ll, team)
         with ll.lock:
             out = serialize.luck(luck_report(ll.league, ll.sport, team), ll.league)
@@ -398,9 +546,9 @@ def create_app(store: Store | None = None) -> FastAPI:
             return out
 
     @app.get("/api/leagues/{key}/root-for")
-    def root_for(key: str, team: str, sims: int = Query(2000, ge=100, le=20000)):
+    def root_for(request: Request, key: str, team: str, sims: int = Query(2000, ge=100, le=20000)):
         """This week's games, by what each is worth to the team: who to root for."""
-        ll = loaded(key)
+        ll = loaded(request, key)
         check_team(ll, team)
         _, cache = ll.baseline(sims)
         with ll.lock:
@@ -410,9 +558,9 @@ def create_app(store: Store | None = None) -> FastAPI:
             return {"week": league.current_week, "games": [serialize.game_stakes(g, league, odds) for g in games]}
 
     @app.get("/api/leagues/{key}/week-odds")
-    def week_odds_all(key: str):
+    def week_odds_all(request: Request, key: str):
         """Every team's chance to win its matchup this week, for the standings."""
-        ll = loaded(key)
+        ll = loaded(request, key)
         with ll.lock:
             odds = week_odds(ll.league, ll.sport)
             return {"week": ll.league.current_week, "teams": [
@@ -422,15 +570,15 @@ def create_app(store: Store | None = None) -> FastAPI:
             ]}
 
     @app.get("/api/leagues/{key}/streams")
-    def streams(key: str, team: str):
-        ll = loaded(key)
+    def streams(request: Request, key: str, team: str):
+        ll = loaded(request, key)
         check_team(ll, team)
         with ll.lock:
             return serialize.stream_plan(stream_plan(ll.league, ll.sport, team), ll.sport, ll.league)
 
     @app.get("/api/leagues/{key}/startsit")
-    def startsit(key: str, team: str):
-        ll = loaded(key)
+    def startsit(request: Request, key: str, team: str):
+        ll = loaded(request, key)
         check_team(ll, team)
         with ll.lock:
             return serialize.start_sit(start_sit(ll.league, ll.sport, team), ll.sport, ll.league)
@@ -438,8 +586,8 @@ def create_app(store: Store | None = None) -> FastAPI:
     # --- Free-agent moves ---
 
     @app.post("/api/leagues/{key}/add-drop")
-    def add_drop(key: str, body: AddDropRequest):
-        ll = loaded(key)
+    def add_drop(request: Request, key: str, body: AddDropRequest):
+        ll = loaded(request, key)
         check_team(ll, body.me)
         with ll.lock:
             league, sport = ll.league, ll.sport
@@ -455,8 +603,8 @@ def create_app(store: Store | None = None) -> FastAPI:
             return serialize.add_drop(league, after, sport, add, drop, impact, week_change=week)
 
     @app.post("/api/leagues/{key}/pickups")
-    def pickups(key: str, body: PickupsRequest):
-        ll = loaded(key)
+    def pickups(request: Request, key: str, body: PickupsRequest):
+        ll = loaded(request, key)
         check_team(ll, body.me)
 
         def work(job: Job) -> dict:
@@ -476,11 +624,11 @@ def create_app(store: Store | None = None) -> FastAPI:
                 job.stage = "done"
                 return {"suggestions": serialize.pickups(found, league, body.me, sport)}
 
-        return {"job_id": store.start_job(work).id}
+        return {"job_id": store.start_job(work, owner=uid(request)).id}
 
     @app.post("/api/leagues/{key}/category-plan")
-    def plan(key: str, body: PlanRequest):
-        ll = loaded(key)
+    def plan(request: Request, key: str, body: PlanRequest):
+        ll = loaded(request, key)
         check_team(ll, body.me)
         if ll.league.scoring.scoring_type is ScoringType.H2H_POINTS or not hasattr(ll.sport, "category_rates"):
             raise HTTPException(400, "The category plan is for category leagues.")
@@ -501,7 +649,7 @@ def create_app(store: Store | None = None) -> FastAPI:
                 out["trades"] = [with_card(ll, t, baseline.n_sims) for t in out["trades"]]
                 return out
 
-        return {"job_id": store.start_job(work).id}
+        return {"job_id": store.start_job(work, owner=uid(request)).id}
 
     # --- Ask your GM ---
 
@@ -512,46 +660,50 @@ def create_app(store: Store | None = None) -> FastAPI:
         return {**assistant_status_info(), "free_left": assistant.free_left()}
 
     @app.post("/api/leagues/{key}/ask")
-    def ask(key: str, body: AskRequest):
+    def ask(request: Request, key: str, body: AskRequest):
         """Answer a question about the league, in the background: the model may run several simulations."""
-        ll = loaded(key)
+        ll = loaded(request, key)
         check_team(ll, body.me)
 
         def work(job: Job) -> dict:
             try:
-                return assistant.ask(ll, key, body.me, body.question, body.conversation_id, job)
+                # Conversations are kept per account: another account's conversation id starts a new one.
+                return assistant.ask(ll, f"{ll.source.owner}:{uid(request)}:{key}", body.me, body.question,
+                                     body.conversation_id, job)
             except AssistantError as e:
                 return {"conversation_id": body.conversation_id, "text": None, "cards": [], "error": str(e)}
 
-        return {"job_id": store.start_job(work, chat=True).id}
+        return {"job_id": store.start_job(work, chat=True, owner=uid(request)).id}
 
     @app.get("/api/jobs/{job_id}")
-    def job(job_id: str):
+    def job(request: Request, job_id: str):
         j = store.jobs.get(job_id)
-        if j is None:
+        if j is None or j.owner != uid(request):
             raise HTTPException(404, "No such job (it may have expired).")
         return {"id": j.id, "status": j.status, "stage": j.stage, "progress": j.progress, "total": j.total,
                 "result": j.result, "error": j.error}
 
     # --- Yahoo login ---
 
-    def yahoo():
+    def yahoo(user: User):
+        """The app's Yahoo login for this account: its tokens are sealed in the account."""
         s = store.settings
         if not (s.yahoo_consumer_key and s.yahoo_consumer_secret):
             return None
         from fantasygm.adapters.yahoo import YahooAdapter
-        return YahooAdapter(s.yahoo_consumer_key, s.yahoo_consumer_secret, interactive=False)
+        return YahooAdapter(s.yahoo_consumer_key, s.yahoo_consumer_secret, interactive=False,
+                            token_store=accounts.yahoo_tokens(user.id))
 
     @app.get("/api/auth/yahoo")
-    def yahoo_status():
-        y = yahoo()
+    def yahoo_status(request: Request):
+        y = yahoo(need_user(request))
         if y is None:
             return {"configured": False, "authorized": False, "url": None}
         return {"configured": True, "authorized": y.is_authorized(), "url": y.authorize_url()}
 
     @app.post("/api/auth/yahoo")
-    def yahoo_login(body: LoginRequest):
-        y = yahoo()
+    def yahoo_login(request: Request, body: LoginRequest):
+        y = yahoo(need_user(request))
         if y is None:
             raise ConfigError("Set YAHOO_CONSUMER_KEY and YAHOO_CONSUMER_SECRET in .env first.")
         try:

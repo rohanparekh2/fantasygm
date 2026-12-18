@@ -48,13 +48,15 @@ def test_saved_privately_and_reloaded(tmp_path):
 
 
 @pytest.fixture
-def client(tmp_path):
-    store = Store([], NO_CREDENTIALS, connections_path=tmp_path / "connections.json")
-    return TestClient(create_app(store)), store, tmp_path / "connections.json"
+def client():
+    store = Store([], NO_CREDENTIALS)
+    api = TestClient(create_app(store))
+    assert api.post("/api/account/signup", json={"email": "me@example.com", "password": "correct horse"}).status_code == 200
+    return api, store
 
 
 def test_connect_and_remove_through_the_api(client):
-    api, store, path = client
+    api, store = client
     opts = api.get("/api/connect/options").json()
     assert {p["platform"]: p["ready"] for p in opts["platforms"]} == {"sleeper": True, "espn": True, "yahoo": False}
 
@@ -64,22 +66,30 @@ def test_connect_and_remove_through_the_api(client):
     sources = api.get("/api/sources").json()
     assert sources == [{"key": "sleeper-football-1180", "label": "Dynasty", "sport": "football",
                         "platform": "sleeper", "demo": False, "loaded": False, "removable": True}]
-    assert connections.load(path)[0].sleeper_username == "me"
-    # A new process picks it up again.
-    again = Store([], NO_CREDENTIALS, connections_path=path)
-    assert "sleeper-football-1180" in again.sources
+    [saved] = store.accounts.leagues(1)
+    assert saved.sleeper_username == "me"
+    # A new process (same database) picks it up again.
+    again = Store([], NO_CREDENTIALS, accounts=store.accounts)
+    assert [s.key for s in again.visible(1)] == ["sleeper-football-1180"]
 
     assert api.post("/api/sources", json={"platform": "yahoo", "sport": "football", "league_id": "9"}).status_code == 400
     assert api.post("/api/sources", json={"platform": "espn", "sport": "football", "league_id": "9",
                                           "espn_s2": "x"}).status_code == 400
 
     assert api.delete("/api/sources/sleeper-football-1180").json() == {"ok": True}
-    assert api.get("/api/sources").json() == [] and connections.load(path) == []
+    assert api.get("/api/sources").json() == [] and store.accounts.leagues(1) == []
     assert api.delete("/api/sources/nope").status_code == 404
 
 
+def test_connecting_needs_an_account():
+    api = TestClient(create_app(Store([], NO_CREDENTIALS)))
+    r = api.post("/api/sources", json={"platform": "sleeper", "sport": "football", "league_id": "1180"})
+    assert r.status_code == 401 and r.json()["account"] is True
+    assert api.get("/api/sleeper/leagues?username=me").status_code == 401
+
+
 def test_sleeper_league_lookup(client):
-    api, _, _ = client
+    api, _ = client
     responses = {
         "https://api.sleeper.app/v1/user/rohan": {"user_id": "77"},
         "https://api.sleeper.app/v1/user/77/leagues/nfl/": [{"league_id": "1180", "name": "Dynasty", "total_rosters": 12}],
@@ -149,8 +159,16 @@ def test_espn_browser_cookies_searches_every_chrome_profile(tmp_path):
 def test_browser_cookie_import_only_from_localhost():
     app = create_app(Store([], NO_CREDENTIALS))
     fake = {"browser": "Chrome", "espn_s2": "s2", "swid": "{1}"}
+
+    def signed_in(base_url):
+        c = TestClient(app, base_url=base_url)
+        c.post("/api/account/login", json={"email": "me@example.com", "password": "correct horse"})
+        return c
+
+    TestClient(app).post("/api/account/signup", json={"email": "me@example.com", "password": "correct horse"})
     with mock.patch.object(connections, "espn_browser_cookies", return_value=fake):
-        assert TestClient(app, base_url="http://127.0.0.1:8000").post("/api/espn/browser-cookies").json() == fake
-        assert TestClient(app, base_url="http://localhost:8000").post("/api/espn/browser-cookies").status_code == 200
-        assert TestClient(app, base_url="http://evil.example:8000").post("/api/espn/browser-cookies").status_code == 403
-        assert TestClient(app, base_url="http://127.0.0.1:8000").get("/api/espn/browser-cookies").status_code in (404, 405)
+        assert TestClient(app, base_url="http://127.0.0.1:8000").post("/api/espn/browser-cookies").status_code == 401
+        assert signed_in("http://127.0.0.1:8000").post("/api/espn/browser-cookies").json() == fake
+        assert signed_in("http://localhost:8000").post("/api/espn/browser-cookies").status_code == 200
+        assert signed_in("http://evil.example:8000").post("/api/espn/browser-cookies").status_code == 403
+        assert signed_in("http://127.0.0.1:8000").get("/api/espn/browser-cookies").status_code in (404, 405)

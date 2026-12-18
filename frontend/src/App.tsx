@@ -9,6 +9,7 @@ import { PlayerDrawer } from "./components/PlayerDrawer";
 import { useMatchup } from "./components/ThisWeek";
 import { ConnectLeague } from "./components/ConnectLeague";
 import { LoginPanel } from "./components/LoginPanel";
+import { AccountSettings, SignIn } from "./components/Account";
 import { Standings } from "./components/Standings";
 import { LuckView } from "./components/Luck";
 import { TeamView } from "./components/TeamView";
@@ -33,10 +34,15 @@ const hasPlan = (l: League | null | undefined) => !!l && l.sport === "basketball
 
 export default function App() {
   const [url, setUrl] = useUrlState();
+  const account = useAsync(api.account, []);
+  const user = account.data?.user ?? null;
+  // Sign in / create an account / account settings, in place of the league.
+  const [accountView, setAccountView] = useState<{ kind: "signin" | "signup" | "settings"; reason?: string } | null>(null);
   const sources = useAsync(api.sources, []);
   const leagueKey = url.league ?? sources.data?.[0]?.key ?? null;
   const [refreshing, setRefreshing] = useState(false);
   const [connecting, setConnecting] = useState(false);
+  const away = connecting || accountView !== null;
   const league = useAsync(() => api.league(leagueKey!, refreshing), [leagueKey], leagueKey !== null);
   const source = sources.data?.find((s) => s.key === leagueKey);
 
@@ -102,7 +108,7 @@ export default function App() {
   /** Disconnect a league (and delete its saved login), then go connect one. */
   const removeLeague = async (key: string, label: string) => {
     const ok = window.confirm(
-      `Remove “${label}”?\n\nThis disconnects it from fantasygm and deletes its saved login from this computer. ` +
+      `Remove “${label}”?\n\nThis disconnects it from fantasygm and deletes its saved login from your account. ` +
       "Nothing changes in your league, and you can connect it again right after.",
     );
     if (!ok) return;
@@ -118,6 +124,45 @@ export default function App() {
     setConnecting(true);
   };
 
+  /** Connecting a league needs an account, so its login is kept for that account alone. */
+  const startConnect = () => {
+    if (user) {
+      setAccountView(null);
+      setConnecting(true);
+    } else {
+      setAccountView({ kind: account.data?.signups === false ? "signin" : "signup",
+        reason: "Make a free account to connect your league. Only you will see it, and its login is saved encrypted." });
+    }
+  };
+
+  /** After signing in from a demo, go to the account's own league when it has one. */
+  const signedIn = async () => {
+    setAccountView(null);
+    account.reload();
+    const list = await api.sources().catch(() => null);
+    sources.reload();
+    const own = list?.find((s) => !s.demo);
+    if (own && (!source || source.demo)) selectLeague(own.key);
+    else league.reload();
+  };
+
+  /** Back to a demo league: after signing out, or leaving a sign-in the page asked for. */
+  const toDemo = () => {
+    const demo = sources.data?.find((s) => s.demo)?.key;
+    if (demo && demo !== leagueKey) selectLeague(demo);
+    else league.reload();
+  };
+
+  const signOut = async () => {
+    await api.logout().catch(() => {});
+    setConnecting(false);
+    setAccountView(null);
+    setChatOpen(false);
+    account.reload();
+    sources.reload();
+    if (!source?.demo) toDemo();
+  };
+
   const openTrade = (partner: string, give: string[], get: string[]) => {
     setPlayerId(null);
     setUrl({ tab: "trade", partner, give, get });
@@ -128,11 +173,12 @@ export default function App() {
   };
 
   const loginNeeded = league.error instanceof ApiError && league.error.login;
+  const accountNeeded = league.error instanceof ApiError && league.error.account;
 
   const myTeam = league.data && me ? league.data.teams.find((t) => t.id === me) : undefined;
   const ownLeagues = sources.data?.filter((s) => !s.demo) ?? [];
   const demoLeagues = sources.data?.filter((s) => s.demo) ?? [];
-  const showLeague = !connecting && league.data && me && myTeam && !league.loading;
+  const showLeague = !away && league.data && me && myTeam && !league.loading;
 
   return (
     <PlayerContext.Provider value={showLeague ? setPlayerId : null}>
@@ -151,7 +197,7 @@ export default function App() {
               <span className="brand-name">fantasy<b>gm</b></span>
             </a>
 
-            {!connecting && (
+            {!away && (
               <nav className="tabs" aria-label="Views">
                 {NAV.map((n) => {
                   const active = n.tabs.includes(url.tab);
@@ -169,7 +215,7 @@ export default function App() {
             <div className="topbar-actions">
               {sources.data && sources.data.length > 0 && (
                 <select className="switcher" aria-label="League" value={leagueKey ?? ""}
-                  onChange={(e) => { setConnecting(false); selectLeague(e.target.value); }}>
+                  onChange={(e) => { setConnecting(false); setAccountView(null); selectLeague(e.target.value); }}>
                   {ownLeagues.length > 0 && (
                     <optgroup label="Your leagues">
                       {ownLeagues.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
@@ -194,17 +240,31 @@ export default function App() {
                   <span className="ask-label">Ask your GM</span>
                 </button>
               )}
+              {account.data && !user && accountView === null && (
+                <button className="btn sign-in-btn" onClick={() => setAccountView({ kind: "signin" })}>Sign in</button>
+              )}
               <Menu>
+                {user && <div className="menu-label" role="presentation">Signed in as <b>{user.email}</b></div>}
                 {showLeague && !source?.demo && (
                   <button onClick={() => { setRefreshing(true); league.reload(); }}>
                     <span aria-hidden>↻</span> Refresh rosters and stats
                   </button>
                 )}
-                <button onClick={() => setConnecting(true)}><span aria-hidden>+</span> Connect a league</button>
+                <button onClick={startConnect}><span aria-hidden>+</span> Connect a league</button>
                 {source?.removable && (
                   <button className="danger" onClick={() => removeLeague(source.key, source.label)}>
                     <span aria-hidden>×</span> Remove this league
                   </button>
+                )}
+                {user ? (
+                  <>
+                    <button onClick={() => { setConnecting(false); setAccountView({ kind: "settings" }); }}>
+                      <span aria-hidden>⚙</span> Account
+                    </button>
+                    <button onClick={signOut}><span aria-hidden>⎋</span> Sign out</button>
+                  </>
+                ) : (
+                  <button onClick={() => setAccountView({ kind: "signin" })}><span aria-hidden>→</span> Sign in</button>
                 )}
               </Menu>
             </div>
@@ -219,6 +279,15 @@ export default function App() {
       <main className={`content ${connecting ? "wide" : ""}`}>
         {sources.error ? (
           <ErrorCard error={sources.error} retry={sources.reload} />
+        ) : accountView?.kind === "settings" && user ? (
+          <AccountSettings email={user.email} onClose={() => setAccountView(null)}
+            onDeleted={() => { setAccountView(null); account.reload(); sources.reload(); toDemo(); }} />
+        ) : accountView && accountView.kind !== "settings" ? (
+          <SignIn key={accountView.kind} reason={accountView.reason} signups={account.data?.signups ?? true}
+            initial={accountView.kind} onDone={signedIn} onCancel={() => setAccountView(null)} />
+        ) : accountNeeded ? (
+          <SignIn reason="This league belongs to an account. Sign in to open it." signups={account.data?.signups ?? true}
+            onDone={signedIn} onCancel={toDemo} />
         ) : connecting ? (
           <ConnectLeague sources={sources.data ?? []} onCancel={() => setConnecting(false)}
             onConnected={(key) => { setConnecting(false); sources.reload(); selectLeague(key); }}
@@ -248,7 +317,7 @@ export default function App() {
             <SubNav tab={url.tab} go={(tab) => setUrl({ tab })} plan={hasPlan(league.data)} />
             <ViewSwitch league={league.data!} me={me!} url={url} setUrl={setUrl} openTrade={openTrade} onAsk={ask}
               finder={finder} setFinder={setFinder} pickups={pickups} setPickups={setPickups} plan={plan} setPlan={setPlan}>
-              {source?.demo && <DemoBanner hasOwn={ownLeagues.length > 0} onConnect={() => setConnecting(true)} />}
+              {source?.demo && <DemoBanner hasOwn={ownLeagues.length > 0} onConnect={startConnect} />}
               <InjuryNews league={league.data!} me={me!} />
               <ScoringNotes notes={league.data!.scoring_notes ?? []} />
             </ViewSwitch>
@@ -269,7 +338,7 @@ export default function App() {
         </>
       )}
 
-      {!connecting && (
+      {!away && (
         <nav className="bottom-tabs" aria-label="Views">
           {NAV.map((n) => {
             const active = n.tabs.includes(url.tab);

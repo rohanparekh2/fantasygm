@@ -27,7 +27,7 @@ export function LoginPanel({ login, onDone }: { login: { platform: string; url: 
       <div className="kicker">Last step</div>
       <h2>Log in to Yahoo</h2>
       <p className="muted">
-        Yahoo asks you to approve read-only access to your fantasy leagues. You do this once; the login is saved on this computer.
+        Yahoo asks you to approve read-only access to your fantasy leagues. You do this once; the login is saved encrypted in your fantasygm account.
       </p>
       <ol className="wizard">
         <li className="wizard-step">

@@ -41,7 +41,9 @@ def test_league_outlook_and_team(client):
     assert set(team["players"][0]["stats"]) >= {"PTS", "FG%", "G/wk"}
     assert team["profile"]["kind"] == "categories" and len(team["profile"]["categories"]) == 9
 
-    assert client.get("/api/leagues/nope").status_code == 404
+    # Signed out, a league that isn't a demo may be someone's own: the page asks them to sign in.
+    nope = client.get("/api/leagues/nope")
+    assert nope.status_code == 401 and nope.json()["account"] is True
     assert client.get("/api/leagues/demo-basketball/teams/t99").status_code == 404
 
 
@@ -103,9 +105,12 @@ def test_search_can_protect_partner_title_odds(client):
     assert all(s["theirs"]["title_odds_change"] >= 0 for s in status["result"]["suggestions"])
 
 
-def test_yahoo_login_without_credentials(client):
-    assert client.get("/api/auth/yahoo").json() == {"configured": False, "authorized": False, "url": None}
-    assert client.post("/api/auth/yahoo", json={"code": "abc"}).status_code == 400
+def test_yahoo_login_without_credentials():
+    c = TestClient(create_app(Store([], NO_CREDENTIALS)))
+    assert c.get("/api/auth/yahoo").status_code == 401  # a Yahoo login belongs to an account
+    c.post("/api/account/signup", json={"email": "me@example.com", "password": "correct horse"})
+    assert c.get("/api/auth/yahoo").json() == {"configured": False, "authorized": False, "url": None}
+    assert c.post("/api/auth/yahoo", json={"code": "abc"}).status_code == 400
 
 
 def wait(client, job_id):

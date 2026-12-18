@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from typing import Any
 
 from dotenv import load_dotenv
 
@@ -24,6 +25,11 @@ class Settings:
     espn_swid: str | None
     sleeper_username: str | None = None
     football_projections: str = "blend"  # ESPN football: "blend" (model + ESPN), "model" or "espn"
+    # Set for a league saved in an account: whose copy of the league this is (the on-disk cache keeps
+    # each account's copy apart, so one person's private league never answers for another's) ...
+    cache_tag: str = ""
+    # ... and where that account's Yahoo login lives (web.accounts.YahooTokens), instead of the token file.
+    yahoo_tokens: Any = None
 
     @staticmethod
     def league_id(platform: Platform, sport: Sport) -> str | None:

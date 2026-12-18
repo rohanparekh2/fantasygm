@@ -65,9 +65,13 @@ Common options: `--sport basketball|football`, `--platform yahoo|espn|sleeper|fa
 
 ### Connecting leagues
 
-In the web app, pick **+ Connect a league…** in the league menu. For Sleeper, type your username and pick from your leagues. For ESPN, paste the league id (or its URL) and, for a private league, the two cookies below. Connected leagues are saved in `.fantasygm/connections.json` (git-ignored, readable only by you) and can be removed from the same page. Leagues can also be set in `.env`, which the CLI uses:
+In the web app, create an account (top right), then pick **+ Connect a league…** in the menu. For Sleeper, type your username and pick from your leagues. For ESPN, paste the league id (or its URL) and, for a private league, the two cookies below. Anyone can open the demo leagues without an account.
 
-- **Yahoo:** create an app at <https://developer.yahoo.com/apps/> (redirect URI `oob`, Fantasy Sports read access) and put its key and secret in `.env`. The first time you open the league, the web app (or the CLI) links to Yahoo; approve access and paste the code back. Tokens are saved to `.yahoo_oauth.json` (git-ignored).
+Each league belongs to the account that connected it: nobody else signed in to the same copy of the app can see it, its jobs or its chat. Accounts live in `.fantasygm/fantasygm.db` (git-ignored, readable only by you). Passwords are stored as scrypt hashes, and league logins (ESPN cookies, Sleeper usernames, Yahoo tokens) are encrypted with AES-256-GCM. The key is `FANTASYGM_SECRET_KEY`, or else `.fantasygm/secret.key`, made on first run. A hosted copy should set the variable (`fantasygm secret-key` prints a new one) and keep it apart from the database. Losing the key means reconnecting your leagues. Leagues connected before accounts existed (the old plain-text `.fantasygm/connections.json`) move into the first account made, encrypted, and the plain file is deleted. `FANTASYGM_SIGNUPS=closed` allows only that first account.
+
+Leagues can also be set in `.env`, which the CLI uses; in the web app they show for the first account only:
+
+- **Yahoo:** create an app at <https://developer.yahoo.com/apps/> (redirect URI `oob`, Fantasy Sports read access) and put its key and secret in `.env`. The first time you open the league, the web app (or the CLI) links to Yahoo; approve access and paste the code back. In the web app the tokens are encrypted in your account; the CLI keeps them in `.yahoo_oauth.json` (git-ignored).
 - **ESPN:** public leagues need only the league id. Private leagues also need the `espn_s2` and `SWID` cookies from your browser while logged in to ESPN. `SWID` also tells the app which team is yours.
 - **Sleeper** (football): no login; set `SLEEPER_NFL_LEAGUE_ID` (the number in the league's URL) and `SLEEPER_USERNAME` (so the app knows your team). Sleeper's API has no projections, so they come from fantasygm's own NFL model (below).
 

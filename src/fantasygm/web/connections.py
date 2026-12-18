@@ -4,9 +4,9 @@ Each connection is a platform, sport and league id, plus whatever that platform 
 league: ESPN's espn_s2 and SWID cookies for a private league, a Sleeper username to pick out your
 team. Yahoo reads with the app's own login (YAHOO_CONSUMER_KEY in .env and the login page).
 
-Saved as plain JSON in .fantasygm/connections.json (git-ignored, readable only by you). That's fine
-for an app that runs on your own machine; a hosted version needs per-user accounts and encrypted
-secrets instead (see README, "Connecting leagues").
+Connections are saved in the account that made them, sealed (web.accounts). Before accounts they were
+plain JSON in .fantasygm/connections.json; load() and save() remain for moving that file into the
+first account made.
 """
 
 from __future__ import annotations

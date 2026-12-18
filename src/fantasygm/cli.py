@@ -8,6 +8,7 @@
   fantasygm startsit                       this week's lineup with the best chance to win
   fantasygm plan                           the categories that decide your season, and moves that fit
   fantasygm serve                          the web app, at http://127.0.0.1:8000
+  fantasygm secret-key                     a new key for sealing saved league logins (FANTASYGM_SECRET_KEY)
 
 Common options: --sport basketball|football, --platform yahoo|espn|sleeper|fake,
 --league ID, --me TEAM, --sims N. League ids default to the ones in .env.
@@ -486,6 +487,7 @@ def main(argv: list[str] | None = None) -> None:
     sv.add_argument("--host", default="127.0.0.1")
     sv.add_argument("--port", type=int, default=8000)
     sv.add_argument("--reload", action="store_true", help="restart on code changes (development)")
+    sub.add_parser("secret-key", help="print a new key for FANTASYGM_SECRET_KEY (seals saved league logins)")
 
     bt = sub.add_parser("backtest-nfl", help="measure the NFL projection model on past weeks")
     bt.add_argument("--seasons", type=int, nargs="+", default=[2025], help="seasons to test (default 2025)")
@@ -510,6 +512,10 @@ def main(argv: list[str] | None = None) -> None:
     cp.add_argument("--league", help="only this league id")
 
     args = parser.parse_args(argv)
+    if args.command == "secret-key":
+        from fantasygm.web.vault import new_key
+        print(new_key())
+        return None
     if args.command == "compare-projections":
         return cmd_compare_projections(args)
     if args.command == "backtest-nba":

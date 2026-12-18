@@ -4,7 +4,8 @@ Setup: pip install -e '.[yahoo]', then put YAHOO_CONSUMER_KEY and
 YAHOO_CONSUMER_SECRET in .env (create an app at https://developer.yahoo.com/apps/
 with redirect URI "oob"). The first run prints a Yahoo URL (or the web app shows it): open it,
 approve access, and paste the code back. Tokens are saved to
-`token_file` (git-ignored) and refreshed automatically after that.
+`token_file` (git-ignored), or, in the web app, sealed in the signed-in account (`token_store`),
+and refreshed automatically after that.
 
 `yahoo_fantasy_api` covers settings, teams, rosters and standings. Yahoo's
 raw JSON is used for the schedule, week dates and free agents, which the
@@ -309,6 +310,36 @@ def to_player(entry: dict, sport: Sport, current_week: int) -> Player:
 
 # --- Adapter ---
 
+class TokenSession:
+    """What yahoo_fantasy_api uses of yahoo_oauth's OAuth2 (session, access_token, oauth.get_session,
+    refresh_access_token), for tokens kept in a token store rather than a file."""
+
+    def __init__(self, adapter: "YahooAdapter", tokens: dict):
+        self.adapter, self.tokens = adapter, tokens
+        self.oauth = self
+        if time.time() - float(tokens.get("token_time", 0)) > float(tokens.get("expires_in", 3600)) - 120:
+            self.refresh_access_token()
+        self.access_token = self.tokens["access_token"]
+        self.session = self.get_session(token=self.access_token)
+
+    @staticmethod
+    def get_session(token: str):
+        import requests
+
+        session = requests.Session()
+        session.headers["Authorization"] = f"Bearer {token}"
+        return session
+
+    def refresh_access_token(self) -> dict:
+        fresh = self.adapter._token_request({"refresh_token": self.tokens["refresh_token"],
+                                             "grant_type": "refresh_token", "redirect_uri": "oob"})
+        self.tokens = {**self.tokens, **fresh}
+        self.adapter.token_store.save(self.tokens)
+        self.access_token = self.tokens["access_token"]
+        self.session = self.get_session(token=self.access_token)
+        return self.tokens
+
+
 class YahooAdapter(PlatformAdapter):
     platform = Platform.YAHOO
 
@@ -318,11 +349,15 @@ class YahooAdapter(PlatformAdapter):
         consumer_secret: str,
         token_file: str = ".yahoo_oauth.json",
         interactive: bool = True,
+        token_store=None,
     ):
+        """`token_store`: an object with load() -> dict | None and save(dict), such as an account's
+        sealed Yahoo login (web.accounts.YahooTokens). Without one, tokens live in `token_file`."""
         self.consumer_key = consumer_key
         self.consumer_secret = consumer_secret
         self.token_file = Path(token_file)
         self.interactive = interactive
+        self.token_store = token_store
 
     # --- Login (OAuth2 with the "oob" redirect: Yahoo shows a code to paste back) ---
 
@@ -330,46 +365,56 @@ class YahooAdapter(PlatformAdapter):
         query = urlencode({"client_id": self.consumer_key, "redirect_uri": "oob", "response_type": "code"})
         return f"{AUTHORIZE_URL}?{query}"
 
-    def is_authorized(self) -> bool:
+    def _tokens(self) -> dict | None:
+        if self.token_store is not None:
+            return self.token_store.load()
         if not self.token_file.exists():
-            return False
+            return None
         try:
-            data = json.loads(self.token_file.read_text())
+            return json.loads(self.token_file.read_text())
         except ValueError:
-            return False
-        return bool(data.get("refresh_token")) and data.get("consumer_key") == self.consumer_key
+            return None
 
-    def complete_login(self, code: str) -> None:
-        """Exchange the code Yahoo showed the user for tokens, saved where yahoo_oauth expects them."""
+    def is_authorized(self) -> bool:
+        data = self._tokens()
+        return bool(data and data.get("refresh_token")) and data.get("consumer_key") == self.consumer_key
+
+    def _token_request(self, data: dict) -> dict:
         import requests
 
-        resp = requests.post(
-            TOKEN_URL,
-            data={"code": code.strip(), "redirect_uri": "oob", "grant_type": "authorization_code"},
-            auth=(self.consumer_key, self.consumer_secret),
-            timeout=30,
-        )
+        resp = requests.post(TOKEN_URL, data=data, auth=(self.consumer_key, self.consumer_secret), timeout=30)
         if resp.status_code != 200:
-            raise ValueError(f"Yahoo rejected the code ({resp.status_code}): {resp.text[:200]}")
+            raise ValueError(f"Yahoo rejected the login ({resp.status_code}): {resp.text[:200]}")
         token = resp.json()
-        self.token_file.write_text(json.dumps({
-            "consumer_key": self.consumer_key,
-            "consumer_secret": self.consumer_secret,
+        return {
             "access_token": token["access_token"],
-            "refresh_token": token["refresh_token"],
+            "refresh_token": token.get("refresh_token") or data.get("refresh_token"),
             "token_type": token.get("token_type", "bearer"),
+            "expires_in": token.get("expires_in", 3600),
             "token_time": time.time(),
-        }))
+        }
+
+    def complete_login(self, code: str) -> None:
+        """Exchange the code Yahoo showed the user for tokens, and save them."""
+        tokens = {"consumer_key": self.consumer_key,
+                  **self._token_request({"code": code.strip(), "redirect_uri": "oob", "grant_type": "authorization_code"})}
+        if self.token_store is not None:
+            self.token_store.save(tokens)
+            return
+        # The file is where yahoo_oauth reads it, so it carries the app's secret too (as yahoo_oauth expects).
+        self.token_file.write_text(json.dumps({**tokens, "consumer_secret": self.consumer_secret}))
         self.token_file.chmod(0o600)
 
     def _session(self):
-        from yahoo_oauth import OAuth2
-
         if not self.is_authorized():
             if not self.interactive:
                 raise NeedsLogin(self.platform, self.authorize_url())
             print(f"Open this URL, approve access, and paste the code Yahoo shows you:\n{self.authorize_url()}")
             self.complete_login(input("Code: "))
+        if self.token_store is not None:
+            return TokenSession(self, self.token_store.load())
+        from yahoo_oauth import OAuth2
+
         sc = OAuth2(None, None, from_file=str(self.token_file))
         if not sc.token_is_valid():
             sc.refresh_access_token()

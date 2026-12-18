@@ -33,7 +33,8 @@ def make_adapter(platform: Platform, settings: Settings, interactive: bool = Tru
         from fantasygm.adapters.yahoo import YahooAdapter
         if not (settings.yahoo_consumer_key and settings.yahoo_consumer_secret):
             raise ConfigError("Set YAHOO_CONSUMER_KEY and YAHOO_CONSUMER_SECRET in .env (see .env.example).")
-        return YahooAdapter(settings.yahoo_consumer_key, settings.yahoo_consumer_secret, interactive=interactive)
+        return YahooAdapter(settings.yahoo_consumer_key, settings.yahoo_consumer_secret, interactive=interactive,
+                            token_store=settings.yahoo_tokens)
     if platform is Platform.ESPN:
         from fantasygm.adapters.espn import ESPNAdapter
         return ESPNAdapter(settings.espn_s2, settings.espn_swid, settings.football_projections)
@@ -78,7 +79,8 @@ def load(
         )
     season = season or current_season(sport)
 
-    path = CACHE_DIR / f"{platform.value}-{sport.value}-{league_id}-{season}.pkl"
+    tag = f"{settings.cache_tag}-" if settings.cache_tag else ""
+    path = CACHE_DIR / f"{tag}{platform.value}-{sport.value}-{league_id}-{season}.pkl"
     cached = _load_cached(path, refresh)
     if cached is None:
         adapter = make_adapter(platform, settings, interactive)
