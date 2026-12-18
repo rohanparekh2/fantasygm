@@ -173,6 +173,10 @@ class WeekProgress:
     finished: set[str] = field(default_factory=set)
     slots_used: dict[str, dict[str, int]] = field(default_factory=dict)
     finished_teams: set[str] = field(default_factory=set)  # football: pro teams whose game is over
+    # Football: what each finished player scored (bench players too), and the slot each finished
+    # starter filled, when the platform reports them.
+    player_points: dict[str, float] = field(default_factory=dict)
+    started: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass

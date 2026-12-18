@@ -166,11 +166,14 @@ def week_progress(
             points += float(scored.get(pid) or 0.0)
             slot = slot_name(starting[i])
             used[slot] = used.get(slot, 0) + 1
+            progress.started[player_id(pid)] = slot
+            progress.player_points[player_id(pid)] = float(scored.get(pid) or 0.0)
         # Bench players whose games are over can't score for the team any more either.
         for pid in e.get("players") or []:
             team = nflverse_team((players.get(pid) or {}).get("team") or (pid if pid.isalpha() else None))
             if team in finished_teams:
                 progress.finished.add(player_id(pid))
+                progress.player_points.setdefault(player_id(pid), float(scored.get(pid) or 0.0))
         progress.team_stats[tid] = {"FPTS": points}
         progress.slots_used[tid] = used
     return progress

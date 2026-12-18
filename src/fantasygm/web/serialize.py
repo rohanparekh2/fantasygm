@@ -9,6 +9,7 @@ from fantasygm.engine import (
     TradeImpact,
 )
 from fantasygm.engine.faab import FaabBid, faab_bids
+from fantasygm.engine.lineups import Side, Spot
 from fantasygm.engine.luck import LuckReport
 from fantasygm.models import League, Player, ScoringType, Sport, Trade
 from fantasygm.sports import SportModule
@@ -191,6 +192,23 @@ def matchup(m: MatchupOutlook, league: League) -> dict:
             for s in m.stats
         ],
         "punts": m.punts,
+    }
+
+
+def week_side(side: Side, sport: SportModule, league: League) -> dict:
+    """One side of this week's matchup: its lineup slot by slot (football) or its games left (basketball)."""
+    def spot(x: Spot) -> dict:
+        return {"slot": x.slot, "player": player(x.player, sport, league) if x.player else None,
+                "projection": None if x.projection is None else r(x.projection, 1), "games": x.games,
+                "points": None if x.points is None else r(x.points, 1), "state": x.state}
+
+    return {
+        "team_id": side.team_id,
+        "name": league.team(side.team_id).name,
+        "so_far": None if side.so_far is None else r(side.so_far, 1),
+        "projected": None if side.projected is None else r(side.projected, 1),
+        "starters": [spot(x) for x in side.starters],
+        "bench": [spot(x) for x in side.bench],
     }
 
 

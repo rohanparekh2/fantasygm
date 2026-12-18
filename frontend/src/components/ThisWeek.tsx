@@ -5,6 +5,7 @@ import { Meter } from "./charts";
 import { ErrorCard, Loading, PlayerName, Section } from "./common";
 import { WeekChip } from "./MoveRows";
 import { PickupList } from "./PickupList";
+import { WeekLineups } from "./WeekLineups";
 
 // This week, split in two views: Lineup (the matchup and start/sit) and Pickups (streams).
 // Home shows the same data, so requests are shared (useShared) rather than repeated.
@@ -24,7 +25,10 @@ export function LineupView({ league, me }: { league: League; me: string }) {
   if (matchup.error) return <ErrorCard error={matchup.error} retry={matchup.reload} />;
   if (!matchup.data) return <Loading label="Simulating this week's matchup…" />;
   const m = matchup.data.matchup;
+  const sides = matchup.data.sides ?? [];
   const categories = league.sport === "basketball";
+  // A bye (or out of the playoffs): this week's lineup counts for nothing, so there's nothing to start or sit.
+  const nothingToSet = !m && !!lineup.data && lineup.data.lineup.length === 0 && lineup.data.days.length === 0;
   return (
     <>
       {m ? <MatchupHero league={league} m={m} /> : (
@@ -36,16 +40,31 @@ export function LineupView({ league, me }: { league: League; me: string }) {
         </div>
       )}
 
-      <Section title="Start/sit"
-        sub={categories ? "Who to sit on days you have more players with games than spots." : "The lineup with the best chance to beat your opponent."}>
-        {lineup.error ? <ErrorCard error={lineup.error} retry={lineup.reload} /> : !lineup.data ? (
-          <Loading label="Simulating your lineup options…" />
-        ) : (
-          <Lineup s={lineup.data} categories={categories} />
-        )}
-      </Section>
+      {sides.length > 0 && (
+        <Section title={m ? "Matchup" : "Your team"}
+          sub={m
+            ? categories
+              ? "Each side's players and the games they have left this week that count."
+              : `The lineups the odds assume: each side's best by this week's projections.${m.in_progress ? " Scores marked F are final." : ""}`
+            : categories
+              ? "Your players and their games this week."
+              : "Your best lineup by this week's projections."}>
+          <WeekLineups sides={sides} categories={categories} />
+        </Section>
+      )}
 
-      {m && (
+      {!nothingToSet && (
+        <Section title="Start/sit"
+          sub={categories ? "Who to sit on days you have more players with games than spots." : "The lineup with the best chance to beat your opponent."}>
+          {lineup.error ? <ErrorCard error={lineup.error} retry={lineup.reload} /> : !lineup.data ? (
+            <Loading label="Simulating your lineup options…" />
+          ) : (
+            <Lineup s={lineup.data} categories={categories} />
+          )}
+        </Section>
+      )}
+
+      {m && categories && (
         <Section title={categories ? "Category by category" : "Score"}
           sub={m.in_progress ? "So far, projected finish, and your chance to win each line." : "Projected totals and your chance to win each line."}>
           <div className="table-wrap">

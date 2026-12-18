@@ -228,6 +228,26 @@ export interface Matchup {
   punts: string[];
 }
 
+/** One spot in a side's lineup this week. */
+export interface WeekSpot {
+  slot: string | null; // football starters' slot; null on the bench
+  player: Player | null; // null: a slot already played by someone unknown, or nobody can fill it
+  projection: number | null; // football: projected points this week
+  games: number | null; // basketball: games left this week that count
+  points: number | null; // football: what he scored, once his game is over (when the platform says)
+  state: "start" | "bench" | "played" | "bye" | "out" | "empty";
+}
+
+/** One side of this week's matchup: the lineup the simulation assumes. */
+export interface WeekSide {
+  team_id: string;
+  name: string;
+  so_far: number | null; // football: points already scored (null before kickoff)
+  projected: number | null; // football: so far plus the starters still to play
+  starters: WeekSpot[];
+  bench: WeekSpot[];
+}
+
 export interface StreamOption {
   add: Player;
   drop: Player;
@@ -524,7 +544,7 @@ export const api = {
   search: (key: string, body: { me: string; partner: string | null; max_players: number; protect_partner_title: boolean }) =>
     post<{ job_id: string }>(`/leagues/${key}/search`, body),
   job: <R,>(id: string) => request<Job<R>>(`/jobs/${id}`),
-  matchup: (key: string, team: string) => request<{ matchup: Matchup | null; reason: string | null }>(`/leagues/${key}/matchup?team=${team}`),
+  matchup: (key: string, team: string) => request<{ matchup: Matchup | null; reason: string | null; sides: WeekSide[] }>(`/leagues/${key}/matchup?team=${team}`),
   streams: (key: string, team: string) => request<StreamPlan>(`/leagues/${key}/streams?team=${team}`),
   startSit: (key: string, team: string) => request<StartSit>(`/leagues/${key}/startsit?team=${team}`),
   freeAgents: (key: string) => request<Player[]>(`/leagues/${key}/free-agents?limit=100`),

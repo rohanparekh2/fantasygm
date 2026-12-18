@@ -138,6 +138,9 @@ def test_this_week(client):
     m = client.get("/api/leagues/demo-football/matchup?team=t0").json()["matchup"]
     assert m["opponent_id"] != "t0" and 0 <= m["win"] <= 1
     assert m["stats"][0]["stat"] == "Points" and m["stats"][0]["mine_now"] is not None
+    sides = client.get("/api/leagues/demo-football/matchup?team=t0").json()["sides"]
+    assert [s["team_id"] for s in sides] == ["t0", m["opponent_id"]]
+    assert len(sides[0]["starters"]) == len(sides[1]["starters"]) and sides[0]["so_far"] is not None
 
     b = client.get("/api/leagues/demo-basketball/matchup?team=t0").json()["matchup"]
     assert [s["stat"] for s in b["stats"]][:2] == ["FG%", "FT%"] and b["in_progress"]

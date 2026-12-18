@@ -202,11 +202,14 @@ def football_progress(box_scores: list[Any], week: int) -> WeekProgress:
             for p in lineup:
                 if getattr(p, "game_played", 0) < 100:
                     continue
-                progress.finished.add(f"espn:{p.playerId}")
+                pid = f"espn:{p.playerId}"
+                progress.finished.add(pid)
+                progress.player_points[pid] = float(p.points or 0.0)
                 slot = SLOT_NAMES[Sport.FOOTBALL].get(p.slot_position, p.slot_position)
                 if slot not in ("BN", "IR"):
                     points += float(p.points or 0.0)
                     used[slot] = used.get(slot, 0) + 1
+                    progress.started[pid] = slot
             progress.team_stats[tid] = {"FPTS": points}
             progress.slots_used[tid] = used
     return progress

@@ -257,6 +257,8 @@ def test_sleeper_league_loads(sleeper_league):
     assert p.week == 4 and p.team_stats["1"]["FPTS"] == pytest.approx(37.5)
     assert {"sleeper:101", "sleeper:201", "sleeper:102", "sleeper:202"} <= p.finished
     assert p.slots_used["1"] == {"QB": 1, "WR": 1}
+    assert {pid: p.started[pid] for pid in ("sleeper:101", "sleeper:201")} == {"sleeper:101": "QB", "sleeper:201": "WR"}
+    assert (p.player_points["sleeper:101"], p.player_points["sleeper:201"], p.player_points["sleeper:102"]) == (22.5, 15.0, 18.0)
 
 
 def test_sleeper_playoff_week_simulates(sleeper_league):

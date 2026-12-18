@@ -158,6 +158,8 @@ def test_espn_football_progress():
     assert progress.team_stats == {"1": {"FPTS": 31.5}}
     assert progress.slots_used == {"1": {"QB": 1, "FLEX": 1}}
     assert progress.finished == {"espn:1", "espn:2", "espn:4"}
+    assert progress.player_points == {"espn:1": 22.5, "espn:2": 9.0, "espn:4": 30.0}  # the bench's too
+    assert progress.started == {"espn:1": "QB", "espn:2": "FLEX"}
 
 
 def test_espn_playoff_schedule():

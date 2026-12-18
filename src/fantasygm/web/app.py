@@ -28,6 +28,7 @@ from fantasygm.engine import (
 from fantasygm.engine.counter import EVEN_WINS
 from fantasygm.engine.luck import luck_report
 from fantasygm.engine.streaming import trade_week_change, week_win_change
+from fantasygm.engine.lineups import week_side
 from fantasygm.engine.week import no_matchup_reason, week_odds
 from fantasygm.loader import current_season
 from fantasygm.models import Platform, ScoringType, Sport, Trade
@@ -527,10 +528,15 @@ def create_app(store: Store | None = None) -> FastAPI:
         ll = loaded(request, key)
         check_team(ll, team)
         with ll.lock:
-            m = matchup_outlook(ll.league, ll.sport, team)
+            league, sport = ll.league, ll.sport
+            m = matchup_outlook(league, sport, team)
+            # Each side's lineup: yours (even on a bye, so you can see your team), then theirs.
+            opponent = m.opponent_id if m else None
+            sides = [serialize.week_side(week_side(league, sport, t), sport, league)
+                     for t in (team, opponent) if t is not None]
             if m is None:
-                return {"matchup": None, "reason": no_matchup_reason(ll.league, team)}
-            return {"matchup": serialize.matchup(m, ll.league), "reason": None}
+                return {"matchup": None, "reason": no_matchup_reason(league, team), "sides": sides}
+            return {"matchup": serialize.matchup(m, league), "reason": None, "sides": sides}
 
     @app.get("/api/leagues/{key}/luck")
     def luck(request: Request, key: str, team: str):
