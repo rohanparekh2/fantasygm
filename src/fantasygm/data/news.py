@@ -39,6 +39,9 @@ MODEL = os.getenv("FANTASYGM_NEWS_MODEL", "openai/gpt-oss-20b")
 FRESH_HOURS = 6  # look a player up again after this long
 BATCH = 2  # players per search request: two fit the free tier's 8,000 tokens a minute
 DAILY_REQUESTS = 60  # of the model's 100 free requests a day
+# One account's share of them (FANTASYGM_NEWS_PER_ACCOUNT): a hosted copy's leagues take turns, so
+# one account with many leagues can't use up the day for everyone.
+PER_ACCOUNT = 20
 SEASON_OVER = 99  # out_until_week for a player whose season is over
 PLAYS = ("yes", "likely", "uncertain", "unlikely", "no", "unknown")
 # What "expected to play this week" becomes as a platform tag (nothing for yes / likely / unknown).
@@ -64,6 +67,13 @@ def enabled() -> bool:
 
 
 HEALTHY = ("", "ACTIVE", "NORMAL", "NA", "HEALTHY")
+
+
+def _per_account() -> int:
+    try:
+        return max(int(os.getenv("FANTASYGM_NEWS_PER_ACCOUNT", "").strip() or PER_ACCOUNT), 0)
+    except ValueError:
+        return PER_ACCOUNT
 
 
 def hurt(p: Player) -> bool:
@@ -140,12 +150,14 @@ class NewsDesk:
             data = {}
         self.entries: dict[str, dict] = data.get("players", {})
         self.requests: dict[str, int] = data.get("requests", {})  # day -> requests made
+        self.by_account: dict[str, dict[str, int]] = data.get("by_account", {})  # day -> account -> requests
 
     def _save(self) -> None:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"players": self.entries, "requests": self.requests}))
+            tmp.write_text(json.dumps({"players": self.entries, "requests": self.requests,
+                                      "by_account": self.by_account}))
             tmp.replace(self.path)
         except OSError as e:
             log.warning("Couldn't save injury news: %s", e)
@@ -203,18 +215,30 @@ class NewsDesk:
             out.append(p)
         return out
 
-    def check(self, players: list[Player], week: int, season: int, today: date | None = None) -> bool:
-        """Look up these players (BATCH per request, within the daily cap). True if any outlook changed."""
+    def used_by(self, account: str, today: date | None = None) -> int:
+        """Searches made for this account today."""
+        return self.by_account.get((today or date.today()).isoformat(), {}).get(account, 0)
+
+    def check(self, players: list[Player], week: int, season: int, today: date | None = None,
+              account: str | None = None) -> bool:
+        """Look up these players (BATCH per request, within the daily cap and the account's share of
+        it). True if any outlook changed."""
         if not players or not enabled():
             return False
         day = (today or date.today()).isoformat()
+        share = _per_account()
         changed = False
         for i in range(0, len(players), BATCH):
             with self._lock:
                 if self.requests.get(day, 0) >= DAILY_REQUESTS:
                     log.info("Injury news: today's %d searches are used up", DAILY_REQUESTS)
                     break
+                mine = self.by_account.get(day, {})
+                if account is not None and mine.get(account, 0) >= share:
+                    break
                 self.requests = {day: self.requests.get(day, 0) + 1}
+                if account is not None:
+                    self.by_account = {day: {**mine, account: mine.get(account, 0) + 1}}
             batch = players[i:i + BATCH]
             try:
                 found = self._search(batch, week, season, day)

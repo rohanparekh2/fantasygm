@@ -330,7 +330,13 @@ export default function App() {
           <ChatPanel league={league.data!} me={me!} open={chatOpen} onClose={closeChat} chat={chat} setChat={setChat}
             question={question} onQuestionSent={() => setQuestion(null)}
             onOpenTrade={openTrade} onOpenPickup={openPickup}
-            onOpenLineup={() => { setPlayerId(null); setUrl({ tab: "lineup" }); }} />
+            onOpenLineup={() => { setPlayerId(null); setUrl({ tab: "lineup" }); }}
+            signedIn={!!user}
+            onSignIn={() => {
+              closeChat();
+              setAccountView({ kind: account.data?.signups === false ? "signin" : "signup",
+                reason: "Make a free account to ask your GM. Each account gets a few questions a day." });
+            }} />
           {playerId && (
             <PlayerDrawer league={league.data!} me={me!} id={playerId} onClose={closePlayer}
               onTrade={openTrade} onPickup={(add) => openPickup(add, null)} onAsk={ask} />

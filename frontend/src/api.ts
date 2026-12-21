@@ -109,6 +109,9 @@ export interface AssistantStatus {
   fallback: boolean;
   /** About how many free (Groq) questions are left today; null until Groq has said, or not on Groq. */
   free_left: number | null;
+  /** Each account's questions a day, and this account's left today (null when signed out: asking needs an account). */
+  per_day: number;
+  left_today: number | null;
   /** What to do when it isn't set up; `code` spans in backticks. */
   setup: string;
 }
@@ -126,6 +129,7 @@ export interface AskResult {
   /** Who answered: "claude" on a Groq chat means the free tier was out and Claude stepped in. */
   provider?: "groq" | "claude";
   free_left?: number | null;
+  left_today?: number; // the account's own questions left today
   error?: string; // no credentials, the API refused, ...
 }
 

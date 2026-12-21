@@ -139,3 +139,18 @@ def test_only_injured_players_are_looked_up(tmp_path):
     dst = Player("espn:-1", "Bucs D/ST", Sport.FOOTBALL, ("DST",), "TB", injury_status="QUESTIONABLE")
     gone = Player("espn:9", "Gone", Sport.FOOTBALL, ("RB",), "NYJ", injury_status="OUT", out_until_week=99)
     assert NewsDesk(tmp_path / "n.json").due([*healthy, dst, gone, IRVING, IRVING], WEEK) == [IRVING]
+
+
+def test_accounts_take_turns_with_the_days_searches(tmp_path, monkeypatch):
+    monkeypatch.setattr(news, "_per_account", lambda: 2)
+    monkeypatch.setattr(news.time, "sleep", lambda s: None)
+    d = NewsDesk(tmp_path / "n.json", http=mock.Mock(post=mock.Mock(return_value=mock.Mock(
+        status_code=200, json=lambda: answer([row()]), raise_for_status=lambda: None))))
+    players = [Player(f"espn:{i}", f"P{i}", Sport.FOOTBALL, ("RB",), "TB", injury_status="QUESTIONABLE") for i in range(8)]
+    day = date(2026, 12, 18)
+    d.check(players, WEEK, 2026, today=day, account="1")
+    assert d.used_by("1", day) == 2 and d.requests[day.isoformat()] == 2  # stopped at its share
+    d.check(players[4:], WEEK, 2026, today=day, account="2")
+    assert d.used_by("2", day) == 2 and d.requests[day.isoformat()] == 4
+    assert d.used_by("1", date(2026, 12, 19)) == 0  # a new day, a new share
+    assert NewsDesk(tmp_path / "n.json").used_by("1", day) == 2  # kept across restarts

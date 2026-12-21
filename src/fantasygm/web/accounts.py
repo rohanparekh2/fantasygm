@@ -65,7 +65,16 @@ CREATE TABLE IF NOT EXISTS secrets (
     secret BLOB NOT NULL,
     PRIMARY KEY (user_id, name)
 );
+CREATE TABLE IF NOT EXISTS usage (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    day TEXT NOT NULL,
+    n INTEGER NOT NULL,
+    PRIMARY KEY (user_id, kind, day)
+);
 """
+
+USAGE_DAYS = 7  # days of usage counts kept
 
 
 class AccountError(ValueError):
@@ -163,6 +172,18 @@ class YahooTokens:
 
     def save(self, tokens: dict) -> None:
         self.accounts.set_secret(self.user_id, "yahoo", tokens)
+
+
+def _today() -> str:
+    return time.strftime("%Y-%m-%d")
+
+
+def daily_limit(name: str, default: int) -> int:
+    """A per-account daily allowance from the environment (FANTASYGM_CHAT_PER_DAY and so on)."""
+    try:
+        return max(int(os.getenv(name, "").strip() or default), 0)
+    except ValueError:
+        return default
 
 
 class Accounts:
@@ -281,6 +302,35 @@ class Accounts:
     def remove_league(self, user_id: int, key: str) -> bool:
         with self._lock, self._db:
             return self._db.execute("DELETE FROM leagues WHERE user_id = ? AND key = ?", (user_id, key)).rowcount > 0
+
+    # --- Daily allowances (chat questions, injury-news searches) ---
+
+    def used(self, user_id: int, kind: str, day: str | None = None) -> int:
+        """How many of `kind` the account has used on `day` (today by default, the server's date)."""
+        rows = self._q("SELECT n FROM usage WHERE user_id = ? AND kind = ? AND day = ?",
+                       (user_id, kind, day or _today()))
+        return rows[0]["n"] if rows else 0
+
+    def take(self, user_id: int, kind: str, limit: int, n: int = 1, day: str | None = None) -> bool:
+        """Count `n` more of today's `kind` for the account, if that stays within `limit`. Checking and
+        counting happen together, so two requests at once can't both slip under the limit."""
+        day = day or _today()
+        with self._lock, self._db:
+            row = self._db.execute("SELECT n FROM usage WHERE user_id = ? AND kind = ? AND day = ?",
+                                   (user_id, kind, day)).fetchone()
+            if (row["n"] if row else 0) + n > limit:
+                return False
+            self._db.execute("INSERT INTO usage (user_id, kind, day, n) VALUES (?, ?, ?, ?) "
+                             "ON CONFLICT (user_id, kind, day) DO UPDATE SET n = n + excluded.n",
+                             (user_id, kind, day, n))
+            oldest = time.strftime("%Y-%m-%d", time.localtime(time.time() - USAGE_DAYS * 86400))
+            self._db.execute("DELETE FROM usage WHERE day < ?", (oldest,))
+        return True
+
+    def give_back(self, user_id: int, kind: str, n: int = 1, day: str | None = None) -> None:
+        """Undo a take that didn't get used (the question failed before it was answered)."""
+        self._q("UPDATE usage SET n = MAX(n - ?, 0) WHERE user_id = ? AND kind = ? AND day = ?",
+                (n, user_id, kind, day or _today()))
 
     # --- Other saved logins (Yahoo's tokens) ---
 

@@ -319,17 +319,20 @@ class Store:
 
         if not news.enabled():
             return 0
-        looked = 0
-        for (owner, key), ll in list(self.leagues.items()):
+        looked, desk = 0, news.desk()
+        # Accounts take turns: the one with the fewest searches today goes first (each has a share
+        # of the day's searches too, news.PER_ACCOUNT). A player looked up for one league counts for all.
+        open_leagues = sorted(self.leagues.items(), key=lambda item: desk.used_by(str(item[0][0])))
+        for (owner, key), ll in open_leagues:
             league = ll.league
             if ll.source.demo or league.sport is not Sport.FOOTBALL:
                 continue
             teams = sorted(league.teams, key=lambda t: t.id != league.my_team_id)
-            due = news.desk().due([p for t in teams for p in t.roster], league.current_week)[:news.BATCH * 2]
+            due = desk.due([p for t in teams for p in t.roster], league.current_week)[:news.BATCH * 2]
             if not due:
                 continue
             looked += len(due)
-            if news.desk().check(due, league.current_week, league.season):
+            if desk.check(due, league.current_week, league.season, account=str(owner)):
                 try:
                     self.get(key, refresh=True, user_id=owner)
                 except Exception as e:  # keep serving the last good copy

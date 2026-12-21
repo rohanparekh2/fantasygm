@@ -250,7 +250,9 @@ def test_player_detail(client):
 
 
 def test_assistant_status_and_demo_odds_history(client):
-    assert set(client.get("/api/assistant").json()) == {"configured", "provider", "fallback", "setup", "free_left"}
+    status = client.get("/api/assistant").json()
+    assert set(status) == {"configured", "provider", "fallback", "setup", "free_left", "per_day", "left_today"}
+    assert status["left_today"] is None  # signed out
     out = client.get("/api/leagues/demo-football/outlook?sims=300").json()
     assert out["history"] == []  # demo leagues don't change, so they keep no history
 
@@ -264,3 +266,38 @@ def test_offline_setting_keeps_the_basketball_demo_off_nba_com(monkeypatch):
     monkeypatch.setattr(demo, "_real_nba_league", no_network)
     league, _ = demo_basketball()  # real players asked for, but FANTASYGM_OFFLINE (conftest) wins
     assert len(league.teams) == 10
+
+
+def test_each_account_gets_a_few_questions_a_day(monkeypatch):
+    from fantasygm.web.assistant import Assistant, AssistantError
+
+    monkeypatch.setenv("FANTASYGM_CHAT_PER_DAY", "2")
+    answers = iter([{"conversation_id": "c", "text": "Start him.", "cards": []}, AssistantError("Groq is down."),
+                    {"conversation_id": "c", "text": "Sit him.", "cards": []}])
+
+    def fake_ask(self, *a, **k):
+        a = next(answers)
+        if isinstance(a, Exception):
+            raise a
+        return a
+
+    monkeypatch.setattr(Assistant, "ask", fake_ask)
+    sources = [Source("demo-football", "Demo football", Sport.FOOTBALL, Platform.FAKE, True, lambda refresh: demo_football())]
+    c = TestClient(create_app(Store(sources, NO_CREDENTIALS)))
+    question = {"me": "t0", "question": "Who do I start?"}
+    no_account = c.post("/api/leagues/demo-football/ask", json=question)
+    assert no_account.status_code == 401 and no_account.json()["account"]  # the chat needs an account
+
+    c.post("/api/account/signup", json={"email": "me@example.com", "password": "correct horse"})
+    assert c.get("/api/assistant").json()["left_today"] == 2
+    first = wait(c, c.post("/api/leagues/demo-football/ask", json=question).json()["job_id"])
+    assert first["result"]["text"] == "Start him." and first["result"]["left_today"] == 1
+    failed = wait(c, c.post("/api/leagues/demo-football/ask", json=question).json()["job_id"])
+    assert failed["result"]["error"] and failed["result"]["left_today"] == 1  # not answered: not counted
+    assert wait(c, c.post("/api/leagues/demo-football/ask", json=question).json()["job_id"])["result"]["left_today"] == 0
+    over = c.post("/api/leagues/demo-football/ask", json=question)
+    assert over.status_code == 429 and "2 questions" in over.json()["detail"]
+
+    c.post("/api/account/logout")  # another account has its own
+    c.post("/api/account/signup", json={"email": "you@example.com", "password": "correct horse"})
+    assert c.get("/api/assistant").json()["left_today"] == 2

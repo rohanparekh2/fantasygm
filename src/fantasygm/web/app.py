@@ -33,7 +33,7 @@ from fantasygm.engine.week import no_matchup_reason, week_odds
 from fantasygm.loader import current_season
 from fantasygm.models import Platform, ScoringType, Sport, Trade
 from fantasygm.web import cards, connections, history
-from fantasygm.web.accounts import AccountError, User
+from fantasygm.web.accounts import AccountError, User, daily_limit
 from fantasygm.web import serialize
 from fantasygm.web.assistant import Assistant, AssistantError, status as assistant_status_info
 from fantasygm.web.store import Job, LoadedLeague, Store
@@ -48,6 +48,9 @@ class EvaluateRequest(BaseModel):
     give: list[str] = Field(default_factory=list)
     get: list[str] = Field(default_factory=list)
     sims: int = Field(2000, ge=100, le=20000)
+
+
+CHAT_PER_DAY = 25  # each account's questions a day (FANTASYGM_CHAT_PER_DAY); a question usually takes 1-3 requests
 
 
 class AskRequest(BaseModel):
@@ -663,25 +666,44 @@ def create_app(store: Store | None = None) -> FastAPI:
 
     assistant = Assistant(with_card)
 
+    def chat_per_day() -> int:
+        return daily_limit("FANTASYGM_CHAT_PER_DAY", CHAT_PER_DAY)
+
     @app.get("/api/assistant")
-    def assistant_status():
-        return {**assistant_status_info(), "free_left": assistant.free_left()}
+    def assistant_status(request: Request):
+        """The chat's setup, the questions the free tier has left (shared by everyone), and the
+        account's own questions left today (None when signed out: asking needs an account)."""
+        user, limit = user_of(request), chat_per_day()
+        mine = max(limit - accounts.used(user.id, "chat"), 0) if user else None
+        return {**assistant_status_info(), "free_left": assistant.free_left(), "per_day": limit, "left_today": mine}
 
     @app.post("/api/leagues/{key}/ask")
     def ask(request: Request, key: str, body: AskRequest):
-        """Answer a question about the league, in the background: the model may run several simulations."""
+        """Answer a question about the league, in the background: the model may run several simulations.
+        Each account gets FANTASYGM_CHAT_PER_DAY questions a day, so nobody can use up the free tier
+        (or the paid fallback) for everyone else."""
+        user = need_user(request)
         ll = loaded(request, key)
         check_team(ll, body.me)
+        limit = chat_per_day()
+        if not accounts.take(user.id, "chat", limit):
+            raise HTTPException(429, f"You've asked your {limit} questions for today. You get {limit} more tomorrow."
+                                if limit else "The chat is turned off here.")
 
         def work(job: Job) -> dict:
             try:
                 # Conversations are kept per account: another account's conversation id starts a new one.
-                return assistant.ask(ll, f"{ll.source.owner}:{uid(request)}:{key}", body.me, body.question,
-                                     body.conversation_id, job)
+                out = assistant.ask(ll, f"{ll.source.owner}:{user.id}:{key}", body.me, body.question,
+                                    body.conversation_id, job)
             except AssistantError as e:
-                return {"conversation_id": body.conversation_id, "text": None, "cards": [], "error": str(e)}
+                accounts.give_back(user.id, "chat")  # not answered: it doesn't count
+                out = {"conversation_id": body.conversation_id, "text": None, "cards": [], "error": str(e)}
+            except Exception:
+                accounts.give_back(user.id, "chat")
+                raise
+            return {**out, "left_today": max(limit - accounts.used(user.id, "chat"), 0)}
 
-        return {"job_id": store.start_job(work, chat=True, owner=uid(request)).id}
+        return {"job_id": store.start_job(work, chat=True, owner=user.id).id}
 
     @app.get("/api/jobs/{job_id}")
     def job(request: Request, job_id: str):
