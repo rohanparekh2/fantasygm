@@ -15,11 +15,12 @@ ESPN's projection for the current week when available.
 from __future__ import annotations
 
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import replace
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fantasygm.adapters.base import PlatformAdapter, in_injured_slot, out_until_week
 from fantasygm.data.static import StaticFootballProjections
@@ -334,17 +335,20 @@ def parse_eliminated(raw_schedule: list[dict], regular_weeks: int, seeds: set[st
     return out
 
 
-def parse_rules(raw: dict, current_week: int, activity: list[Any] = ()) -> LeagueRules:
+def parse_rules(raw: dict, current_week: int, activity: list[Any] = (), week_end: date | None = None) -> LeagueRules:
     """Pickup limits from acquisitionSettings (-1 or missing: none), each team's pickups from its
     transactionCounter, and recent pickups from the league's activity feed. ESPN pickups can play
-    the same day."""
+    the same day. A matchup limit "per scoring period" (basketball) is a limit a day."""
     acq = (raw.get("settings") or {}).get("acquisitionSettings") or {}
 
     def limit(key: str) -> int | None:
         v = acq.get(key)
         return int(v) if isinstance(v, (int, float)) and v > 0 else None
 
-    rules = LeagueRules(adds_per_week=limit("matchupAcquisitionLimit"), adds_per_season=limit("acquisitionLimit"))
+    per_matchup = limit("matchupAcquisitionLimit")
+    daily = bool(acq.get("matchupLimitPerScoringPeriod")) and per_matchup is not None
+    rules = LeagueRules(adds_per_week=None if daily else per_matchup, adds_per_season=limit("acquisitionLimit"),
+                        adds_per_day=per_matchup if daily else None, week_end=week_end if daily else None)
     deadline = ((raw.get("settings") or {}).get("tradeSettings") or {}).get("deadlineDate")
     if isinstance(deadline, (int, float)) and deadline > 0:
         rules.trade_deadline = datetime.fromtimestamp(deadline / 1000, timezone.utc)
@@ -399,6 +403,31 @@ def log_projections(
         plog.record_actuals(actuals)
     except Exception as e:  # bookkeeping; never worth failing a league load over
         log.warning("Couldn't log projections: %s", e)
+
+
+ESPN_TZ = ZoneInfo("America/New_York")  # NBA game times, read as the date they're played on
+
+
+def espn_week_dates(opening: date, matchup_periods: dict, final: date | None = None) -> dict[int, tuple[date, date]]:
+    """Matchup week -> (first day, last day). `matchup_periods` is ESPN's {"1": [1], ..., "19": [19, 20]}:
+    each matchup's calendar weeks. Week 1 runs from opening day to the Sunday after it; week k from
+    the Monday k-1 weeks after that week's start, through Sunday."""
+    first_sunday = opening + timedelta(days=(6 - opening.weekday()) % 7)
+
+    def span(week: int) -> tuple[date, date]:
+        if week <= 1:
+            return opening, first_sunday
+        monday = first_sunday + timedelta(days=1 + 7 * (week - 2))
+        return monday, monday + timedelta(days=6)
+
+    out = {}
+    for matchup, weeks in matchup_periods.items():
+        weeks = [int(w) for w in weeks] or [int(matchup)]
+        first, last = span(min(weeks))[0], span(max(weeks))[1]
+        if final is not None:
+            last = min(last, final)
+        out[int(matchup)] = (first, last)
+    return out
 
 
 class ESPNAdapter(PlatformAdapter):
@@ -507,7 +536,7 @@ class ESPNAdapter(PlatformAdapter):
         except Exception as e:  # recent pickups only mark streaming spots
             log.warning("Couldn't read ESPN recent activity: %s", e)
             activity = []
-        league.rules = parse_rules(raw, current_week, activity)
+        league.rules = parse_rules(raw, current_week, activity, (week_dates.get(current_week) or (None, None))[1])
         if current_week > regular_weeks:
             league.playoff_seeds = {
                 str(t.team_id): int(t.standing) for t in lg.teams
@@ -547,18 +576,21 @@ class ESPNAdapter(PlatformAdapter):
 
     @staticmethod
     def _week_dates(lg: Any) -> dict[int, tuple[date, date]]:
-        """Basketball matchup periods span many daily scoring periods; date them from the pro schedule."""
-        day_of: dict[int, date] = {}
+        """Basketball matchup weeks, dated. ESPN's daily scoring period N is opening day plus N-1 days
+        (opening day is read off the pro schedule). The league's matchup periods are lists of calendar
+        weeks, Monday to Sunday, the first running from opening day to that Sunday; a playoff round
+        can take two. See espn_week_dates."""
+        offsets: Counter[date] = Counter()
         for games in getattr(lg, "pro_schedule", {}).values():
             for period, entries in games.items():
-                if entries:
-                    day_of[int(period)] = datetime.fromtimestamp(entries[0]["date"] / 1000).date()
-        out = {}
-        for week, periods in (lg.settings.matchup_periods or {}).items():
-            days = [day_of[int(p)] for p in periods if int(p) in day_of]
-            if days:
-                out[int(week)] = (min(days), max(days))
-        return out
+                for e in entries[:1]:
+                    day = datetime.fromtimestamp(e["date"] / 1000, ESPN_TZ).date()
+                    offsets[day - timedelta(days=int(period) - 1)] += 1
+        if not offsets:
+            return {}
+        opening = offsets.most_common(1)[0][0]
+        final = opening + timedelta(days=int(getattr(lg, "finalScoringPeriod", 0) or 0) - 1)
+        return espn_week_dates(opening, lg.settings.matchup_periods or {}, final if final > opening else None)
 
     @staticmethod
     def _football_projections(players: list[Any], current_week: int, final_week: int) -> StaticFootballProjections:

@@ -392,3 +392,18 @@ def test_yahoo_app_without_fantasy_permission_explains_and_forgets_the_login(mon
     with pytest.raises(RuntimeError):
         y.load_league("25220", Sport.BASKETBALL)
     assert y.is_authorized()  # other errors keep the login
+
+
+def test_espn_basketball_weeks_are_calendar_weeks_from_opening_day():
+    from datetime import date
+
+    from fantasygm.adapters.espn import espn_week_dates
+
+    periods = {"1": [1], "2": [2], "10": [10], "19": [19, 20], "21": [23, 24]}
+    weeks = espn_week_dates(date(2026, 10, 20), periods, final=date(2027, 4, 11))  # opening night: a Tuesday
+    assert weeks[1] == (date(2026, 10, 20), date(2026, 10, 25))  # to the first Sunday
+    assert weeks[2] == (date(2026, 10, 26), date(2026, 11, 1))
+    assert weeks[10] == (date(2026, 12, 21), date(2026, 12, 27))
+    assert weeks[19] == (date(2027, 2, 22), date(2027, 3, 7))  # a two-week playoff round
+    assert weeks[21] == (date(2027, 3, 22), date(2027, 4, 4))
+    assert espn_week_dates(date(2026, 10, 20), {"24": [24]}, final=date(2027, 4, 1))[24][1] == date(2027, 4, 1)

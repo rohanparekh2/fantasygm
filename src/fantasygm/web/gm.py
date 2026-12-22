@@ -29,6 +29,7 @@ import os
 import threading
 import time
 from dataclasses import dataclass, replace
+from datetime import date
 from typing import Callable
 
 from fantasygm.engine import (
@@ -158,7 +159,8 @@ def _pickup_step(ll: LoadedLeague, team_id: str) -> dict | None:
     if more:
         detail += f" {more} more {'pickup' if more == 1 else 'pickups'} on the list."
     return _step("pickup", f"Add {o.add.name}, drop {o.drop.name}", detail.strip(), value, unit, "pickups",
-                 [o.add, o.drop], bid=bid)
+                 [o.add, o.drop], bid=bid, plan_drops=[x.drop.id for x in sp.plan],
+                 move_on=(o.move_on or date.today()).isoformat())
 
 
 def _trade_step(ll: LoadedLeague, team_id: str) -> dict | None:
@@ -212,18 +214,25 @@ def _block_step(sc: Scout, league: League, pickup: dict | None, keep: set[str] =
             pickup["detail"] = (pickup["detail"].rstrip() + f" It also keeps him from {opp}: "
                                 "he's one of the free agents who'd help them most.").strip()
             return None
-    pickup_drop = {x["id"] for x in pickup["players"][1:2]} if pickup is not None else set()
+    # Drops the pickup list already uses (the plan's first pickup, and the ones after it).
+    pickup_drop = set(pickup.get("plan_drops") or [x["id"] for x in pickup["players"][1:2]]) if pickup is not None else set()
     # First a block that fits beside the pickup (another drop); failing that, one in its place (its drop).
     for instead in (False, True):
         taken = set(keep) | (set() if instead else pickup_drop)
         for b in sc.blocks:
-            drop, after = next(((d, v) for d, v in b.my_options if d.id not in taken), (None, None))
-            if drop is None or after is None or after - b.now < -tol or after - b.if_they_add < tol:
+            drop, after, later = next(((d, v, l) for d, v, l in b.my_options if d.id not in taken), (None, None, 0.0))
+            # It must cost me nothing, this week and after it, and keep something from them.
+            if drop is None or after is None or after - b.now + later < -tol or after - b.if_they_add < tol:
                 continue
             if instead and drop.id not in pickup_drop:
                 continue  # it would have fit beside the pickup, and didn't qualify there
-            return _block(replace(b, my_drop=drop, if_i_add=after), opp, sc.unit,
+            step = _block(replace(b, my_drop=drop, if_i_add=after), opp, sc.unit,
                           pickup["players"][0]["name"] if instead else None)
+            daily = league.rules.adds_per_day
+            if not instead and pickup is not None and daily == 1 and pickup.get("move_on") == date.today().isoformat():
+                step["detail"] += (f" You can make one pickup a day, so today it's this or "
+                                   f"{pickup['players'][0]['name']}.")
+            return step
     return None
 
 

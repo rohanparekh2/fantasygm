@@ -447,3 +447,20 @@ def test_basketball_streams_count_the_weeks_after_this_one():
     plan = stream_plan(league, sport, "t0", n_sims=500, today=MON)
     assert all(o.total > 0 for o in plan.options)
     assert not any(o.add == busy and o.drop == drop for o in plan.options)
+
+
+def test_espn_daily_pickup_limit():
+    from datetime import date
+
+    raw = {"settings": {"acquisitionSettings": {"matchupAcquisitionLimit": 1, "matchupLimitPerScoringPeriod": True,
+                                                "acquisitionLimit": -1}},
+           "teams": [{"id": 2, "transactionCounter": {"matchupAcquisitionTotals": {"10": 3}, "acquisitions": 12}}]}
+    rules = espn_rules(raw, 10, week_end=date(2026, 12, 27))
+    assert rules.adds_per_day == 1 and rules.adds_per_week is None and rules.adds_per_season is None
+    assert rules.adds_left("2", today=date(2026, 12, 21)) == 7  # Monday: one a day through Sunday
+    rules.recent_adds["2"] = [("espn:1", date(2026, 12, 25))]
+    assert rules.adds_left("2", today=date(2026, 12, 25)) == 2  # today's is used; Saturday and Sunday left
+    assert rules.adds_left("2", today=date(2026, 12, 27)) == 1
+    assert "1 pickup a day" in rules.describe("2")
+    weekly = espn_rules({"settings": {"acquisitionSettings": {"matchupAcquisitionLimit": 2}}}, 10)
+    assert weekly.adds_per_week == 2 and weekly.adds_per_day is None

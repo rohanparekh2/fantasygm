@@ -11,7 +11,9 @@
   planner picks for them), and me adding him first (with the drop that costs me least). The gap
   between the last two is what grabbing him is worth to me: what it keeps from them plus what he
   does for me. In a league where every category counts, it's measured in categories won; otherwise
-  in the chance to win.
+  in the chance to win. My drop is chosen as the pickup planner would (basketball): this week's change
+  plus what the swap does to the team's typical week, times the weeks left, so a player who's out this
+  week but back after it isn't dropped for free.
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ from datetime import date
 import numpy as np
 
 from fantasygm.engine.startsit import SlotPick, start_sit
-from fantasygm.engine.streaming import _first_day, _with_move, replaceable_players, stream_plan
+from fantasygm.engine.streaming import _first_day, _team_weeks, _with_move, replaceable_players, stream_plan
 from fantasygm.engine.week import StatOdds, can_drop, matchup_outlook
 from fantasygm.models import League, Player, ScoringType, Team
 from fantasygm.randomness import RandomSource
@@ -46,8 +48,9 @@ class Block:
     now: float  # my chance to win (or categories expected), as things stand
     if_they_add: float
     if_i_add: float | None
-    # Every drop I could make for him, best first: (player, my number after the move).
-    my_options: tuple[tuple[Player, float], ...] = ()
+    # Every drop I could make for him, best first: (player, my number this week after the move, what
+    # the swap does to the weeks after this one, in the same units).
+    my_options: tuple[tuple[Player, float, float], ...] = ()
 
     @property
     def worth(self) -> float:
@@ -85,6 +88,19 @@ def _measure(league: League, sport: SportModule, me: Team, them: Team, n_sims: i
     theirs = sport.sample_team_week(them, week, league, RandomSource(seed), n_sims)
     r = sport.score_matchup(mine, theirs, league.scoring)
     return float(np.mean(r.wins > r.losses)), float(np.mean(r.wins))
+
+
+def _later(league: League, sport: SportModule, me: Team):
+    """(add, drop) -> what the swap does to the weeks after this one (basketball, as the pickup planner
+    counts it); 0 in football, whose drops are bench players already."""
+    if not isinstance(sport, BasketballModule):
+        return lambda add, drop: 0.0
+    ahead = max(0, len(_team_weeks(league, me.id)) - 1)
+    if not ahead:
+        return lambda add, drop: 0.0
+    moments = {t.id: sport.week_moments(t, league) for t in league.teams}
+    base = sport.strength(me, league, moments)
+    return lambda add, drop: (sport.strength(_with_move(me, add, drop, None), league, moments) - base) * ahead
 
 
 def scout(league: League, sport: SportModule, team_id: str, *, n_sims: int = 4000, plan_sims: int = 2000,
@@ -149,11 +165,13 @@ def scout(league: League, sport: SportModule, team_id: str, *, n_sims: int = 400
     basketball = isinstance(sport, BasketballModule) and week in league.week_dates
     start = _first_day(league, week, today) if basketball else None
     drops = [] if out.my_adds_left == 0 else replaceable_players(league, sport, me, today=today)
+    later = _later(league, sport, me)
     for o in threats:
         if_they = _measure(league, sport, me, _with_move(them, o.add, o.drop, start), n_sims, seed)[pick]
-        options = sorted(((d, _measure(league, sport, _with_move(me, o.add, d, start), them, n_sims, seed)[pick])
+        options = sorted(((d, _measure(league, sport, _with_move(me, o.add, d, start), them, n_sims, seed)[pick],
+                           later(o.add, d))
                           for d in drops if can_drop(me, o.add, d, lambda p: p.available(week))),
-                         key=lambda x: -x[1])
+                         key=lambda x: -(x[1] + x[2]))
         best = options[0] if options else None
         out.blocks.append(Block(o.add, o.drop, best[0] if best else None, now, if_they,
                                 best[1] if best else None, tuple(options)))

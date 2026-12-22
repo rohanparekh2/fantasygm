@@ -327,8 +327,20 @@ def _plan(league: League, sport: SportModule, me: Team, first: list[StreamOption
     bar = MIN_GAIN["categories" if league.scoring.scoring_type is ScoringType.H2H_CATEGORIES else "win"]
     scale = stakes.scale if stakes is not None and stakes.objective == "title" else 1.0
     bar *= scale  # in title odds: as much as 1 pt chance to win in a typical week ahead
-    while options and len(plan) < limit and options[0].total >= bar:
-        move = options[0]
+    per_day = league.rules.adds_per_day
+
+    def fits(o: StreamOption) -> bool:
+        """Room for it on its day, under a daily pickup limit."""
+        if per_day is None:
+            return True
+        day = o.move_on or today
+        used = sum(1 for p in plan if (p.move_on or today) == day)
+        return used + (league.rules.adds_today(me.id, today) if day == today else 0) < per_day
+
+    while len(plan) < limit:
+        move = next((o for o in options if fits(o)), None)
+        if move is None or move.total < bar:
+            break
         plan.append(move)
         if len(plan) == limit:
             break

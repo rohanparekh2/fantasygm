@@ -114,6 +114,10 @@ class LeagueRules:
     """Roster-move rules, as the platform reports them. None means no limit (or unknown)."""
 
     adds_per_week: int | None = None  # pickups per matchup week
+    # Pickups per day (ESPN's matchup limit "per scoring period"), and the current week's last day,
+    # so the days left can be counted.
+    adds_per_day: int | None = None
+    week_end: date | None = None
     adds_per_season: int | None = None
     adds_this_week: dict[str, int] = field(default_factory=dict)  # team id -> pickups made this week
     adds_this_season: dict[str, int] = field(default_factory=dict)
@@ -134,11 +138,21 @@ class LeagueRules:
             return True
         return self.trade_deadline_week is not None and current_week > self.trade_deadline_week
 
-    def adds_left(self, team_id: str) -> int | None:
-        """Pickups the team can still make this week (None: unlimited)."""
+    def adds_today(self, team_id: str, today: date | None = None) -> int:
+        """Pickups the team made today, from the league's recent activity."""
+        today = today or date.today()
+        return sum(1 for _, d in self.recent_adds.get(team_id, []) if d == today)
+
+    def adds_left(self, team_id: str, today: date | None = None) -> int | None:
+        """Pickups the team can still make this week (None: unlimited). With a daily limit: the
+        limit for each day left in the week, less today's pickups."""
         left = []
         if self.adds_per_week is not None:
             left.append(self.adds_per_week - self.adds_this_week.get(team_id, 0))
+        if self.adds_per_day is not None:
+            today = today or date.today()
+            days = max((self.week_end - today).days + 1, 1) if self.week_end else 1
+            left.append(self.adds_per_day * days - self.adds_today(team_id, today))
         if self.adds_per_season is not None:
             left.append(self.adds_per_season - self.adds_this_season.get(team_id, 0))
         return max(min(left), 0) if left else None
@@ -147,6 +161,9 @@ class LeagueRules:
         parts = []
         if self.adds_per_week is not None:
             parts.append(f"{self.adds_this_week.get(team_id, 0)} of {self.adds_per_week} pickups used this week")
+        if self.adds_per_day is not None:
+            n = self.adds_per_day
+            parts.append(f"{n} pickup{'' if n == 1 else 's'} a day ({self.adds_today(team_id)} used today)")
         if self.adds_per_season is not None:
             parts.append(f"{self.adds_this_season.get(team_id, 0)} of {self.adds_per_season} this season")
         if not parts:

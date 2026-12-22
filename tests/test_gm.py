@@ -239,18 +239,24 @@ def test_a_block_takes_another_drop_than_the_pickup_or_none_that_costs_me(footba
     pickup = {"players": [{"id": "x", "name": "Pickup Guy"}, {"id": a.id, "name": a.name}], "detail": "Do it."}
 
     # The best drop is the pickup's: the next best is used instead.
-    blk = Block(fa, c, a, 0.6, 0.55, 0.61, ((a, 0.61), (b, 0.60)))
+    blk = Block(fa, c, a, 0.6, 0.55, 0.61, ((a, 0.61, 0.0), (b, 0.60, 0.0)))
     s = gm._block_step(_scout_with(league, [blk]), league, pickup)
     assert s["kind"] == "block" and s["players"][1]["id"] == b.id and not s["instead"]
     assert "60% to 55%" in s["detail"] and f"drop {b.name}" in s["detail"]
+    # Nor a drop a later pickup on the list uses.
+    listed = {**pickup, "plan_drops": [a.id, b.id]}
+    assert gm._block_step(_scout_with(league, [blk]), league, listed)["instead"]
     # A drop the lineup starts is kept, too.
     assert gm._block_step(_scout_with(league, [blk]), league, pickup, {b.id}) ["instead"]
     # Only the pickup's drop works: offered in place of the pickup.
-    only = Block(fa, c, a, 0.6, 0.55, 0.61, ((a, 0.61), (b, 0.40)))
+    only = Block(fa, c, a, 0.6, 0.55, 0.61, ((a, 0.61, 0.0), (b, 0.40, 0.0)))
     s = gm._block_step(_scout_with(league, [only]), league, pickup)
     assert s["instead"] and s["title"].startswith(f"Or add {fa.name} instead of Pickup Guy")
+    # Free this week, but the drop costs me after it (he's back next week): no block.
+    later = Block(fa, c, b, 0.6, 0.55, 0.65, ((b, 0.65, -0.3),))
+    assert gm._block_step(_scout_with(league, [later]), league, None) is None
     # Grabbing him would cost me more than it keeps from them: no block.
-    costly = Block(fa, c, b, 0.6, 0.59, 0.50, ((b, 0.50),))
+    costly = Block(fa, c, b, 0.6, 0.59, 0.50, ((b, 0.50, 0.0),))
     assert gm._block_step(_scout_with(league, [costly]), league, None) is None
     # He's already the pickup: the pickup says so.
     same = {"players": [{"id": fa.id, "name": fa.name}, {"id": a.id, "name": a.name}], "detail": "Do it."}
