@@ -355,3 +355,40 @@ def test_yahoo_login_reads_the_code_from_the_pasted_address(monkeypatch):
     assert "redirect_uri=https%3A%2F%2Flocalhost%3A8000%2Fyahoo" in y.authorize_url()
     monkeypatch.setenv("YAHOO_REDIRECT_URI", "https://example.test/cb")
     assert YahooAdapter("key", "secret").redirect_uri == "https://example.test/cb"
+
+
+def test_yahoo_app_without_fantasy_permission_explains_and_forgets_the_login(monkeypatch):
+    import pytest
+
+    from fantasygm.adapters.yahoo import YahooAdapter
+    from fantasygm.config import ConfigError
+
+    class Tokens:
+        tokens = {"refresh_token": "r", "consumer_key": "key"}
+
+        def load(self):
+            return self.tokens
+
+        def clear(self):
+            self.tokens = None
+
+    store = Tokens()
+    y = YahooAdapter("key", "secret", interactive=False, token_store=store)
+    assert y.is_authorized()
+
+    def refused(*_):
+        raise RuntimeError(b'{"error": {"description": "This application is not authorized to perform this action."}}')
+
+    monkeypatch.setattr(y, "_load_league", refused)
+    with pytest.raises(ConfigError, match="approves each app"):
+        y.load_league("25220", Sport.BASKETBALL)
+    assert store.tokens is None and not y.is_authorized()  # the next try asks for a fresh login
+
+    def other(*_):
+        raise RuntimeError("something else")
+
+    store.tokens = {"refresh_token": "r", "consumer_key": "key"}
+    monkeypatch.setattr(y, "_load_league", other)
+    with pytest.raises(RuntimeError):
+        y.load_league("25220", Sport.BASKETBALL)
+    assert y.is_authorized()  # other errors keep the login

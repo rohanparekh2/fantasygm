@@ -29,6 +29,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlencode
 
 from fantasygm.adapters.base import NeedsLogin, PlatformAdapter, find_key, in_injured_slot, out_until_week
+from fantasygm.config import ConfigError
 from fantasygm.models import (
     Category,
     League,
@@ -53,6 +54,8 @@ TOKEN_URL = "https://api.login.yahoo.com/oauth2/get_token"
 # Where Yahoo sends the browser after the user approves. It must match the app registered at
 # developer.yahoo.com exactly; it need not load, since the code is read from the address.
 DEFAULT_REDIRECT = "https://localhost:8000/yahoo"
+# What Yahoo says when the app (not the user) isn't approved for Fantasy data, or lacks the permission.
+NOT_ALLOWED = "not authorized to perform this action"
 
 GAME_CODES = {Sport.BASKETBALL: "nba", Sport.FOOTBALL: "nfl"}
 
@@ -448,7 +451,30 @@ class YahooAdapter(PlatformAdapter):
             sc.refresh_access_token()
         return sc
 
+    def forget_login(self) -> None:
+        if self.token_store is not None:
+            self.token_store.clear()
+        else:
+            self.token_file.unlink(missing_ok=True)
+
     def load_league(self, league_id: str, sport: Sport, season: int | None = None) -> League:
+        try:
+            return self._load_league(league_id, sport, season)
+        except RuntimeError as e:
+            if NOT_ALLOWED not in str(e):
+                raise
+            # Yahoo refuses the app itself: since mid-2026 an app reads Fantasy data only once Yahoo has
+            # approved it (sports.yahoo.com/developer/access), and it also needs the Fantasy Sports
+            # permission. Forget this login, so the next try asks for a fresh one once that's sorted.
+            self.forget_login()
+            raise ConfigError(
+                "Yahoo signed you in but won't share league data with this app yet. Yahoo now approves each "
+                "app for its Fantasy Sports API by hand: the app's owner applies at "
+                "sports.yahoo.com/developer/access with the app's Client ID (and the app needs the "
+                "Fantasy Sports Read permission). Once Yahoo approves it, try again and log in to Yahoo once more."
+            ) from None
+
+    def _load_league(self, league_id: str, sport: Sport, season: int | None = None) -> League:
         import yahoo_fantasy_api as yfa
 
         game = yfa.Game(self._session(), GAME_CODES[sport])

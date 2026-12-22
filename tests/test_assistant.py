@@ -495,3 +495,46 @@ def test_a_lineup_question_without_a_card_gets_one_reminder(ll, monkeypatch):
     out = groq_assistant(handler).ask(ll, "demo-football", "t0", "Who should I start this week?", None, Job("l1"))
     assert [c["kind"] for c in out["cards"]] == ["lineup"] and not script
     assert "lineup card" in requests[2]["messages"][-1]["content"]
+
+
+def _bye_round(ll):
+    """A copy of the demo league in the first playoff round, with t0 (the top seed) on a bye."""
+    import copy
+
+    from fantasygm.models import Matchup
+
+    league = copy.deepcopy(ll.league)
+    league.current_week = league.regular_season_weeks + 1
+    league.progress = None
+    league.playoff_seeds = {f"t{i}": i + 1 for i in range(6)}
+    w = league.current_week
+    league.schedule = [m for m in league.schedule if m.week < w] + [
+        Matchup(w, "t2", "t5", "playoff"), Matchup(w, "t3", "t4", "playoff")]
+    return LoadedLeague(source=None, league=league, sport=ll.sport)
+
+
+def test_a_start_sit_question_on_a_playoff_bye_answers_for_next_round(ll):
+    bye = _bye_round(ll)
+    rb = [p for p in bye.league.team("t0").roster if "RB" in p.positions][:2]
+    for week in ("this", "next"):
+        c = A.Context(bye, "t0", lambda _ll, result, _n: {**result, "card_id": "c1"}, cards=[],
+                      question=f"Should I start {rb[0].name} or {rb[1].name} next round?")
+        out = A.this_week(c, week)
+        assert out["week"] == bye.league.current_week + 1
+        assert "next round" in out["summary"] and "average playoff team" in out["summary"]
+        assert rb[0].name in out["summary"] and rb[1].name in out["summary"]
+        assert [k["kind"] for k in c.cards] == ["lineup"]
+        assert c.cards[0]["result"]["week"] == bye.league.current_week + 1
+    # Asked about this week, a bye still says so, then gives next round's lineup.
+    c = A.Context(bye, "t0", lambda _ll, result, _n: {**result, "card_id": "c1"}, cards=[], question="Who do I start?")
+    out = A.this_week(c)
+    assert out["summary"].startswith("You have a bye this round") and "For next round" in out["summary"]
+
+
+def test_next_week_in_the_regular_season(ll):
+    c = A.Context(ll, "t0", lambda _ll, result, _n: {**result, "card_id": "c1"}, cards=[],
+                  question="Who should I start next week?")
+    out = A.this_week(c, "this")  # the question says next week, even if the model didn't
+    w = ll.league.current_week + 1
+    assert out["week"] == w and out["summary"].startswith(f"For week {w}") and out["lineup"]
+    assert A._written_answer("this_week", out) == out["summary"]

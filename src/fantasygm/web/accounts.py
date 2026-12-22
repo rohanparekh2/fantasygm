@@ -187,6 +187,9 @@ class YahooTokens:
     def save(self, tokens: dict) -> None:
         self.accounts.set_secret(self.user_id, "yahoo", tokens)
 
+    def clear(self) -> None:
+        self.accounts.delete_secret(self.user_id, "yahoo")
+
 
 def _today() -> str:
     return time.strftime("%Y-%m-%d")
@@ -399,6 +402,9 @@ class Accounts:
         sealed = self.vault.seal(json.dumps(value).encode(), f"user:{user_id}|{name}")
         self._q("INSERT INTO secrets (user_id, name, secret) VALUES (?, ?, ?) "
                 "ON CONFLICT (user_id, name) DO UPDATE SET secret = excluded.secret", (user_id, name, sealed))
+
+    def delete_secret(self, user_id: int, name: str) -> None:
+        self._q("DELETE FROM secrets WHERE user_id = ? AND name = ?", (user_id, name))
 
     def yahoo_tokens(self, user_id: int) -> YahooTokens:
         return YahooTokens(self, user_id)

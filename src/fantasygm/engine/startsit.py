@@ -76,10 +76,16 @@ class StartSit:
 
 
 def start_sit(league: League, sport: SportModule, team_id: str, n_sims: int = 10000, seed: int = 0,
-              today: date | None = None) -> StartSit:
+              today: date | None = None, week: int | None = None) -> StartSit:
+    """The best lineup for `week` (default: the current week). Football can look ahead to a later
+    week; basketball's daily lineups cover only the current week."""
+    week = league.current_week if week is None else week
     if isinstance(sport, FootballModule):
-        return _football(league, sport, team_id, n_sims, seed)
+        return _football(league, sport, team_id, n_sims, seed, week)
     if isinstance(sport, BasketballModule):
+        if week != league.current_week:
+            return StartSit(week, league.opponent(team_id, week), "", 0.0, 0.0,
+                            note="Daily start/sit covers only the current week; ask again once it starts.")
         return _basketball(league, sport, team_id, min(n_sims, 4000), seed, today)
     raise NotImplementedError(type(sport).__name__)
 
@@ -111,8 +117,8 @@ def _search(start: frozenset, candidates: list, score, feasible) -> frozenset:
 
 # --- Football ---
 
-def _football(league: League, sport: FootballModule, team_id: str, n: int, seed: int) -> StartSit:
-    week = league.current_week
+def _football(league: League, sport: FootballModule, team_id: str, n: int, seed: int, week: int) -> StartSit:
+    ahead = week > league.current_week  # a later week: nothing played yet, and the matchup may not be set
     team = league.team(team_id)
     progress = league.progress_for(week)
     finished = progress.finished if progress else set()
@@ -132,7 +138,7 @@ def _football(league: League, sport: FootballModule, team_id: str, n: int, seed:
         return StartSit(week, opp_id, "chance to win", 0.0, 0.0, locked=locked,
                         note="Nobody left to start: every game is over or nobody has one.")
 
-    if opp_id is None and week > league.regular_season_weeks and league.playoff_seeds:
+    if opp_id is None and not ahead and week > league.regular_season_weeks and league.playoff_seeds:
         from fantasygm.engine.week import no_matchup_reason
         reason = no_matchup_reason(league, team_id)
         if not reason.startswith("The platform"):  # a bye, or out: this week's lineup counts for nothing
@@ -148,7 +154,9 @@ def _football(league: League, sport: FootballModule, team_id: str, n: int, seed:
         others = [t for t in league.teams if t.id != team_id and t.id not in league.eliminated]
         theirs = np.mean([sport.sample_team_week(t, week, league, RandomSource(seed), n)["FPTS"] for t in others],
                          axis=0)
-        note = "No opponent set this week: lineups are judged against an average team."
+        note = ("Next round's opponent isn't set yet: lineups are judged against an average playoff team."
+                if ahead and week > league.regular_season_weeks
+                else "No opponent set this week: lineups are judged against an average team.")
 
     def total(ids) -> np.ndarray:
         return so_far + sum((draws[pid] for pid in ids), np.zeros(n))

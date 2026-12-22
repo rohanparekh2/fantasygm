@@ -165,10 +165,15 @@ TOOLS: list[dict] = [
     },
     {
         "name": "this_week",
-        "description": "My matchup this week (chance to win, projections) and my best lineup: the start/sit "
-                       "changes that raise my chance to win, shown to the manager as a card. Use it for any "
-                       "lineup, start/sit or matchup question. For pickups, use find_pickups.",
-        "input_schema": {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
+        "description": "My matchup and my best lineup: the start/sit changes that raise my chance to win, "
+                       "shown to the manager as a card. Use it for any lineup, start/sit or matchup question. "
+                       "week: \"next\" when the question is about next week, next round or the next game, "
+                       "otherwise \"this\". For pickups, use find_pickups.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"week": {"type": "string", "enum": ["this", "next"]}},
+            "required": ["week"], "additionalProperties": False,
+        },
     },
     {
         "name": "find_pickups",
@@ -211,7 +216,7 @@ STAGES = {
     "evaluate_trade": "Simulating the trade…",
     "counteroffers": "Trying versions of the deal…",
     "find_trades": "Searching every deal…",
-    "this_week": "Checking this week's matchup…",
+    "this_week": "Checking the matchup…",
     "find_pickups": "Trying every free agent…",
     "evaluate_pickup": "Simulating the pickup…",
     "who_to_root_for": "Checking this week's games…",
@@ -1076,37 +1081,114 @@ def _closest_offer(ctx: Context, partner: str | None, target) -> tuple[str, list
     return (owner, [give.id], [target.id]) if give else None
 
 
-def this_week(ctx: Context) -> dict:
+_NEXT_WEEK = re.compile(r"\bnext\s+(week|round|matchup|game|weekend)\b|\bupcoming\b", re.I)
+
+
+def _moves(ss) -> str:
+    return "; ".join(
+        f"start {c.start.name} over {c.sit.name}" + (f" on {c.day:%A}" if c.day else "")
+        + (f" ({c.change:+.2f} categories)" if ss.objective == "categories expected"
+           else f" ({_pct(c.win_change):+} points to win)" if c.win_change is not None else "") for c in ss.changes)
+
+
+def _named(ctx: Context, ss) -> str:
+    """What the lineup does with the players of mine the question names (by full or last name)."""
+    q = ctx.question.lower()
+    if not q:
+        return ""
+    roster = ctx.ll.league.team(ctx.me).roster
+    last = {}
+    for p in roster:
+        last.setdefault(p.name.split()[-1].lower(), []).append(p)
+    named = [p for p in roster if p.name.lower() in q
+             or (len(k := p.name.split()[-1].lower()) >= 4 and len(last[k]) == 1 and re.search(rf"\b{re.escape(k)}\b", q))]
+    if not named:
+        return ""
+    starting = {x.player.id: x for x in ss.lineup}
+    sitting = {x.player.id: x for x in ss.bench}
+    bits = []
+    for p in named:
+        if p.id in starting:
+            bits.append(f"{p.name} starts ({starting[p.id].projection:.1f} projected)")
+        elif p.id in sitting:
+            bits.append(f"{p.name} sits ({sitting[p.id].projection:.1f} projected)")
+        elif ss.lineup or ss.bench:
+            bits.append(f"{p.name} has no projection that week (a bye, injury or his game is over)")
+    return (" " + "; ".join(bits) + ".") if bits else ""
+
+
+def _add_lineup_card(ctx: Context, ss, win: float) -> None:
+    if not any(c["kind"] == "lineup" for c in ctx.cards):
+        ctx.cards.append({"kind": "lineup", "result": serialize.start_sit(ss, ctx.ll.sport, ctx.ll.league), "win": win})
+
+
+def _lineup_changes(ss) -> list[dict]:
+    return [{"start": s.start.name, "sit": s.sit.name, "day": s.day.isoformat() if s.day else None,
+             "win_change_pts": None if s.win_change is None else _pct(s.win_change)} for s in ss.changes]
+
+
+def this_week(ctx: Context, week: str = "this") -> dict:
     ll, me = ctx.ll, ctx.me
     with ll.lock:
         league, sport = ll.league, ll.sport
+        if week == "next" or _NEXT_WEEK.search(ctx.question):
+            return _next_week(ctx, "")
         m = matchup_outlook(league, sport, me)
         if m is None:
             reason = no_matchup_reason(league, me)
-            if reason.startswith("You have a bye"):  # still in it: say what's left to do
-                reason += (" Your lineup doesn't count this week. Ask for pickups to set up next round, "
-                           "or who to root for in this round's games.")
+            if reason.startswith("You have a bye"):  # still in it: the lineup that counts is next round's
+                return _next_week(ctx, "You have a bye this round, so your lineup doesn't count this week. ")
             return {"matchup": None, "reason": reason}
         ss = start_sit(league, sport, me)
-        if not any(c["kind"] == "lineup" for c in ctx.cards):
-            ctx.cards.append({"kind": "lineup", "result": serialize.start_sit(ss, sport, league), "win": m.win})
-        moves = "; ".join(
-            f"start {c.start.name} over {c.sit.name}" + (f" on {c.day:%A}" if c.day else "")
-            + (f" ({c.change:+.2f} categories)" if ss.objective == "categories expected"
-               else f" ({_pct(c.win_change):+} points to win)" if c.win_change is not None else "") for c in ss.changes)
+        _add_lineup_card(ctx, ss, m.win)
+        moves = _moves(ss)
         summary = (f"Against {league.team(m.opponent_id).name} you have a {_pct(m.win)}% chance to win. "
-                   + (f"Best lineup changes: {moves}." if moves else "Your lineup is already the best one."))
+                   + (f"Best lineup changes: {moves}." if moves else "Your lineup is already the best one.")
+                   + _named(ctx, ss))
         return {
             "summary": summary,
             "matchup": {"opponent": league.team(m.opponent_id).name, "win_pct": _pct(m.win),
                         "projections": [{"stat": s.stat, "mine": round(s.mine_proj, 1), "theirs": round(s.theirs_proj, 1),
                                          "win_pct": _pct(s.win)} for s in m.stats]},
-            "lineup_changes": [{"start": s.start.name, "sit": s.sit.name, "day": s.day.isoformat() if s.day else None,
-                                "win_change_pts": None if s.win_change is None else _pct(s.win_change)}
-                               for s in ss.changes],
+            "lineup_changes": _lineup_changes(ss),
             "lineup_win_change_pts": None if ss.win_change is None else _pct(ss.win_change),
             "pickups": "Not here: call find_pickups.",
         }
+
+
+def _next_week(ctx: Context, lead: str) -> dict:
+    """The best lineup for the week after this one (the next playoff round, once in the playoffs).
+    Called with the league lock held."""
+    league, sport, me = ctx.ll.league, ctx.ll.sport, ctx.me
+    week = league.current_week + 1
+    playoffs = week > league.regular_season_weeks
+    if league.current_week > league.regular_season_weeks:
+        reason = no_matchup_reason(league, me)
+        if reason.startswith("Your season is over"):
+            return {"matchup": None, "reason": reason}
+    ss = start_sit(league, sport, me, week=week)
+    when = "next round" if playoffs else f"week {week}"
+    if not ss.lineup:
+        return {"matchup": None, "week": week, "reason": lead + (ss.note or f"No lineup to set for {when} yet.")}
+    _add_lineup_card(ctx, ss, ss.best)
+    opp = ss.opponent_id
+    advance = " if you advance" if playoffs and not lead and league.matchup_for(me, league.current_week) else ""
+    vs = (f"against {league.team(opp).name}" if opp
+          else "against an average playoff team (your opponent isn't set yet)" if playoffs
+          else "against an average team (no opponent is set yet)")
+    moves = _moves(ss)
+    head = f"For {when}{advance}, {vs}, you'd have a {_pct(ss.best)}% chance to win with your best lineup. "
+    summary = (lead + head[0].upper() + head[1:]
+               + (f"Changes from your usual lineup: {moves}." if moves else "Your usual lineup is already the best one.")
+               + _named(ctx, ss))
+    return {
+        "summary": summary, "week": week,
+        "matchup": {"opponent": league.team(opp).name if opp else None, "win_pct": _pct(ss.best)},
+        "lineup": [{"slot": x.slot, "player": x.player.name, "projection": round(x.projection, 1)} for x in ss.lineup],
+        "bench": [{"player": x.player.name, "projection": round(x.projection, 1)} for x in ss.bench],
+        "lineup_changes": _lineup_changes(ss),
+        "pickups": "Not here: call find_pickups.",
+    }
 
 
 PICKUP_CARDS = 2  # pickups find_pickups simulates and shows
