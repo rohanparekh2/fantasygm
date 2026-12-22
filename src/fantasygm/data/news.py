@@ -104,8 +104,22 @@ def searched_domains(message: dict) -> set[str]:
     return {d for d in found if d and "exa.ai" not in d}
 
 
-def parse(content: str, names: list[str], domains: set[str]) -> dict[str, dict]:
-    """The model's JSON, checked: known values only, and sources from sites the search returned."""
+def _dated_later(sources: list[dict], today: date) -> bool:
+    """Whether any source is dated after `today`: an article that can't exist yet, so made up."""
+    for src in sources:
+        try:
+            if date.fromisoformat(str(src.get("date") or "")[:10]) > today:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def parse(content: str, names: list[str], domains: set[str], today: date | None = None) -> dict[str, dict]:
+    """The model's JSON, checked: known values only, and sources from sites the search returned. A
+    player with a source dated after today gets nothing from the reply (it made that article up, so
+    the rest of what it says about him can't be trusted either)."""
+    today = today or date.today()
     match = re.search(r"\[.*\]", content or "", re.S)
     if not match:
         return {}
@@ -127,6 +141,11 @@ def parse(content: str, names: list[str], domains: set[str]) -> dict[str, dict]:
             for s in row.get("sources") or [] if isinstance(s, dict) and str(s.get("url", "")).startswith("http")
             and _domain(str(s["url"])) in domains
         ][:3]
+        if _dated_later(sources, today):
+            log.warning("News for %s cited an article dated after today; ignoring it", name)
+            out[name] = {"plays_this_week": "unknown", "season_over": False, "back_week": None, "summary": "",
+                         "sources": []}
+            continue
         plays = row.get("plays_this_week") if row.get("plays_this_week") in PLAYS else "unknown"
         back = row.get("back_week")
         out[name] = {
@@ -163,7 +182,11 @@ class NewsDesk:
             log.warning("Couldn't save injury news: %s", e)
 
     def get(self, name: str, team: str | None) -> dict | None:
-        return self.entries.get(key(name, team))
+        e = self.entries.get(key(name, team))
+        # Saved before sources were checked for dates: one dated after the check was made up.
+        if e and _dated_later(e.get("sources") or [], date.fromtimestamp(e.get("checked_at") or time.time())):
+            return None
+        return e
 
     def fresh(self, p: Player, week: int, now: float | None = None) -> bool:
         e = self.get(p.name, p.pro_team)

@@ -291,3 +291,9 @@ def test_alerts_say_what_the_opponents_moves_mean(football):
     star2 = max(league.team(other).roster, key=lambda p: sport.player_value(p, league))
     new = _ruled_out(league, other, star2.id)
     assert gm.make_rival_alerts(loaded(league, sport), loaded(new, sport), "t0", player_updates(league, new)) == []
+
+
+def test_the_note_is_told_who_is_projected_ahead():
+    assert gm._ahead(110.4, 109.9) == "you 110.4, them 109.9: you're projected 0.5 ahead"
+    assert gm._ahead(100.0, 110.25).endswith("they're projected 10.2 ahead")
+    assert gm._ahead(90.0, 90.01).endswith("dead even")

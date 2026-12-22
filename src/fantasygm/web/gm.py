@@ -360,7 +360,7 @@ def _facts(plan: dict, league: League) -> str:
     if (sc := plan.get("scout")) is not None:
         facts["scouting"] = {
             "opponent": sc["opponent"],
-            **({"projected_points": {"you": sc["points"][0], "them": sc["points"][1]}} if sc["points"] else {}),
+            **({"projected_points": _ahead(*sc["points"])} if sc["points"] else {}),
             **({"close_categories": [f"{x['stat']} ({_pct(x['win'])} for you)" for x in sc["swing"]]} if sc["swing"] else {}),
             "their_best_players": [x["name"] for x in sc["stars"]],
             "their_hurt_players": [f"{x['name']} ({x['status']})" for x in sc["hurt"]],
@@ -368,6 +368,14 @@ def _facts(plan: dict, league: League) -> str:
             **({"their_pickups_left": sc["adds_left"]} if sc["adds_left"] is not None else {}),
         }
     return json.dumps(facts, indent=1)
+
+
+def _ahead(mine: float, theirs: float) -> str:
+    """Projected points, with who's ahead already said, so the note can't turn it around."""
+    gap = mine - theirs
+    who = ("dead even" if abs(gap) < 0.05 else
+           f"you're projected {abs(gap):.1f} ahead" if gap > 0 else f"they're projected {abs(gap):.1f} ahead")
+    return f"you {mine:.1f}, them {theirs:.1f}: {who}"
 
 
 def _stage(league: League, team_id: str) -> str:

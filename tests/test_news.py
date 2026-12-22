@@ -154,3 +154,18 @@ def test_accounts_take_turns_with_the_days_searches(tmp_path, monkeypatch):
     assert d.used_by("2", day) == 2 and d.requests[day.isoformat()] == 4
     assert d.used_by("1", date(2026, 12, 19)) == 0  # a new day, a new share
     assert NewsDesk(tmp_path / "n.json").used_by("1", day) == 2  # kept across restarts
+
+
+def test_an_article_dated_after_today_is_made_up_and_changes_nothing(tmp_path):
+    later = row()
+    later["sources"][0]["date"] = "2026-12-24"
+    got = parse(json.dumps([later]), ["Bucky Irving"], searched_domains(TOOLS), today=date(2026, 12, 22))
+    assert got["Bucky Irving"] == {"plays_this_week": "unknown", "season_over": False, "back_week": None,
+                                   "summary": "", "sources": []}
+    assert parse(json.dumps([later]), ["Bucky Irving"], searched_domains(TOOLS),
+                 today=date(2026, 12, 24))["Bucky Irving"]["plays_this_week"] == "unlikely"
+    # One saved before the check: ignored when read back.
+    import time as clock
+    saved = desk_with(tmp_path, plays_this_week="unlikely", checked_at=clock.time(),
+                      sources=[{"title": "t", "url": "https://www.cbssports.com/a", "date": "2999-01-01"}])
+    assert saved.adjust(IRVING, WEEK) == IRVING and saved.note(IRVING, WEEK) is None

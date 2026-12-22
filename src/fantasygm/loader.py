@@ -11,7 +11,7 @@ from pathlib import Path
 
 from fantasygm.adapters.base import PlatformAdapter
 from fantasygm.config import ConfigError, Settings, load_settings
-from fantasygm.models import League, LeagueRules, Platform, Sport
+from fantasygm.models import League, LeagueRules, LiveWeek, Platform, Sport
 from fantasygm.sports import BasketballModule, FootballModule, SportModule
 
 log = logging.getLogger(__name__)
@@ -103,3 +103,9 @@ def load(
     if rostered_unmatched:
         log.warning("No NBA stats found for: %s", ", ".join(rostered_unmatched))
     return league, BasketballModule(projections)
+
+
+def live_week(platform: Platform, league_id: str, season: int, week: int, settings: Settings | None = None) -> LiveWeek:
+    """Football game day: lineups as set and points so far, straight from the platform (never cached)."""
+    settings = settings or load_settings()
+    return make_adapter(platform, settings, interactive=False).live_week(league_id, season, week)

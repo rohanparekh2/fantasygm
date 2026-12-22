@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import numpy as np
 
@@ -240,3 +240,79 @@ def _sunday_afternoon(league: League, sport: FootballModule, seed: int) -> None:
         progress.team_stats[team.id] = {"FPTS": round(scored, 2)}
         progress.slots_used[team.id] = used
     league.progress = progress
+
+
+def demo_live(league: League, sport: FootballModule, now: datetime | None = None):
+    """The demo football league on a Sunday afternoon, for game day: the games _sunday_afternoon
+    finished are over, a few are being played and the rest kick off later. Returns (LiveWeek, games)."""
+    from fantasygm.data.nfl import nflverse_team
+    from fantasygm.data.nflgames import NflGame
+    from fantasygm.models import LiveWeek
+    from fantasygm.sports.lineup import remaining_slots
+
+    now = now or datetime.now(timezone.utc)
+    week = league.current_week
+    progress = league.progress
+    rng = np.random.default_rng(week)
+    done = sorted({p.pro_team for p in league.all_players if p.id in progress.finished and p.pro_team})
+    rest = [t for t in NFL_TEAMS if t not in done]
+    rng.shuffle(rest)
+    games: dict[str, NflGame] = {}
+
+    def game(a: str, b: str, state: str, left: float, kickoff: datetime, detail: str) -> None:
+        sa, sb = (None, None) if state == "pre" else (int(rng.integers(3, 35)), int(rng.integers(3, 35)))
+        a, b = nflverse_team(a), nflverse_team(b)
+        games[a] = NflGame(a, b, True, kickoff, state, left, detail, sa, sb)
+        games[b] = NflGame(b, a, False, kickoff, state, left, detail, sb, sa)
+
+    if len(done) % 2:  # pair the odd team out with a team nobody in the league plays for
+        used = {p.pro_team for p in league.all_players}
+        spare = next((t for t in rest if t not in used), None)
+        if spare is not None:
+            rest.remove(spare)
+            done.append(spare)
+    for a, b in zip(done[::2], done[1::2]):
+        game(a, b, "post", 0.0, now - timedelta(hours=5), "Final")
+    lefts = (0.6, 0.35, 0.1)
+    for i, (a, b) in enumerate(zip(rest[::2], rest[1::2])):
+        if i < len(lefts):
+            left = lefts[i]
+            quarter = min(4, int((1 - left) * 4) + 1)
+            clock = int(left * 3600 - (4 - quarter) * 900)  # seconds left in the quarter
+            game(a, b, "in", left, now - timedelta(hours=3 * (1 - left)), f"Q{quarter} {clock // 60}:{clock % 60:02d}")
+        else:
+            hours = (1.5, 1.5, 4.5, 8.0)[(i - len(lefts)) % 4]
+            game(a, b, "pre", 1.0, now + timedelta(hours=hours), "Later today")
+
+    live = LiveWeek(week=week, fetched_at=now.timestamp())
+    for team in league.teams:
+        lineup = {p.id: ("IR" if p.injured_slot else "BN") for p in team.roster}
+        lineup.update({pid: slot for pid, slot in progress.started.items() if pid in lineup})
+        open_slots = remaining_slots(league.scoring.lineup_slots, progress.slots_used.get(team.id))
+        todo = [(p, pts) for p in team.roster if p.id not in progress.finished
+                and (pts := sport.week_points(p, week, league)) is not None]
+        lineup.update({p.id: slot for slot, p, _ in assign_lineup(todo, open_slots)})
+        live.lineups[team.id] = lineup
+        for p in team.roster:
+            g = games.get(nflverse_team(p.pro_team))
+            if p.id in progress.player_points:
+                live.points[p.id] = progress.player_points[p.id]
+            elif g is not None and g.state != "pre":
+                mean = sport.week_points(p, week, league) or 0.0
+                live.points[p.id] = round(max(0.0, mean * (1 - g.left) * float(rng.uniform(0.2, 1.8))), 1)
+    # News just in: every other team has a starter ruled out before his game, one with a backup on the
+    # bench whose game hasn't started either, so game day has a lineup fix to show.
+    def later(p: Player) -> bool:
+        g = games.get(nflverse_team(p.pro_team))
+        return g is not None and g.state == "pre"
+
+    for i, team in enumerate(league.teams):
+        if i % 2:
+            continue
+        lineup = live.lineups[team.id]
+        bench = [p for p in team.roster if lineup.get(p.id) == "BN" and later(p)]
+        hurt = [p for p in team.roster if lineup.get(p.id) not in ("BN", "IR") and later(p)
+                and any(set(b.positions) & set(p.positions) for b in bench)]
+        if hurt:
+            live.status[hurt[0].id] = "OUT"
+    return live, games

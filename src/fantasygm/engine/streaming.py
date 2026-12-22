@@ -49,6 +49,7 @@ STREAM_SPOTS = 2  # the least valuable players on a roster are always in play
 RECENT_ADD_DAYS = 14  # a pickup this recent is in a streaming spot
 SCREEN = 12  # basketball: (pickup, drop) pairs whose timing is tried
 MAX_PLAN = 3  # moves planned at once
+NOW_MATTERS = 0.01  # a change in this week's chance to win worth leading a football headline with
 LOOKAHEAD = 3  # football weeks
 MIN_CHANGE = 0.03  # category win-chance moves worth listing
 TIE = 0.005  # drops whose moves score within this of the best count as equal; the least valuable goes
@@ -692,9 +693,17 @@ def _lineup_effect(o: StreamOption, week: int, league: League, sport: FootballMo
 
 def _football_headline(o: StreamOption, league: League, sport: FootballModule, me: Team, after: Team,
                        stakes: Stakes) -> str:
-    """The week where the move counts most, and what it does there."""
+    """The week where the move counts most, and what it does there. If that's a later week but the move
+    helps this week too, this week comes first, so it doesn't read as a move that can wait."""
     w, change = max(o.weeks, key=lambda x: x[1] * stakes.weight[x[0]])
     label = f"Week {w}{' (playoffs)' if w > league.regular_season_weeks else ''}"
+    cur = league.current_week
+    now = next((c for wk, c in o.weeks if wk == cur), 0.0)
+    if w != cur and now >= NOW_MATTERS:
+        what = _lineup_effect(o, cur, league, sport, me, after)
+        lead = f"This week and {label[0].lower() + label[1:]}"
+        return (f"{lead}: {what}; {now * 100:+.0f} pts chance to win this week." if what
+                else f"{lead}: {now * 100:+.0f} pts chance to win this week.")
     what = _lineup_effect(o, w, league, sport, me, after)
     return f"{label}: {what}." if what else f"{label}: {change * 100:+.0f} pts chance to win."
 

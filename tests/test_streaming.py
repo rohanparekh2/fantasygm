@@ -464,3 +464,19 @@ def test_espn_daily_pickup_limit():
     assert "1 pickup a day" in rules.describe("2")
     weekly = espn_rules({"settings": {"acquisitionSettings": {"matchupAcquisitionLimit": 2}}}, 10)
     assert weekly.adds_per_week == 2 and weekly.adds_per_day is None
+
+
+def test_a_football_pickup_that_helps_this_week_says_so_first(monkeypatch):
+    from types import SimpleNamespace
+
+    from fantasygm.engine import streaming
+
+    monkeypatch.setattr(streaming, "_lineup_effect", lambda o, w, *a: f"fills an empty K spot (week {w})")
+    league = SimpleNamespace(current_week=16, regular_season_weeks=14)
+    stakes = SimpleNamespace(weight={16: 0.138, 17: 0.286})  # the final is worth more than the semifinal
+    both = SimpleNamespace(weeks=((16, 0.0955), (17, 0.0733)))
+    assert streaming._football_headline(both, league, None, None, None, stakes) == (
+        "This week and week 17 (playoffs): fills an empty K spot (week 16); +10 pts chance to win this week.")
+    later = SimpleNamespace(weeks=((16, 0.002), (17, 0.0733)))  # barely helps now: the later week leads
+    assert streaming._football_headline(later, league, None, None, None, stakes) == (
+        "Week 17 (playoffs): fills an empty K spot (week 17).")

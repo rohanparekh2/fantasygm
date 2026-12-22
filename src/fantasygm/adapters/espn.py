@@ -15,6 +15,7 @@ ESPN's projection for the current week when available.
 from __future__ import annotations
 
 import logging
+import time
 from collections import Counter, defaultdict
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
@@ -36,6 +37,7 @@ from fantasygm.models import (
     ScoringType,
     Sport,
     Team,
+    LiveWeek,
     WeekProgress,
 )
 from fantasygm.sports.basketball import EXTRA_CATEGORIES, NINE_CAT, POINT_STATS
@@ -214,6 +216,36 @@ def football_progress(box_scores: list[Any], week: int) -> WeekProgress:
             progress.team_stats[tid] = {"FPTS": points}
             progress.slots_used[tid] = used
     return progress
+
+
+def espn_live_week(data: dict, week: int) -> LiveWeek:
+    """ESPN's matchup scores (views mMatchupScore and mScoreboard for one scoring period) -> each team's
+    lineup as set and every player's points so far, games still being played included."""
+    from espn_api.football.constant import POSITION_MAP
+
+    live = LiveWeek(week=week, fetched_at=time.time())
+    for m in data.get("schedule") or []:
+        for side in ("home", "away"):
+            t = m.get(side)
+            roster = (t or {}).get("rosterForCurrentScoringPeriod")
+            if not roster:
+                continue
+            lineup: dict[str, str] = {}
+            for e in roster.get("entries") or []:
+                pid = f"espn:{e['playerId']}"
+                label = POSITION_MAP.get(e.get("lineupSlotId"), str(e.get("lineupSlotId")))
+                lineup[pid] = SLOT_NAMES[Sport.FOOTBALL].get(label, label)
+                entry = e.get("playerPoolEntry") or {}
+                player = entry.get("player") or {}
+                week_stats = [x for x in player.get("stats") or []
+                              if x.get("scoringPeriodId") == week and x.get("statSourceId") == 0]
+                pts = week_stats[0].get("appliedTotal") if week_stats else entry.get("appliedStatTotal")
+                live.points[pid] = float(pts or 0.0)
+                status = player.get("injuryStatus")
+                if isinstance(status, str) and status:
+                    live.status[pid] = status
+            live.lineups[str(t["teamId"])] = lineup
+    return live
 
 
 def basketball_progress(
@@ -573,6 +605,14 @@ class ESPNAdapter(PlatformAdapter):
         except Exception as e:  # live stats are a refinement; the week can still be simulated whole
             log.warning("Couldn't read this week's ESPN box scores: %s", e)
         return league
+
+    def live_week(self, league_id: str, season: int, week: int) -> LiveWeek:
+        from espn_api.requests.espn_requests import EspnFantasyRequests
+
+        cookies = {"espn_s2": self.espn_s2, "SWID": self.swid} if self.espn_s2 and self.swid else None
+        req = EspnFantasyRequests(sport="nfl", year=season, league_id=int(league_id), cookies=cookies)
+        data = req.league_get(params={"view": ["mMatchupScore", "mScoreboard"], "scoringPeriodId": week})
+        return espn_live_week(data, week)
 
     @staticmethod
     def _week_dates(lg: Any) -> dict[int, tuple[date, date]]:

@@ -5,7 +5,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Any, Iterator
 
-from fantasygm.models import League, Platform, Sport
+from fantasygm.models import League, LiveWeek, Platform, Sport
 from fantasygm.sports.football import FootballProjections
 
 
@@ -30,6 +30,11 @@ class PlatformAdapter(ABC):
         full regular-season schedule, current records, current week, playoff
         settings, and where possible week dates, free agents and my team.
         """
+
+    def live_week(self, league_id: str, season: int, week: int) -> LiveWeek:
+        """Football game day: every team's lineup as set and each player's points so far this week,
+        games in progress included. One cheap request, so it can be read every minute."""
+        raise NotImplementedError(f"live scores from {self.platform.value} aren't supported yet")
 
     def football_projections(self, league: League) -> FootballProjections:
         """Projections the platform provides for the league loaded last, if it has any."""

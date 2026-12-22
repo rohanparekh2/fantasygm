@@ -83,6 +83,7 @@ class Source:
     build: Builder
     connection: Any = None  # a web.connections.Connection, for leagues connected in the app
     owner: int | None = None  # the account it belongs to; None: everyone's (the demo leagues)
+    live: Callable[[int, int], Any] | None = None  # football: (season, week) -> LiveWeek, for game day
 
 
 @dataclass
@@ -167,6 +168,7 @@ def default_sources(settings: Settings | None = None) -> list[Source]:
                     f"{platform.value}-{sport.value}",
                     f"My {names[platform]} {sport.value} league",
                     sport, platform, False, _platform_builder(platform, sport, settings), owner=INSTALL_OWNER,
+                    live=_platform_live(platform, sport, settings),
                 ))
     return sources
 
@@ -177,6 +179,16 @@ def _platform_builder(platform: Platform, sport: Sport, settings: Settings, leag
         return load(sport, platform, league_id=league_id, refresh=refresh, settings=settings, interactive=False,
                     refresh_stats=False)
     return build
+
+
+def _platform_live(platform: Platform, sport: Sport, settings: Settings, league_id: str | None = None):
+    if sport is not Sport.FOOTBALL or platform not in (Platform.ESPN, Platform.SLEEPER):
+        return None
+
+    def live(season: int, week: int):
+        from fantasygm.loader import live_week
+        return live_week(platform, league_id or settings.league_id(platform, sport), season, week, settings)
+    return live
 
 
 class Store:
@@ -223,8 +235,10 @@ class Store:
         own .env cookies or Yahoo file, and cached on disk apart from other accounts' copies."""
         base = replace(self.settings, espn_s2=None, espn_swid=None, sleeper_username=None,
                        cache_tag=f"u{user_id}", yahoo_tokens=self.accounts.yahoo_tokens(user_id))
+        own = c.settings(base)
         return Source(c.key, c.name(), c.sport, c.platform, False,
-                      _platform_builder(c.platform, c.sport, c.settings(base), c.league_id), connection=c, owner=user_id)
+                      _platform_builder(c.platform, c.sport, own, c.league_id), connection=c, owner=user_id,
+                      live=_platform_live(c.platform, c.sport, own, c.league_id))
 
     def user_sources(self, user_id: int | None) -> dict[str, Source]:
         if user_id is None:

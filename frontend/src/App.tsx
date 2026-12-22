@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
-import { ApiError, api, type League, type Outlook, type PlayerUpdate, type TeamSummary } from "./api";
+import { ApiError, api, type League, type LiveState, type Outlook, type PlayerUpdate, type TeamSummary } from "./api";
 import { useAsync, useShared, useUrlState, type Tab, type UrlState } from "./hooks";
 import { ErrorCard, Loading, TeamAvatar } from "./components/common";
 import { pct, pts, record, tradeDeadline } from "./format";
@@ -20,15 +20,20 @@ import { useGm, type Gm } from "./components/GmPanel";
 import { TradeFinder, useFinderJob, type FinderState } from "./components/TradeFinder";
 import { SeasonPlan, type PlanState } from "./components/SeasonPlan";
 import { Waivers, type PickupsState } from "./components/Waivers";
+import { GameDay, useLive, type LiveFeed } from "./components/GameDay";
 
 /** The nav: one item per job. Items with several views get a switch at the top of the page. */
 const NAV: { label: string; tabs: Tab[]; views?: [Tab, string][] }[] = [
   { label: "Today", tabs: ["home"] },
+  { label: "Live", tabs: ["live"] },
   { label: "My team", tabs: ["lineup", "pickups", "waivers", "plan"],
     views: [["lineup", "Lineup"], ["pickups", "Pickups this week"], ["waivers", "Rest of season"], ["plan", "Season plan"]] },
   { label: "Trades", tabs: ["finder", "trade"], views: [["finder", "Suggested deals"], ["trade", "Build your own"]] },
   { label: "League", tabs: ["standings", "luck", "team"], views: [["standings", "Power rankings"], ["luck", "Luck & recap"], ["team", "Rosters"]] },
 ];
+
+/** Game day (the Live tab) is for football leagues. */
+const navFor = (l: League | null | undefined) => NAV.filter((n) => n.label !== "Live" || l?.sport === "football");
 
 /** The season plan prices categories, so it needs a category league. */
 const hasPlan = (l: League | null | undefined) => !!l && l.sport === "basketball" && l.scoring_type !== "h2h_points";
@@ -74,6 +79,8 @@ export default function App() {
   const me = useMemo(() => pickMe(league.data, url.me), [league.data, url.me]);
   useFinderJob(finder, setFinder);
   const gm = useGm(league.data, me);
+  const live = useLive(league.data, me);
+  const onNow = !!(live.data?.supported && live.data.on_now);
   const gmSignIn = () => setAccountView({ kind: account.data?.signups === false ? "signin" : "signup",
     reason: "Make a free account to have your GM update your plan and watch your team." });
 
@@ -203,7 +210,7 @@ export default function App() {
 
             {!away && (
               <nav className="tabs" aria-label="Views">
-                {NAV.map((n) => {
+                {navFor(league.data).map((n) => {
                   const active = n.tabs.includes(url.tab);
                   return (
                     <button key={n.label} className={`tab ${active ? "active" : ""}`}
@@ -211,6 +218,7 @@ export default function App() {
                       onClick={() => setUrl({ tab: n.tabs[0] })} disabled={!league.data}>
                       {n.label}
                       {n.label === "Today" && gm.unseen > 0 && <span className="tab-count" aria-label={`${gm.unseen} new alerts`}>{gm.unseen}</span>}
+                      {n.label === "Live" && onNow && <span className="tab-live" aria-label="games on now" />}
                     </button>
                   );
                 })}
@@ -277,7 +285,7 @@ export default function App() {
         </div>
 
         {showLeague && (
-          <Scoreboard league={league.data!} team={myTeam!} demo={source?.demo ?? false} />
+          <Scoreboard league={league.data!} team={myTeam!} demo={source?.demo ?? false} live={live.data} />
         )}
       </header>
 
@@ -322,7 +330,7 @@ export default function App() {
             <SubNav tab={url.tab} go={(tab) => setUrl({ tab })} plan={hasPlan(league.data)} />
             <ViewSwitch league={league.data!} me={me!} url={url} setUrl={setUrl} openTrade={openTrade} onAsk={ask}
               finder={finder} setFinder={setFinder} pickups={pickups} setPickups={setPickups} plan={plan} setPlan={setPlan}
-              gm={gm} signedIn={!!user} onSignIn={gmSignIn}>
+              gm={gm} signedIn={!!user} onSignIn={gmSignIn} live={live}>
               {source?.demo && <DemoBanner hasOwn={ownLeagues.length > 0} onConnect={startConnect} />}
               <InjuryNews league={league.data!} me={me!} />
               <ScoringNotes notes={league.data!.scoring_notes ?? []} />
@@ -352,7 +360,7 @@ export default function App() {
 
       {!away && (
         <nav className="bottom-tabs" aria-label="Views">
-          {NAV.map((n) => {
+          {navFor(league.data).map((n) => {
             const active = n.tabs.includes(url.tab);
             return (
               <button key={n.label} className={active ? "active" : ""} aria-current={active ? "page" : undefined}
@@ -360,6 +368,7 @@ export default function App() {
                 <NavIcon name={n.label} />
                 <span>{n.label}</span>
                 {n.label === "Today" && gm.unseen > 0 && <span className="tab-count" aria-label={`${gm.unseen} new alerts`}>{gm.unseen}</span>}
+                {n.label === "Live" && onNow && <span className="tab-live" aria-label="games on now" />}
               </button>
             );
           })}
@@ -394,6 +403,7 @@ interface ViewProps {
   plan: PlanState | null;
   setPlan: (s: PlanState | null) => void;
   gm: Gm;
+  live: LiveFeed;
   signedIn: boolean;
   onSignIn: () => void;
   /** Home's extras: the demo banner, injury news, scoring notes. */
@@ -415,7 +425,7 @@ function SubNav({ tab, go, plan }: { tab: Tab; go: (tab: Tab) => void; plan: boo
   );
 }
 
-function ViewSwitch({ league, me, url, setUrl, openTrade, onAsk, finder, setFinder, pickups, setPickups, plan, setPlan, gm, signedIn, onSignIn, children }: ViewProps) {
+function ViewSwitch({ league, me, url, setUrl, openTrade, onAsk, finder, setFinder, pickups, setPickups, plan, setPlan, gm, live, signedIn, onSignIn, children }: ViewProps) {
   return (
     <div key={league.loaded_at ?? ""} className="view">
       {url.tab === "home" && (
@@ -424,6 +434,7 @@ function ViewSwitch({ league, me, url, setUrl, openTrade, onAsk, finder, setFind
           {children}
         </Home>
       )}
+      {url.tab === "live" && <GameDay feed={live} />}
       {url.tab === "lineup" && <LineupView league={league} me={me} />}
       {url.tab === "pickups" && (
         <PickupsView league={league} me={me} onSeasonImpact={(add, drop) => setUrl({ tab: "waivers", add, drop })} />
@@ -470,7 +481,7 @@ function ViewSwitch({ league, me, url, setUrl, openTrade, onAsk, finder, setFind
 }
 
 /** My team at a glance, under the top bar: who, where they stand, and the numbers that matter. */
-function Scoreboard({ league, team, demo }: { league: League; team: TeamSummary; demo: boolean }) {
+function Scoreboard({ league, team, demo, live }: { league: League; team: TeamSummary; demo: boolean; live: LiveState | null }) {
   const playoffs = league.current_week > league.regular_season_weeks;
   const format = league.sport === "basketball"
     ? league.scoring_type === "h2h_points" ? "H2H points" : `${league.categories.length}-cat`
@@ -481,6 +492,9 @@ function Scoreboard({ league, team, demo }: { league: League; team: TeamSummary;
   const mine = rows.find((r) => r.team_id === team.id);
   const rank = mine ? rows.indexOf(mine) + 1 : null;
   const m = matchup.data?.matchup;
+  // Football on game day: the live chance (lineups as set, points from games still going) over the week's simulation.
+  const now = live?.supported && live.win !== null && live.status !== "final" ? live : null;
+  const win = now ? now.win! : m?.win;
   return (
     <div className="scoreboard">
       <div className="sb-inner">
@@ -514,9 +528,9 @@ function Scoreboard({ league, team, demo }: { league: League; team: TeamSummary;
           <div className="sb-stat">
             <span className="sb-label">
               {m ? (m.kind === "playoff" ? m.round_name ?? "Playoffs" : "This week") : "This week"}
-              {m?.in_progress && <> <span className="live-dot">Live</span></>}
+              {(now ? now.on_now : m?.in_progress) && <> <span className="live-dot">Live</span></>}
             </span>
-            <b className="sb-value">{m ? pct(m.win, 0) : matchup.data ? <small>{playoffs ? "Bye" : "No game"}</small> : "…"}</b>
+            <b className="sb-value">{m && win != null ? pct(win, 0) : matchup.data ? <small>{playoffs ? "Bye" : "No game"}</small> : "…"}</b>
             {m && <span className="sb-note">to {m.kind === "playoff" ? "advance" : "win"} vs {m.opponent_name}</span>}
           </div>
           <div className="sb-stat">
@@ -555,6 +569,7 @@ function Menu({ children }: { children: React.ReactNode }) {
 function NavIcon({ name }: { name: string }) {
   const paths: Record<string, string> = {
     "Today": "M11 2 4 12h6l-1 6 7-10h-6z",
+    "Live": "M2 10h3l2-5 3 10 2-7 1.5 2H18",
     "My team": "M7 3 3 6l2 3 2-1v9h6V8l2 1 2-3-4-3c0 1.5-1.3 2.5-3 2.5S7 4.5 7 3z",
     "Trades": "M4 7h11l-3-3M16 13H5l3 3",
     "League": "M6 3h8v3a4 4 0 0 1-8 0zM6 5H3a3 3 0 0 0 3 3M14 5h3a3 3 0 0 1-3 3M10 10v4M7 17h6M8 14h4",

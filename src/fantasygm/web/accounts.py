@@ -85,7 +85,19 @@ CREATE TABLE IF NOT EXISTS gm_notes (
     seen INTEGER NOT NULL DEFAULT 0,
     UNIQUE (user_id, league_key, team_id, kind, dedupe)
 );
+CREATE TABLE IF NOT EXISTS live_points (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    league_key TEXT NOT NULL,
+    team_id TEXT NOT NULL,
+    week INTEGER NOT NULL,
+    at REAL NOT NULL,
+    win REAL NOT NULL,
+    mine REAL NOT NULL,
+    theirs REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS live_points_week ON live_points (user_id, league_key, team_id, week);
 """
+LIVE_POINTS_KEPT = 1500  # game-day chances to win kept per week (one a minute covers a whole NFL week)
 
 USAGE_DAYS = 7  # days of usage counts kept
 NOTES_KEPT = 60  # of each kind of GM note (weekly plans, alerts), per league and team
@@ -324,7 +336,26 @@ class Accounts:
     def remove_league(self, user_id: int, key: str) -> bool:
         with self._lock, self._db:
             self._db.execute("DELETE FROM gm_notes WHERE user_id = ? AND league_key = ?", (user_id, key))
+            self._db.execute("DELETE FROM live_points WHERE user_id = ? AND league_key = ?", (user_id, key))
             return self._db.execute("DELETE FROM leagues WHERE user_id = ? AND key = ?", (user_id, key)).rowcount > 0
+
+    # --- Game day: the chance to win over the week's games (web.live) ---
+
+    def add_live_point(self, user_id: int, league_key: str, team_id: str, week: int, at: float, win: float,
+                       mine: float, theirs: float) -> None:
+        with self._lock, self._db:
+            self._db.execute("INSERT INTO live_points (user_id, league_key, team_id, week, at, win, mine, theirs) "
+                             "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (user_id, league_key, team_id, week, at, win, mine, theirs))
+            self._db.execute(
+                "DELETE FROM live_points WHERE rowid IN (SELECT rowid FROM live_points WHERE user_id = ? AND "
+                "league_key = ? AND team_id = ? AND week = ? ORDER BY at DESC LIMIT -1 OFFSET ?)",
+                (user_id, league_key, team_id, week, LIVE_POINTS_KEPT))
+
+    def live_points(self, user_id: int, league_key: str, team_id: str, week: int) -> list[dict]:
+        """Oldest first."""
+        rows = self._q("SELECT at, win, mine, theirs FROM live_points WHERE user_id = ? AND league_key = ? AND "
+                       "team_id = ? AND week = ? ORDER BY at", (user_id, league_key, team_id, week))
+        return [dict(r) for r in rows]
 
     # --- Your GM's notes: weekly plans and alerts (web.gm) ---
 

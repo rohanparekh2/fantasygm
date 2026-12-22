@@ -551,10 +551,10 @@ export interface GmAlert {
   week: number;
   at: number;
   seen: boolean;
-  player: { id: string; name: string };
+  player: { id: string; name: string } | null;
   before: string | null;
   after: string | null;
-  kind: "status" | "team" | "rival";
+  kind: "status" | "team" | "rival" | "lineup" | "final";
   level: "act" | "watch" | "info";
   title: string;
   text: string;
@@ -572,6 +572,69 @@ export interface GmState {
   alerts: GmAlert[];
   plans_left: number | null;
 }
+
+/** Game day: one player in a lineup as set, with his points so far and what's still to come. */
+export interface LiveSpot {
+  player: Player;
+  slot: string; // a starting slot, "BN" or "IR"
+  state: "pre" | "in" | "post" | "bye" | "out";
+  points: number;
+  projection: number; // still to come, on average
+  kickoff: string | null;
+  game: string | null; // "KC 17-10 DEN · Q3 4:12"
+  status: string | null;
+  good: number | null; // my chance to win if the rest of his game goes well
+  bad: number | null; // and if it doesn't
+}
+
+export interface LiveSide {
+  team_id: string;
+  name: string;
+  points: number;
+  projected: number;
+  low: number;
+  high: number;
+  playing: number;
+  to_play: number;
+  starters: LiveSpot[];
+  bench: LiveSpot[];
+}
+
+export interface LiveFix {
+  start: Player;
+  sit: Player | null;
+  slot: string;
+  win_change: number;
+  reason: string;
+  deadline: string | null;
+}
+
+export type LiveState =
+  | { supported: false; reason: string }
+  | {
+      supported: true;
+      week: number;
+      kind: "regular" | "playoff" | "consolation" | null;
+      status: "pre" | "live" | "final";
+      on_now: boolean;
+      win: number | null;
+      tie: number | null;
+      opponent_id: string | null;
+      opponent_name: string | null;
+      mine: LiveSide;
+      theirs: LiveSide | null;
+      fixes: LiveFix[];
+      swing: (LiveSpot & { team_id: string; mine: boolean })[];
+      next_kickoff: string | null;
+      lineups_as_set: boolean;
+      n_sims: number;
+      slots: string[];
+      platform: string;
+      updated_at: number | null;
+      error: string | null;
+      line: { at: number; win: number; mine: number; theirs: number }[];
+      refresh_seconds: number;
+    };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api${path}`, {
@@ -638,6 +701,7 @@ export const api = {
   sleeperLeagues: (username: string) =>
     request<{ id: string; name: string; teams: number | null }[]>(`/sleeper/leagues?username=${encodeURIComponent(username)}`),
   espnBrowserCookies: () => post<{ browser: string; espn_s2: string; swid: string }>("/espn/browser-cookies", {}),
+  live: (key: string, team: string) => request<LiveState>(`/leagues/${key}/live?team=${encodeURIComponent(team)}`),
   gm: (key: string, team: string) => request<GmState>(`/leagues/${key}/gm?team=${encodeURIComponent(team)}`),
   gmAgain: (key: string, me: string) => post<GmState>(`/leagues/${key}/gm/plan`, { me }),
   gmSeen: (key: string, me: string) => post<{ ok: boolean }>(`/leagues/${key}/gm/seen`, { me }),

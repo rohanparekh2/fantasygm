@@ -58,10 +58,10 @@ export function useAsync<T>(fn: () => Promise<T>, deps: unknown[], enabled = tru
   return { ...state, reload };
 }
 
-/** Views. The nav groups them: Home, Lineup, Pickups (pickups, waivers), Trades (finder, trade),
+/** Views. The nav groups them: Home, Live (football game day), Lineup, Pickups (pickups, waivers), Trades (finder, trade),
  * League (standings, team), and Season plan in category leagues. */
-export type Tab = "home" | "lineup" | "pickups" | "waivers" | "finder" | "trade" | "standings" | "luck" | "team" | "plan";
-const TABS: Tab[] = ["home", "lineup", "pickups", "waivers", "finder", "trade", "standings", "luck", "team", "plan"];
+export type Tab = "home" | "live" | "lineup" | "pickups" | "waivers" | "finder" | "trade" | "standings" | "luck" | "team" | "plan";
+const TABS: Tab[] = ["home", "live", "lineup", "pickups", "waivers", "finder", "trade", "standings", "luck", "team", "plan"];
 /** Links from before the redesign keep working. */
 const OLD_TABS: Record<string, Tab> = { week: "lineup" };
 

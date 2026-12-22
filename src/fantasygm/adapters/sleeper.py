@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from pathlib import Path
@@ -20,6 +21,7 @@ from fantasygm.adapters.base import PlatformAdapter, in_injured_slot, out_until_
 from fantasygm.data.static import StaticFootballProjections
 from fantasygm.models import (
     League, LeagueRules, Matchup, Platform, Player, Record, ScoringSettings, ScoringType, Sport, Team,
+    LiveWeek,
     WeekProgress,
 )
 
@@ -139,6 +141,25 @@ def parse_transactions(transactions: list[dict]) -> LeagueRules:
         for pid, roster_id in (tr.get("adds") or {}).items():
             rules.recent_adds.setdefault(str(roster_id), []).append((player_id(pid), day))
     return rules
+
+
+def sleeper_live_week(entries: list[dict], roster_positions: list[str], week: int) -> LiveWeek:
+    """Sleeper's matchups for a week -> each team's lineup as set and every player's points so far."""
+    starting = [slot_name(p) for p in roster_positions if slot_name(p) not in ("BN", "IR", "TAXI")]
+    live = LiveWeek(week=week, fetched_at=time.time())
+    for e in entries:
+        lineup: dict[str, str] = {}
+        starters = e.get("starters") or []
+        for i, pid in enumerate(starters):
+            if pid not in (None, "0") and i < len(starting):
+                lineup[player_id(pid)] = starting[i]
+        reserve = set(e.get("reserve") or [])
+        for pid in e.get("players") or []:
+            lineup.setdefault(player_id(pid), "IR" if pid in reserve else "BN")
+        for pid, pts in (e.get("players_points") or {}).items():
+            live.points[player_id(pid)] = float(pts or 0.0)
+        live.lineups[str(e["roster_id"])] = lineup
+    return live
 
 
 def week_progress(
@@ -326,6 +347,11 @@ class SleeperAdapter(PlatformAdapter):
         except Exception as e:  # live scores are a refinement; the week can still be simulated whole
             log.warning("Couldn't read this week's Sleeper scores: %s", e)
         return league
+
+    def live_week(self, league_id: str, season: int, week: int) -> LiveWeek:
+        league = self.get(f"league/{league_id}")
+        entries = self.get(f"league/{league_id}/matchups/{week}") or []
+        return sleeper_live_week(entries, league.get("roster_positions") or [], week)
 
     def football_projections(self, league: League) -> StaticFootballProjections:
         if self._football is None:

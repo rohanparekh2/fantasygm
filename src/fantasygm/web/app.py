@@ -37,6 +37,7 @@ from fantasygm.web.accounts import AccountError, User, daily_limit
 from fantasygm.web import serialize
 from fantasygm.web.assistant import Assistant, AssistantError, status as assistant_status_info
 from fantasygm.web.gm import GM, PLANS_PER_DAY
+from fantasygm.web.live import LiveDesk
 from fantasygm.web.store import Job, LoadedLeague, Store
 
 log = logging.getLogger(__name__)
@@ -768,6 +769,22 @@ def create_app(store: Store | None = None) -> FastAPI:
         check_team(ll, body.me)
         gm.seen(ll, body.me)
         return {"ok": True}
+
+    # --- Game day: live scores, the chance to win as games are played, lineup fixes ---
+
+    live_desk = LiveDesk(store, team_for=gm.team_for)
+    app.state.live = live_desk
+    if watch:
+        live_desk.start_watching()
+
+    @app.get("/api/leagues/{key}/live")
+    def live(request: Request, key: str, team: str):
+        """The team's game right now: both lineups as set with points so far, the chance to win and how
+        it moved, who decides it, and lineup changes still possible. `refresh_seconds`: when to ask again."""
+        ll = loaded(request, key)
+        check_team(ll, team)
+        gm.viewed(ll, team)
+        return live_desk.state(ll, team)
 
     @app.get("/api/jobs/{job_id}")
     def job(request: Request, job_id: str):

@@ -197,6 +197,19 @@ class WeekProgress:
 
 
 @dataclass
+class LiveWeek:
+    """A football week as the platform shows it right now, for game day: each fantasy team's lineup
+    as the manager set it, and every player's points so far, games still being played included
+    (WeekProgress counts only finished games, because the season simulation needs whole games)."""
+
+    week: int
+    lineups: dict[str, dict[str, str]] = field(default_factory=dict)  # team id -> player id -> slot (BN, IR too)
+    points: dict[str, float] = field(default_factory=dict)  # player id -> points so far this week
+    status: dict[str, str] = field(default_factory=dict)  # player id -> injury status now, where newer than the league's
+    fetched_at: float = 0.0
+
+
+@dataclass
 class League:
     id: str
     name: str

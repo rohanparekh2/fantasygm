@@ -15,8 +15,8 @@ from fantasygm.models import League, Player, ScoringType, Sport, Trade
 from fantasygm.sports import SportModule
 
 
-def r(x: float, digits: int = 4) -> float:
-    return round(float(x), digits)
+def r(x: float | None, digits: int = 4) -> float | None:
+    return None if x is None else round(float(x), digits)
 
 
 def _news(p: Player, league: League) -> dict | None:
@@ -394,4 +394,44 @@ def category_plan(p: CategoryPlan, sport: SportModule, league: League) -> dict:
         "pickups": pickups(p.pickups, league, p.team_id, sport),
         "trades": [trade_result(league, execute_trade(league, s.trade, sport)[0], sport, s.trade, s.impacts,
                                 p.team_id, s.score, s.week_change) for s in p.trades],
+    }
+
+
+# --- Game day ---
+
+from fantasygm.sports.lineup import NON_STARTING  # noqa: E402
+
+def _when(d) -> str | None:
+    return d.isoformat() if d is not None else None
+
+
+def live_spot(s, sport: SportModule, league: League) -> dict:
+    return {"player": player(s.player, sport, league), "slot": s.slot, "state": s.state, "points": r(s.points, 2),
+            "projection": r(s.projection, 2), "kickoff": _when(s.kickoff), "game": s.game, "status": s.status,
+            "good": r(s.good), "bad": r(s.bad)}
+
+
+def live_side(side, sport: SportModule, league: League) -> dict | None:
+    if side is None:
+        return None
+    return {"team_id": side.team_id, "name": league.team(side.team_id).name, "points": r(side.points, 2),
+            "projected": r(side.projected, 1), "low": r(side.low, 1), "high": r(side.high, 1),
+            "playing": side.playing, "to_play": side.to_play,
+            "starters": [live_spot(s, sport, league) for s in side.starters],
+            "bench": [live_spot(s, sport, league) for s in side.bench]}
+
+
+def live_matchup(m, sport: SportModule, league: League) -> dict:
+    return {
+        "week": m.week, "kind": m.kind, "status": m.status, "on_now": m.on_now,
+        "win": r(m.win), "tie": r(m.tie), "opponent_id": m.opponent_id,
+        "opponent_name": league.team(m.opponent_id).name if m.opponent_id else None,
+        "mine": live_side(m.mine, sport, league), "theirs": live_side(m.theirs, sport, league),
+        "fixes": [{"start": player(f.start, sport, league), "sit": player(f.sit, sport, league) if f.sit else None,
+                   "slot": f.slot, "win_change": r(f.win_change), "reason": f.reason, "deadline": _when(f.deadline)}
+                  for f in m.fixes],
+        "swing": [{"team_id": tid, "mine": tid == m.team_id, **live_spot(s, sport, league)} for tid, s in m.swing],
+        "next_kickoff": _when(m.next_kickoff), "lineups_as_set": m.lineups_as_set, "n_sims": m.n_sims,
+        # The starting slots in order, one per spot, so the two lineups line up slot by slot.
+        "slots": [s for s, n in league.scoring.lineup_slots.items() if s not in NON_STARTING for _ in range(n)],
     }
