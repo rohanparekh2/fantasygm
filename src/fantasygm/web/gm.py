@@ -2,13 +2,18 @@
 
 The plan is made on the server once a week (when the league moves to a new week, or the first time
 the page asks), from the app's own engines: the lineup that gives the best chance to win, the pickup
-worth making (with a waiver bid in a budget league), the best trade the other team would likely take,
-injuries to watch, and the game to root for. The AI writes a short note on top, from those numbers
+worth making (with a waiver bid in a budget league), the free agent to grab before this week's
+opponent does, the best trade the other team would likely take, injuries to watch, and the game to
+root for. With a game this week it also scouts the opponent (engine.scout): where the game will be
+decided, their best players, who of theirs is hurt, holes in their lineup, and the pickups that would
+help them most. The AI writes a short note on top, from those numbers
 only; without it (no key, the free tier used up) the note is written from a template.
 
 Alerts come from reloads of the league (the auto-refresh and the injury-news check): when a player on
 your team changes status, the best lineup is worked out before and after, and the alert says what to
-do about it: start someone else, start him again, or nothing.
+do about it: start someone else, start him again, or nothing. When this week's opponent adds or drops
+a player, or one of their players who matters changes status, the alert says how that moves your
+chance to win.
 
 Accounts that are signed in somewhere have their leagues watched: loaded, kept fresh by the
 auto-refresh, and given a plan each week, whether or not the page is open. Plans and alerts are kept
@@ -23,7 +28,7 @@ import logging
 import os
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable
 
 from fantasygm.engine import (
@@ -31,8 +36,10 @@ from fantasygm.engine import (
 )
 from fantasygm.engine.faab import faab_bids
 from fantasygm.engine.luck import _arrays, _outcome, _result
+from fantasygm.engine.scout import MIN_GAIN, Scout, scout
 from fantasygm.engine.week import no_matchup_reason
 from fantasygm.models import League, Player, ScoringType, Sport
+from fantasygm.sports.lineup import NON_STARTING
 from fantasygm.web import serialize
 from fantasygm.web.store import Job, LoadedLeague, PlayerUpdate, Source, Store, status_label
 
@@ -49,12 +56,14 @@ SEVERITY = {"Healthy": 0, "Questionable": 1, "Day-to-day": 1, "Game-time decisio
             "Doubtful": 2, "Out": 3, "IR": 3, "Suspended": 3}
 
 WRITER_SYSTEM = """You are the general manager for one fantasy team, writing a short note at the top of \
-this week's game plan. Write two to four short sentences in plain words: what's at stake this week, \
+this week's game plan. Write two to four short sentences in plain words, 70 words at most: what's at stake this week, \
 then the move that matters most and why. Use only the facts and numbers given, written as they are \
 (62%, +4.1 points); never make up a number, a player or news. If the team has no game this week, \
-say what to do to be ready for the next one. "where_the_season_is" says where the team stands: \
+say what to do to be ready for the next one. "scouting" describes this week's opponent: mention \
+the one thing from it that matters most, if any. "where_the_season_is" says where the team stands: \
 follow it exactly, and say what it means for this team rather than repeating it. If "this_weeks_game" is given, the team plays this week. The steps are listed \
-under your note, so don't go through every one. No markdown, no lists, no greeting, no sign-off."""
+under your note, most important first: the first one is the move that matters most. Don't go \
+through every one. Speak to the manager as "you". No markdown, no lists, no greeting, no sign-off."""
 
 Writer = Callable[[str, str], tuple[str, str]]  # (system, prompt) -> (text, who wrote it)
 
@@ -192,6 +201,80 @@ def _root_step(ll: LoadedLeague, team_id: str) -> dict | None:
                      "title", "standings")
 
 
+def _block_step(sc: Scout, league: League, pickup: dict | None, keep: set[str] = frozenset()) -> dict | None:
+    """Grab the free agent who'd help the opponent most, when it costs me nothing myself. If he's
+    already my pickup, the pickup says so instead. Players in `keep` (the lineup step's start) aren't
+    dropped for him, nor the pickup's drop."""
+    opp = league.team(sc.opponent_id).name
+    tol = MIN_GAIN[sc.unit]
+    for b in sc.blocks:
+        if pickup is not None and b.player.id in {x["id"] for x in pickup["players"][:1]}:
+            pickup["detail"] = (pickup["detail"].rstrip() + f" It also keeps him from {opp}: "
+                                "he's one of the free agents who'd help them most.").strip()
+            return None
+    pickup_drop = {x["id"] for x in pickup["players"][1:2]} if pickup is not None else set()
+    # First a block that fits beside the pickup (another drop); failing that, one in its place (its drop).
+    for instead in (False, True):
+        taken = set(keep) | (set() if instead else pickup_drop)
+        for b in sc.blocks:
+            drop, after = next(((d, v) for d, v in b.my_options if d.id not in taken), (None, None))
+            if drop is None or after is None or after - b.now < -tol or after - b.if_they_add < tol:
+                continue
+            if instead and drop.id not in pickup_drop:
+                continue  # it would have fit beside the pickup, and didn't qualify there
+            return _block(replace(b, my_drop=drop, if_i_add=after), opp, sc.unit,
+                          pickup["players"][0]["name"] if instead else None)
+    return None
+
+
+def _block(b, opp: str, unit: str, instead_of: str | None) -> dict:
+    tol = MIN_GAIN[unit]
+    same = abs(b.if_i_add - b.now) < tol / 2
+    if unit == "win":
+        theirs = f"your chance to win falls from {_pct(b.now)} to {_pct(b.if_they_add)}"
+        yours = (f"it stays at {_pct(b.now)}" if same else
+                 f"it {'rises to' if b.if_i_add > b.now else 'is'} {_pct(b.if_i_add)}")
+    else:
+        theirs = f"you'd expect to win {b.if_they_add:.1f} categories instead of {b.now:.1f}"
+        yours = f"you'd still expect {b.now:.1f}" if same else f"you'd expect {b.if_i_add:.1f}"
+    lead = f"He's the free agent who'd help {opp} most this week"
+    if instead_of:
+        title = f"Or add {b.player.name} instead of {instead_of}, before {opp} does"
+        detail = (f"{lead}. If they add him, {theirs}. Add him for {b.my_drop.name} (the same drop as the "
+                  f"pickup above) and {yours}.")
+    else:
+        title = f"Grab {b.player.name} before {opp} does"
+        detail = f"{lead}. If they add him, {theirs}. Add him yourself (drop {b.my_drop.name}) and {yours}."
+    return _step("block", title, detail, b.worth, unit, "pickups", [b.player, b.my_drop], instead=bool(instead_of))
+
+
+def scout_brief(sc: Scout, league: League) -> dict:
+    """The scouting report, for the page and the note."""
+    football = league.sport is Sport.FOOTBALL
+    pct_stat = lambda st: st.endswith("%")
+    hurt = []
+    for p in sc.hurt:
+        label = status_label(p)
+        hurt.append({**_brief(p), "pos": p.positions[0] if p.positions else "",
+                     "status": label if label != "Healthy" else "Out this week"})
+    return {
+        "opponent_id": sc.opponent_id, "opponent": league.team(sc.opponent_id).name, "unit": sc.unit,
+        "win": round(sc.win, 4), "expected": round(sc.expected, 2),
+        "points": None if sc.points is None else [round(sc.points[0], 1), round(sc.points[1], 1)],
+        "swing": [{"stat": x.stat, "win": round(x.win, 3),
+                   "mine": round(x.mine_proj, 3 if pct_stat(x.stat) else 1),
+                   "theirs": round(x.theirs_proj, 3 if pct_stat(x.stat) else 1)} for x in sc.swing[:4]],
+        "stars": [{**_brief(p), "pos": p.positions[0] if p.positions else "",
+                   "proj": round(v, 1) if football else None} for p, v in sc.stars],
+        "hurt": hurt, "holes": sc.holes, "adds_left": sc.adds_left,
+        "threats": [{"player": _brief(b.player), "pos": b.player.positions[0] if b.player.positions else "",
+                     "their_drop": _brief(b.their_drop),
+                     "my_drop": None if b.my_drop is None else _brief(b.my_drop),
+                     "now": round(b.now, 4), "if_they_add": round(b.if_they_add, 4),
+                     "if_i_add": None if b.if_i_add is None else round(b.if_i_add, 4)} for b in sc.blocks],
+    }
+
+
 def make_plan(ll: LoadedLeague, team_id: str, writer: Writer | None = None,
               stage: Callable[[str], None] = lambda s: None) -> dict:
     """This week's plan for the team: the matchup, the steps in order, and the GM's note."""
@@ -211,8 +294,21 @@ def make_plan(ll: LoadedLeague, team_id: str, writer: Writer | None = None,
             if (s := _lineup_step(league, sport, team_id)) is not None:
                 steps.insert(0, s)
         stage("Trying every free agent…")
-        if (s := _pickup_step(ll, team_id)) is not None:
-            steps.append(s)
+        pickup = _pickup_step(ll, team_id)
+        if pickup is not None:
+            steps.append(pickup)
+        report, block = None, None
+        if m is not None:
+            stage(f"Scouting {matchup['opponent']}…")
+            try:
+                sc = scout(league, sport, team_id, n_sims=m.n_sims, plan_sims=SIMS)
+            except Exception as e:  # the rest of the plan still stands
+                log.warning("Scouting failed: %s", e)
+                sc = None
+            if sc is not None:
+                report = scout_brief(sc, league)
+                lineup = next((x for x in steps if x["kind"] == "lineup"), None)
+                block = _block_step(sc, league, pickup, {x["id"] for x in lineup["players"][:1]} if lineup else set())
     stage("Searching for trades…")
     try:
         if (s := _trade_step(ll, team_id)) is not None:
@@ -224,13 +320,17 @@ def make_plan(ll: LoadedLeague, team_id: str, writer: Writer | None = None,
     if len(moves) == 2 and moves[0]["unit"] == moves[1]["unit"] and (moves[1]["value"] or 0) > (moves[0]["value"] or 0):
         i, j = steps.index(moves[0]), steps.index(moves[1])
         steps[i], steps[j] = steps[j], steps[i]
+    if block is not None:  # right after the pickup: both are this week's waiver moves
+        at = next((i + 1 for i, s in enumerate(steps) if s["kind"] == "pickup"),
+                  next((i + 1 for i, s in enumerate(steps) if s["kind"] == "lineup"), 0))
+        steps.insert(at, block)
     stage("Finding who to root for…")  # on a bye most of all: the other games are all that's left
     if (s := _root_step(ll, team_id)) is not None:
         steps.append(s)
 
     team = league.team(team_id)
     plan = {"week": week, "made_at": time.time(), "team_id": team_id, "team_name": team.name,
-            "matchup": matchup, "bye": bye, "steps": steps, "sport": league.sport.value}
+            "matchup": matchup, "bye": bye, "steps": steps, "sport": league.sport.value, "scout": report}
     stage("Writing your plan…")
     plan["take"], plan["written_by"] = _take(plan, league, writer)
     return plan
@@ -248,6 +348,16 @@ def _facts(plan: dict, league: League) -> str:
         "steps": [{"move": s["title"], "why": s["detail"], **({"worth": _worth(s)} if s["value"] is not None else {})}
                   for s in plan["steps"]],
     }
+    if (sc := plan.get("scout")) is not None:
+        facts["scouting"] = {
+            "opponent": sc["opponent"],
+            **({"projected_points": {"you": sc["points"][0], "them": sc["points"][1]}} if sc["points"] else {}),
+            **({"close_categories": [f"{x['stat']} ({_pct(x['win'])} for you)" for x in sc["swing"]]} if sc["swing"] else {}),
+            "their_best_players": [x["name"] for x in sc["stars"]],
+            "their_hurt_players": [f"{x['name']} ({x['status']})" for x in sc["hurt"]],
+            **({"their_lineup_holes": sc["holes"]} if sc["holes"] else {}),
+            **({"their_pickups_left": sc["adds_left"]} if sc["adds_left"] is not None else {}),
+        }
     return json.dumps(facts, indent=1)
 
 
@@ -270,6 +380,9 @@ def _stage(league: League, team_id: str) -> str:
 
 def _worth(s: dict) -> str:
     v, unit = s["value"], s["unit"]
+    if s["kind"] == "block":  # what it keeps from the opponent, only if they'd have added him
+        what = f"{v:.2f} categories expected" if unit == "categories" else f"{100 * v:.1f} points of your chance to win"
+        return f"protects {what}, if they'd otherwise add him"
     if unit == "categories":
         return f"{v:+.2f} categories expected"
     if unit == "title":
@@ -413,6 +526,82 @@ def make_alerts(old: LoadedLeague, new: LoadedLeague, team_id: str, updates: lis
     return out
 
 
+def _outlook(ll: LoadedLeague, team_id: str) -> tuple[float, float] | None:
+    """(chance to win this week, categories expected), or None with no game."""
+    try:
+        with ll.lock:
+            m = matchup_outlook(ll.league, ll.sport, team_id, n_sims=ALERT_SIMS)
+    except Exception as e:
+        log.warning("Matchup for an alert failed: %s", e)
+        return None
+    return None if m is None else (m.win, m.expected_wins)
+
+
+def rival_changes(old: League, new: League, team_id: str, updates: list[PlayerUpdate]):
+    """What this week's opponent did between two loads: (opponent id, added, dropped, status updates
+    of players who matter), or None if nothing, or the opponent or the week changed."""
+    week = new.current_week
+    if old.current_week != week:
+        return None
+    opp = new.opponent(team_id, week)
+    if opp is None or old.opponent(team_id, week) != opp:
+        return None
+    prog = new.progress_for(week)
+    done = prog.finished if prog else set()
+    before = {p.id: p for p in old.team(opp).roster}
+    after = {p.id: p for p in new.team(opp).roster}
+    added = [p for i, p in after.items() if i not in before and i not in done]
+    dropped = [p for i, p in before.items() if i not in after and i not in done]
+    starters = sum(n for s, n in new.scoring.lineup_slots.items() if s not in NON_STARTING)
+    roster = [p for p in after.values() if not p.injured_slot]
+    return opp, added, dropped, [u for u in updates if u.team_id == opp and u.kind == "status"
+                                 and u.player_id in after and u.player_id not in done
+                                 and not after[u.player_id].injured_slot], roster, starters
+
+
+def make_rival_alerts(old: LoadedLeague, new: LoadedLeague, team_id: str, updates: list[PlayerUpdate]) -> list[dict]:
+    """Alerts for the opponent's moves this week: adds and drops that move my chance to win, and status
+    changes of their players who matter (their starters, about)."""
+    found = rival_changes(old.league, new.league, team_id, updates)
+    if found is None:
+        return []
+    opp, added, dropped, status, roster, starters = found
+    with new.lock:
+        top = {p.id for p in sorted(roster, key=lambda p: -new.sport.player_value(p, new.league))[:starters + 2]}
+    status = [u for u in status if u.player_id in top]
+    if not (added or dropped or status):
+        return []
+    a, b = _outlook(old, team_id), _outlook(new, team_id)
+    if a is None or b is None:
+        return []
+    league = new.league
+    week = league.current_week
+    categories = league.scoring.scoring_type is ScoringType.H2H_CATEGORIES
+    unit = "categories" if categories else "win"
+    x, y = (a[1], b[1]) if categories else (a[0], b[0])
+    change = (f"Categories you're expected to win: {x:.1f} → {y:.1f}." if categories else
+              f"Your chance to win: {_pct(x)} → {_pct(y)}.")
+    worse = x - y >= 3 * MIN_GAIN[unit]
+    name = league.team(opp).name
+    out = []
+    if (added or dropped) and abs(y - x) >= MIN_GAIN[unit]:
+        title = (f"{name} added {_names(added)}" + (f" and dropped {_names(dropped)}" if dropped else "")
+                 if added else f"{name} dropped {_names(dropped)}")
+        ids = ",".join(sorted(p.id for p in added)) + "-" + ",".join(sorted(p.id for p in dropped))
+        out.append({"player": _brief((added or dropped)[0]), "kind": "rival", "level": "watch" if worse else "info",
+                    "title": title, "text": change + (" Check your lineup and pickups." if worse else ""),
+                    "tab": "pickups" if worse else "lineup", "win": None, "news": None, "day": None,
+                    "before": None, "after": None, "dedupe": f"{week}:rival:{opp}:{ids}"})
+    by_id = {p.id: p for p in roster}
+    for u in status:
+        p = by_id[u.player_id]
+        out.append({"player": _brief(p), "kind": "rival", "level": "watch" if worse else "info",
+                    "title": f"{name}'s {p.name}: {u.before} → {u.after}", "text": change,
+                    "tab": "lineup", "win": None, "news": None, "day": None, "before": u.before, "after": u.after,
+                    "dedupe": f"{week}:rival:{u.player_id}:{u.after}"})
+    return out
+
+
 # --- Keeping plans and alerts, and watching leagues ---
 
 @dataclass
@@ -533,12 +722,17 @@ class GM:
             return
         if new.league.current_week != old.league.current_week:
             self.start(new, team)
-        if not any(u.team_id == team for u in updates):
+        mine = any(u.team_id == team for u in updates)
+        rival = rival_changes(old.league, new.league, team, updates)
+        rival = rival is not None and any(rival[1:4])
+        if not (mine or rival):
             return
 
         def work() -> None:
             try:
-                for a in make_alerts(old, new, team, updates):
+                found = (make_alerts(old, new, team, updates) if mine else []) + \
+                        (make_rival_alerts(old, new, team, updates) if rival else [])
+                for a in found:
                     self.accounts.add_note(source.owner, source.key, team, "alert", new.league.current_week,
                                            a.pop("dedupe"), a)
             except Exception as e:

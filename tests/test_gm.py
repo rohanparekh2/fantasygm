@@ -183,3 +183,105 @@ def test_the_page_gets_this_weeks_plan_and_can_ask_for_it_again(monkeypatch):
     assert over.status_code == 429 and "1 time today" in over.json()["detail"]
     assert c.post("/api/leagues/demo-football/gm/seen", json={"me": "t0"}).json() == {"ok": True}
     assert c.get("/api/leagues/demo-football/gm?team=nope").status_code == 404
+
+
+# --- Scouting the opponent ---
+
+def test_scouting_reports_the_opponent_and_the_pickups_to_keep_from_them(football):
+    from fantasygm.engine import matchup_outlook
+    from fantasygm.engine.scout import scout
+
+    league, sport = football
+    sc = scout(league, sport, "t0")
+    m = matchup_outlook(league, sport, "t0")
+    assert sc.opponent_id == m.opponent_id and sc.win == m.win  # same draws as the matchup's odds
+    assert sc.unit == "win" and sc.points is not None and len(sc.stars) == 3
+    assert all(b.if_they_add < b.now for b in sc.blocks)  # each would help them
+    assert [b.worth for b in sc.blocks] == sorted((b.worth for b in sc.blocks), reverse=True)
+    for b in sc.blocks:
+        assert b.my_options and b.my_drop == b.my_options[0][0] and b.if_i_add == b.my_options[0][1]
+
+    # Their best player ruled out: he's on the hurt list, and the game gets easier.
+    star = sc.stars[0][0]
+    worse = scout(_ruled_out(league, sc.opponent_id, star.id), sport, "t0")
+    assert star.id in {p.id for p in worse.hurt} and worse.win > sc.win
+    assert scout(league, sport, "t0", n_sims=500).opponent_id == sc.opponent_id
+
+
+def test_the_plan_carries_the_scouting_and_a_block_that_fits_beside_the_pickup(football):
+    league, sport = football
+    asked = []
+    plan = gm.make_plan(loaded(league, sport), "t0", lambda system, prompt: (asked.append(prompt), ("Note.", "groq"))[1])
+    sc = plan["scout"]
+    assert sc["opponent_id"] == plan["matchup"]["opponent_id"] and sc["win"] == plan["matchup"]["win"]
+    assert '"scouting"' in asked[0] and sc["opponent"] in asked[0]
+    block = next((s for s in plan["steps"] if s["kind"] == "block"), None)
+    if block is not None:
+        pickup = next(s for s in plan["steps"] if s["kind"] == "pickup")
+        assert block["players"][1]["id"] != pickup["players"][1]["id"]  # not the pickup's drop
+        assert plan["steps"].index(block) == plan["steps"].index(pickup) + 1
+        assert block["title"].startswith(f"Grab {block['players'][0]['name']} before {sc['opponent']}")
+
+
+def _scout_with(league, blocks, unit="win"):
+    from fantasygm.engine.scout import Scout
+
+    return Scout(league.current_week, "t0", "t9", "regular", unit, 0.6, 0.6, (90.0, 88.0), blocks=blocks)
+
+
+def test_a_block_takes_another_drop_than_the_pickup_or_none_that_costs_me(football):
+    from fantasygm.engine.scout import Block
+
+    league, _ = football
+    fa = league.free_agents[0]
+    mine = league.team("t0").roster
+    a, b, c = mine[-1], mine[-2], mine[-3]
+    pickup = {"players": [{"id": "x", "name": "Pickup Guy"}, {"id": a.id, "name": a.name}], "detail": "Do it."}
+
+    # The best drop is the pickup's: the next best is used instead.
+    blk = Block(fa, c, a, 0.6, 0.55, 0.61, ((a, 0.61), (b, 0.60)))
+    s = gm._block_step(_scout_with(league, [blk]), league, pickup)
+    assert s["kind"] == "block" and s["players"][1]["id"] == b.id and not s["instead"]
+    assert "60% to 55%" in s["detail"] and f"drop {b.name}" in s["detail"]
+    # A drop the lineup starts is kept, too.
+    assert gm._block_step(_scout_with(league, [blk]), league, pickup, {b.id}) ["instead"]
+    # Only the pickup's drop works: offered in place of the pickup.
+    only = Block(fa, c, a, 0.6, 0.55, 0.61, ((a, 0.61), (b, 0.40)))
+    s = gm._block_step(_scout_with(league, [only]), league, pickup)
+    assert s["instead"] and s["title"].startswith(f"Or add {fa.name} instead of Pickup Guy")
+    # Grabbing him would cost me more than it keeps from them: no block.
+    costly = Block(fa, c, b, 0.6, 0.59, 0.50, ((b, 0.50),))
+    assert gm._block_step(_scout_with(league, [costly]), league, None) is None
+    # He's already the pickup: the pickup says so.
+    same = {"players": [{"id": fa.id, "name": fa.name}, {"id": a.id, "name": a.name}], "detail": "Do it."}
+    assert gm._block_step(_scout_with(league, [blk]), league, same) is None
+    assert "keeps him from" in same["detail"]
+
+
+def test_alerts_say_what_the_opponents_moves_mean(football):
+    from fantasygm.engine.scout import scout
+
+    league, sport = football
+    sc = scout(league, sport, "t0")
+    opp = sc.opponent_id
+    # They pick up the free agent who'd help them most.
+    if sc.blocks:
+        b = sc.blocks[0]
+        new = copy.deepcopy(league)
+        t = new.team(opp)
+        t.roster = [p for p in t.roster if p.id != b.their_drop.id] + [b.player]
+        new.free_agents = [p for p in new.free_agents if p.id != b.player.id] + [b.their_drop]
+        alerts = gm.make_rival_alerts(loaded(league, sport), loaded(new, sport), "t0", player_updates(league, new))
+        assert len(alerts) == 1 and alerts[0]["title"].startswith(f"{league.team(opp).name} added {b.player.name}")
+        assert "Your chance to win:" in alerts[0]["text"] and alerts[0]["kind"] == "rival"
+    # Their best player is ruled out: good news, said as such.
+    star = sc.stars[0][0]
+    new = _ruled_out(league, opp, star.id)
+    alerts = gm.make_rival_alerts(loaded(league, sport), loaded(new, sport), "t0", player_updates(league, new))
+    assert len(alerts) == 1 and alerts[0]["title"] == f"{league.team(opp).name}'s {star.name}: Healthy → Out"
+    assert alerts[0]["level"] == "info" and alerts[0]["dedupe"].endswith(f":rival:{star.id}:Out")
+    # Not my opponent: no alert.
+    other = next(t.id for t in league.teams if t.id not in ("t0", opp))
+    star2 = max(league.team(other).roster, key=lambda p: sport.player_value(p, league))
+    new = _ruled_out(league, other, star2.id)
+    assert gm.make_rival_alerts(loaded(league, sport), loaded(new, sport), "t0", player_updates(league, new)) == []

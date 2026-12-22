@@ -1009,7 +1009,7 @@ button, select, input { font: inherit; color: inherit; }
 .gm-steps { list-style: none; margin: 10px 0 0; padding: 0; border-top: 1px solid var(--hairline); }
 .gm-step { display: flex; align-items: center; gap: 14px; padding: 12px 0; border-bottom: 1px solid var(--hairline); }
 .gm-n { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; border: 1px solid var(--baseline); font-size: 0.75rem; font-weight: 750; color: var(--ink-2); flex: none; }
-.gm-step.lineup .gm-n, .gm-step.pickup .gm-n, .gm-step.trade .gm-n { border-color: var(--volt); color: var(--volt); }
+.gm-step.lineup .gm-n, .gm-step.pickup .gm-n, .gm-step.block .gm-n, .gm-step.trade .gm-n { border-color: var(--volt); color: var(--volt); }
 .gm-step.injuries .gm-n { border-color: var(--warn-ink); color: var(--warn-ink); }
 .gm-step-main { flex: 1; min-width: 0; }
 .gm-step-title { font-weight: 700; line-height: 1.35; }
@@ -1031,6 +1031,28 @@ button, select, input { font: inherit; color: inherit; }
 .gm-result.win { color: var(--good); background: var(--good-wash); }
 .gm-result.loss { color: var(--bad); background: var(--bad-wash); }
 .gm-foot:has(.gm-history[open]) .gm-history { flex-basis: 100%; margin-left: 0; }
+
+/* Scouting the opponent */
+.gm-scout { margin-top: 14px; padding: 14px 16px 12px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--border); }
+.gm-scout-head { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 14px; flex-wrap: wrap; }
+.gm-scout-score { font-size: 0.82rem; font-weight: 700; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.gm-scout-rows { margin: 10px 0 0; display: grid; gap: 7px; }
+.gm-scout-rows > div { display: grid; grid-template-columns: 104px 1fr; gap: 10px; align-items: baseline; }
+.gm-scout-rows dt { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--ink-3); }
+.gm-scout-rows dd { margin: 0; font-size: 0.88rem; line-height: 1.45; font-variant-numeric: tabular-nums; }
+.gm-scout-status { font-size: 0.72rem; font-weight: 700; padding: 1px 6px; border-radius: 5px; color: var(--warn-ink); background: var(--warn-bg); }
+.gm-threats { list-style: none; margin: 8px 0 0 114px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.gm-threats li { display: flex; align-items: baseline; justify-content: space-between; gap: 4px 14px; flex-wrap: wrap; font-size: 0.88rem; padding: 6px 10px; border-radius: 8px; background: var(--surface); }
+.gm-threat-name { font-weight: 650; }
+.gm-threat-nums { display: flex; gap: 12px; flex-wrap: wrap; font-size: 0.8rem; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.gm-threat-nums b.up { color: var(--good); }
+.gm-threat-nums b.down { color: var(--bad); }
+.gm-scout-go { margin: 10px 0 0 114px; }
+@media (max-width: 640px) {
+  .gm-scout { padding: 12px; }
+  .gm-scout-rows > div { grid-template-columns: 1fr; gap: 2px; }
+  .gm-threats, .gm-scout-go { margin-left: 0; }
+}
 .move-progress.indeterminate { margin-top: 14px; max-width: none; }
 .move-progress.indeterminate span { width: 35%; animation: gm-slide 1.4s ease-in-out infinite; }
 @keyframes gm-slide { from { transform: translateX(-100%); } to { transform: translateX(290%); } }

@@ -500,7 +500,7 @@ export interface Account {
 /** Your GM: one step of the weekly game plan. `value` is a change in the chance to win (unit "win"), in
  * title odds ("title"), or in categories expected ("categories"). */
 export interface GmStep {
-  kind: "lineup" | "pickup" | "trade" | "injuries" | "root";
+  kind: "lineup" | "pickup" | "block" | "trade" | "injuries" | "root";
   title: string;
   detail: string;
   value: number | null;
@@ -524,6 +524,26 @@ export interface GmPlan {
   take: string;
   written_by: string | null;
   outcome?: { result: "win" | "loss" | "tie"; score: number; opponent_score: number } | null;
+  scout?: GmScout | null;
+}
+
+type Brief = { id: string; name: string };
+
+/** Your GM's scouting report on this week's opponent. Block numbers (`now`, `if_they_add`, `if_i_add`) are
+ * my chance to win (unit "win") or the categories I'm expected to win ("categories"). */
+export interface GmScout {
+  opponent_id: string;
+  opponent: string;
+  unit: "win" | "categories";
+  win: number;
+  expected: number;
+  points: [number, number] | null;
+  swing: { stat: string; win: number; mine: number; theirs: number }[];
+  stars: (Brief & { pos: string; proj: number | null })[];
+  hurt: (Brief & { pos: string; status: string })[];
+  holes: string[];
+  adds_left: number | null;
+  threats: { player: Brief; pos: string; their_drop: Brief; my_drop: Brief | null; now: number; if_they_add: number; if_i_add: number | null }[];
 }
 
 export interface GmAlert {
@@ -532,9 +552,9 @@ export interface GmAlert {
   at: number;
   seen: boolean;
   player: { id: string; name: string };
-  before: string;
-  after: string;
-  kind: "status" | "team";
+  before: string | null;
+  after: string | null;
+  kind: "status" | "team" | "rival";
   level: "act" | "watch" | "info";
   title: string;
   text: string;

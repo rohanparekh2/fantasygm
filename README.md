@@ -248,7 +248,8 @@ Official reports lag the news: a player can be Questionable on ESPN while beat r
 The top of the Today tab is your GM's game plan for the week, made on the server rather than in the page:
 
 - **The plan.** Made once a week, when the league moves to a new week (or the first time you open Today that week). It runs the same engines as the rest of the app: the lineup that gives the best chance to win, the pickup worth making (with a waiver bid in a budget league), the best trade the other team would likely take, injuries on your roster with their news, and the game to root for. On a bye, it sets up the next round. The AI (the chat's Groq key) writes a short note on top, from those numbers and nothing else; without it, the note comes from a template. **Update plan** makes it again with the latest news, 5 times a day per account (`FANTASYGM_PLANS_PER_DAY`). Earlier weeks' plans stay, with how each week turned out.
-- **Alerts.** Each reload of a league (every 30 minutes, and after injury news comes in) compares every player's status with the last load. When a player on your team changes, the best lineup is worked out before and after, and the alert says what that means: start someone else in his place, pick someone up because nobody on the bench can take his spot, start him again now that he's back, or nothing to change. Players whose game is over, and players in an IR slot, are left out. New alerts show as a count on the Today tab.
+- **Scouting the opponent.** With a game this week, the plan scouts the other team (`engine/scout.py`): projected points on each side (points leagues) or the categories near a coin flip (category leagues), their best players, who of theirs is hurt, any starting spot they can't fill, and the free agents who'd help them most. Each of those free agents is simulated three ways on the same random draws: as things stand, the opponent adding him, and you adding him first. When grabbing him costs you nothing (with a drop the pickup and the lineup don't already use), the plan says **Grab X before them**; when only the pickup's drop works, it's offered in place of the pickup. Its number is what it keeps from them, if they'd otherwise add him.
+- **Alerts.** Each reload of a league (every 30 minutes, and after injury news comes in) compares every player's status with the last load. When a player on your team changes, the best lineup is worked out before and after, and the alert says what that means: start someone else in his place, pick someone up because nobody on the bench can take his spot, start him again now that he's back, or nothing to change. Players whose game is over, and players in an IR slot, are left out. When this week's opponent adds or drops a player (and it moves your chance to win), or one of their players who matters changes status, the alert says how your chance to win moved ("Rishipuffs added X: your chance to win 58% → 52%"). New alerts show as a count on the Today tab.
 - **Watching.** The leagues of every account that's signed in somewhere are loaded and kept fresh in the background, so plans and alerts are ready whether or not the page is open. `FANTASYGM_GM=off` stops that (plans are still made when you open Today). `FANTASYGM_GM_AI=off` writes every note from the template, saving the Groq requests (about one a league a week, plus updates).
 
 Plans and alerts are kept in the accounts database (`gm_notes`), per league and team: the platform's "my team", or the team you last looked at. The demo leagues' plans are kept in memory, and they have no alerts (they don't reload).
@@ -297,12 +298,13 @@ src/fantasygm/
     moves.py         Add/drop judged by season odds (find_pickups)
     week.py          This week's matchup: odds per line, leverage, punts
     streaming.py     Pickup plans: streaming spots, timing, pickup limits, football lookahead
+    scout.py         Scouting this week's opponent: their team, and the pickups to keep from them
     startsit.py      This week's lineup, by chance to win
     catplan.py       Season plan: what each category is worth, playoff opponents, player fit
   web/
     app.py           FastAPI: leagues, odds, rosters, trade evaluation, trade search jobs, Yahoo login
     store.py         Loaded leagues, cached baseline simulations, background jobs
-    gm.py            Your GM: the weekly game plan, alerts on lineup news, watching signed-in accounts' leagues
+    gm.py            Your GM: the weekly game plan and scouting, alerts on lineup news and the opponent's moves, watching signed-in accounts' leagues
     serialize.py     Engine objects -> JSON
     cards.py         Shareable trade cards (SVG)
     connections.py   Leagues connected in the app, saved in .fantasygm/

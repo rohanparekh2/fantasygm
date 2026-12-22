@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, ApiError, type GmAlert, type GmPlan, type GmState, type GmStep, type League } from "../api";
+import { api, ApiError, type GmAlert, type GmPlan, type GmScout, type GmState, type GmStep, type League } from "../api";
 import { pct, pts, signed } from "../format";
 import type { Tab } from "../hooks";
 import { useOpenPlayer } from "../playerContext";
@@ -147,6 +147,7 @@ function Plan({ gm, go, openTrade, signedIn, onSignIn }: Props) {
           {plan.steps.map((s, i) => <Step key={`${s.kind}${i}`} s={s} n={i + 1} go={go} openTrade={openTrade} />)}
         </ol>
       )}
+      {plan.scout && <Scouting sc={plan.scout} go={go} />}
       <div className="gm-foot">
         {data.making ? <span className="muted small">{data.making.stage}</span>
           : <AgainButton gm={gm} signedIn={signedIn} onSignIn={onSignIn} label="Update plan" />}
@@ -206,9 +207,94 @@ function Titled({ s }: { s: GmStep }) {
   return <>{parts}</>;
 }
 
+/** A player's name that opens the player panel. */
+function Name({ p }: { p: { id: string; name: string } }) {
+  const open = useOpenPlayer();
+  if (!open) return <>{p.name}</>;
+  return <button type="button" className="pn-link" onClick={() => open(p.id)}>{p.name}</button>;
+}
+
+/** A number on the block scale: the chance to win, or categories expected. */
+function measure(x: number, unit: GmScout["unit"]): string {
+  return unit === "win" ? win(x) : `${x.toFixed(1)} cats`;
+}
+
+const stat = (name: string, x: number) => (name.endsWith("%") ? x.toFixed(3).replace(/^0/, "") : x.toFixed(0));
+
+/** Your GM's scouting report on this week's opponent. */
+function Scouting({ sc, go }: { sc: GmScout; go: (tab: Tab) => void }) {
+  const left = sc.adds_left;
+  return (
+    <section className="gm-scout" aria-label={`Scouting ${sc.opponent}`}>
+      <div className="gm-scout-head">
+        <span className="move-kind">Scouting {sc.opponent}</span>
+        {sc.points && <span className="gm-scout-score" title="Projected points this week">You {sc.points[0].toFixed(1)} · Them {sc.points[1].toFixed(1)}</span>}
+        {!sc.points && sc.unit === "categories" && <span className="gm-scout-score" title="Categories you're expected to win">{sc.expected.toFixed(1)} categories expected</span>}
+      </div>
+      <dl className="gm-scout-rows">
+        {sc.swing.length > 0 && (
+          <div>
+            <dt>Up for grabs</dt>
+            <dd>{sc.swing.map((x, i) => (
+              <span key={x.stat} className="gm-scout-item">{i > 0 && " · "}<b>{x.stat}</b> {win(x.win)} <span className="muted">({stat(x.stat, x.mine)} vs {stat(x.stat, x.theirs)})</span></span>
+            ))}</dd>
+          </div>
+        )}
+        {sc.stars.length > 0 && (
+          <div>
+            <dt>Their best</dt>
+            <dd>{sc.stars.map((x, i) => (
+              <span key={x.id} className="gm-scout-item">{i > 0 && " · "}<Name p={x} /> <span className="muted">{x.pos}{x.proj != null && ` ${x.proj.toFixed(1)}`}</span></span>
+            ))}</dd>
+          </div>
+        )}
+        <div>
+          <dt>Hurt</dt>
+          <dd>{sc.hurt.length === 0 ? <span className="muted">No one who matters</span> : sc.hurt.map((x, i) => (
+            <span key={x.id} className="gm-scout-item">{i > 0 && " · "}<Name p={x} /> <span className="gm-scout-status">{x.status}</span></span>
+          ))}</dd>
+        </div>
+        {sc.holes.length > 0 && (
+          <div>
+            <dt>Can't fill</dt>
+            <dd><b>{sc.holes.join(", ")}</b> <span className="muted">no one healthy left to start there</span></dd>
+          </div>
+        )}
+        <div>
+          <dt>Pickups</dt>
+          <dd>{left === 0 ? "They've used all their pickups this week." : sc.threats.length === 0
+            ? <span className="muted">No free agent would help them much{left != null && ` · ${left} pickup${left === 1 ? "" : "s"} left`}</span>
+            : <span className="muted">Free agents who'd help them most{left != null && ` · they have ${left} pickup${left === 1 ? "" : "s"} left`}</span>}</dd>
+        </div>
+      </dl>
+      {sc.threats.length > 0 && (
+        <ul className="gm-threats">
+          {sc.threats.map((t) => (
+            <li key={t.player.id}>
+              <div className="gm-threat-name"><Name p={t.player} /> <span className="muted">{t.pos}</span></div>
+              <div className="gm-threat-nums">
+                <span title={`If ${sc.opponent} adds him (dropping ${t.their_drop.name})`}>If they add him <b className="down">{measure(t.if_they_add, sc.unit)}</b></span>
+                {t.if_i_add != null && t.my_drop && (
+                  <span title={`If you add him first (dropping ${t.my_drop.name})`}>If you do <b className={t.if_i_add >= t.now ? "up" : "down"}>{measure(t.if_i_add, sc.unit)}</b></span>
+                )}
+                <span className="muted">now {measure(t.now, sc.unit)}</span>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {sc.threats.length > 0 && <button className="btn small ghost gm-scout-go" onClick={() => go("pickups")}>See pickups</button>}
+    </section>
+  );
+}
+
 function figure(s: GmStep): { value: string; label: string; good: boolean } | null {
   if (s.value == null || s.unit == null) return null;
   const good = s.value >= 0;
+  if (s.kind === "block") {
+    return s.unit === "categories" ? { value: s.value.toFixed(2), label: "categories kept", good }
+      : { value: pts(s.value).replace(" pts", "").replace("+", ""), label: "pts kept from them", good };
+  }
   if (s.unit === "categories") return { value: signed(s.value, 2), label: "categories", good };
   const value = pts(s.value).replace(" pts", "");
   return { value, label: s.unit === "title" ? "pts title odds" : "pts to win", good };
