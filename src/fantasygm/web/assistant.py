@@ -406,6 +406,41 @@ class Assistant:
         return {"conversation_id": conversation_id, "text": text, "cards": cards, "provider": answered_by,
                 "free_left": self.free_left()}
 
+    def write(self, system: str, prompt: str) -> tuple[str, str]:
+        """A short piece of writing from given facts, with no tools (the GM's note on the weekly plan):
+        (the text, which provider wrote it). One request; it doesn't wait out a busy free tier."""
+        job = Job("write")
+        if provider() == "claude":
+            return self._write_claude(system, prompt), "claude"
+        key = os.getenv("GROQ_API_KEY")
+        if not key:
+            raise AssistantError(_GROQ_SETUP)
+        models = _groq_models()
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
+        for attempt in range(2):  # a model now and then spends its tokens thinking and writes nothing
+            try:
+                message = self._groq_complete(key, models, messages, [], job, can_wait=False)
+            except GroqExhausted:
+                if not fallback():
+                    raise
+                return self._write_claude(system, prompt), "claude"
+            if text := (message.get("content") or "").strip():
+                return text, "groq"
+            models = models[1:] + models[:1] if len(models) > 1 else models
+        raise AssistantError("The model wrote nothing.")
+
+    def _write_claude(self, system: str, prompt: str) -> str:
+        import anthropic
+
+        try:
+            response = self.client().beta.messages.create(
+                model=MODEL, max_tokens=4000, betas=["server-side-fallback-2026-07-01"], fallbacks="default",
+                output_config={"effort": "low"}, system=system, messages=[{"role": "user", "content": prompt}],
+            )
+        except anthropic.APIError as e:
+            raise AssistantError(f"Claude couldn't write the note: {type(e).__name__}") from None
+        return "".join(b.text for b in response.content if b.type == "text").strip()
+
     def _claude_backup(self, convo: Conversation, start: int, ctx: Context, job: Job, exhausted: GroqExhausted) -> str:
         """Answer a Groq conversation's question with Claude, given the earlier turns as plain text. The
         answer goes back into the Groq conversation, so the next question can go to Groq again."""
@@ -539,8 +574,10 @@ class Assistant:
             now = time.time()
             ready = [m for m in models if self._groq_busy.get(m, 0) <= now]
             for model in ready:
-                body = {"model": model, "messages": messages, "tools": tools, "tool_choice": tool_choice,
-                        "max_completion_tokens": GROQ_MAX_TOKENS, "temperature": 0.3}
+                body = {"model": model, "messages": messages, "max_completion_tokens": GROQ_MAX_TOKENS,
+                        "temperature": 0.3}
+                if tools:
+                    body |= {"tools": tools, "tool_choice": tool_choice}
                 if model.startswith("openai/gpt-oss"):
                     body["reasoning_effort"] = "low"
                 elif model.startswith("qwen/"):

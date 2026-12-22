@@ -73,7 +73,7 @@ The Groq key is shared by everyone using a copy of the app, so it has daily allo
 
 Leagues can also be set in `.env`, which the CLI uses; in the web app they show for the first account only:
 
-- **Yahoo:** create an app at <https://developer.yahoo.com/apps/> (redirect URI `oob`, Fantasy Sports read access) and put its key and secret in `.env`. The first time you open the league, the web app (or the CLI) links to Yahoo; approve access and paste the code back. In the web app the tokens are encrypted in your account; the CLI keeps them in `.yahoo_oauth.json` (git-ignored).
+- **Yahoo:** create an app at <https://developer.yahoo.com/apps/> (redirect URI `https://localhost:8000/yahoo`, Fantasy Sports read access; Yahoo no longer accepts `oob`) and put its key and secret in `.env`. The first time you open the league, the web app (or the CLI) links to Yahoo; approve access, and Yahoo sends your browser to that localhost address. The page won't load, which is fine: paste its address (the code is in it) back into the app. Registered a different redirect URI? Set `YAHOO_REDIRECT_URI` to it. In the web app the tokens are encrypted in your account; the CLI keeps them in `.yahoo_oauth.json` (git-ignored).
 - **ESPN:** public leagues need only the league id. Private leagues also need the `espn_s2` and `SWID` cookies from your browser while logged in to ESPN. `SWID` also tells the app which team is yours.
 - **Sleeper** (football): no login; set `SLEEPER_NFL_LEAGUE_ID` (the number in the league's URL) and `SLEEPER_USERNAME` (so the app knows your team). Sleeper's API has no projections, so they come from fantasygm's own NFL model (below).
 
@@ -243,6 +243,16 @@ While the web app is open it reloads your platform leagues every 30 minutes (`FA
 
 Official reports lag the news: a player can be Questionable on ESPN while beat reporters say he won't play. With a Groq key the app also searches the web (`data/news.py`, Groq's browser search on `openai/gpt-oss-20b`) for injured football players on rostered teams, yours first. It asks for whether he plays this week, whether his season is over, and when he is expected back, each with a dated source. A source counts only if its site came up in the search, and an answer without one is ignored. News can only lower a player's outlook (Questionable to Doubtful or Out, a later return week, the season over), never raise it above what the platform lists. Results are kept for 6 hours in `.fantasygm/news.json`, and the free tier is respected: 2 players per request, a minute between requests, at most 60 requests a day (`FANTASYGM_NEWS=off` turns it off). The player panel shows what was found, with links.
 
+### Your GM: the weekly plan and alerts
+
+The top of the Today tab is your GM's game plan for the week, made on the server rather than in the page:
+
+- **The plan.** Made once a week, when the league moves to a new week (or the first time you open Today that week). It runs the same engines as the rest of the app: the lineup that gives the best chance to win, the pickup worth making (with a waiver bid in a budget league), the best trade the other team would likely take, injuries on your roster with their news, and the game to root for. On a bye, it sets up the next round. The AI (the chat's Groq key) writes a short note on top, from those numbers and nothing else; without it, the note comes from a template. **Update plan** makes it again with the latest news, 5 times a day per account (`FANTASYGM_PLANS_PER_DAY`). Earlier weeks' plans stay, with how each week turned out.
+- **Alerts.** Each reload of a league (every 30 minutes, and after injury news comes in) compares every player's status with the last load. When a player on your team changes, the best lineup is worked out before and after, and the alert says what that means: start someone else in his place, pick someone up because nobody on the bench can take his spot, start him again now that he's back, or nothing to change. Players whose game is over, and players in an IR slot, are left out. New alerts show as a count on the Today tab.
+- **Watching.** The leagues of every account that's signed in somewhere are loaded and kept fresh in the background, so plans and alerts are ready whether or not the page is open. `FANTASYGM_GM=off` stops that (plans are still made when you open Today). `FANTASYGM_GM_AI=off` writes every note from the template, saving the Groq requests (about one a league a week, plus updates).
+
+Plans and alerts are kept in the accounts database (`gm_notes`), per league and team: the platform's "my team", or the team you last looked at. The demo leagues' plans are kept in memory, and they have no alerts (they don't reload).
+
 ## Frontend development
 
 ```bash
@@ -292,6 +302,7 @@ src/fantasygm/
   web/
     app.py           FastAPI: leagues, odds, rosters, trade evaluation, trade search jobs, Yahoo login
     store.py         Loaded leagues, cached baseline simulations, background jobs
+    gm.py            Your GM: the weekly game plan, alerts on lineup news, watching signed-in accounts' leagues
     serialize.py     Engine objects -> JSON
     cards.py         Shareable trade cards (SVG)
     connections.py   Leagues connected in the app, saved in .fantasygm/

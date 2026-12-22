@@ -72,9 +72,23 @@ CREATE TABLE IF NOT EXISTS usage (
     n INTEGER NOT NULL,
     PRIMARY KEY (user_id, kind, day)
 );
+CREATE TABLE IF NOT EXISTS gm_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    league_key TEXT NOT NULL,
+    team_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    week INTEGER NOT NULL,
+    dedupe TEXT NOT NULL,
+    at REAL NOT NULL,
+    body TEXT NOT NULL,
+    seen INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (user_id, league_key, team_id, kind, dedupe)
+);
 """
 
 USAGE_DAYS = 7  # days of usage counts kept
+NOTES_KEPT = 60  # of each kind of GM note (weekly plans, alerts), per league and team
 
 
 class AccountError(ValueError):
@@ -271,6 +285,11 @@ class Accounts:
     def prune_sessions(self) -> None:
         self._q("DELETE FROM sessions WHERE expires_at <= ?", (time.time(),))
 
+    def active_users(self) -> list[int]:
+        """Accounts signed in somewhere (a session that hasn't expired): the ones whose leagues are watched."""
+        return [r["user_id"] for r in self._q("SELECT DISTINCT user_id FROM sessions WHERE expires_at > ? "
+                                               "ORDER BY user_id", (time.time(),))]
+
     # --- Leagues ---
 
     @staticmethod
@@ -301,7 +320,39 @@ class Accounts:
 
     def remove_league(self, user_id: int, key: str) -> bool:
         with self._lock, self._db:
+            self._db.execute("DELETE FROM gm_notes WHERE user_id = ? AND league_key = ?", (user_id, key))
             return self._db.execute("DELETE FROM leagues WHERE user_id = ? AND key = ?", (user_id, key)).rowcount > 0
+
+    # --- Your GM's notes: weekly plans and alerts (web.gm) ---
+
+    def add_note(self, user_id: int, league_key: str, team_id: str, kind: str, week: int, dedupe: str,
+                 body: dict, replace: bool = False) -> bool:
+        """Keep a note; one with the same `dedupe` is kept as it was (an alert already sent), or replaced
+        when `replace` (a plan made again). True if it was saved. Only the newest NOTES_KEPT of a kind stay."""
+        verb = "INSERT OR REPLACE" if replace else "INSERT OR IGNORE"
+        with self._lock, self._db:
+            saved = self._db.execute(
+                f"{verb} INTO gm_notes (user_id, league_key, team_id, kind, week, dedupe, at, body) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (user_id, league_key, team_id, kind, week, dedupe, time.time(), json.dumps(body))).rowcount > 0
+            self._db.execute(
+                "DELETE FROM gm_notes WHERE user_id = ? AND league_key = ? AND team_id = ? AND kind = ? AND id NOT IN "
+                "(SELECT id FROM gm_notes WHERE user_id = ? AND league_key = ? AND team_id = ? AND kind = ? "
+                "ORDER BY at DESC, id DESC LIMIT ?)",
+                (user_id, league_key, team_id, kind) * 2 + (NOTES_KEPT,))
+        return saved
+
+    def notes(self, user_id: int, league_key: str, team_id: str, kind: str, limit: int = 20) -> list[dict]:
+        """Newest first: each note's body, with its id, week, time and whether it was seen."""
+        rows = self._q("SELECT id, week, at, body, seen FROM gm_notes WHERE user_id = ? AND league_key = ? "
+                       "AND team_id = ? AND kind = ? ORDER BY at DESC, id DESC LIMIT ?",
+                       (user_id, league_key, team_id, kind, limit))
+        return [{**json.loads(r["body"]), "id": r["id"], "week": r["week"], "at": r["at"], "seen": bool(r["seen"])}
+                for r in rows]
+
+    def mark_seen(self, user_id: int, league_key: str, team_id: str, kind: str) -> None:
+        self._q("UPDATE gm_notes SET seen = 1 WHERE user_id = ? AND league_key = ? AND team_id = ? AND kind = ?",
+                (user_id, league_key, team_id, kind))
 
     # --- Daily allowances (chat questions, injury-news searches) ---
 

@@ -2,8 +2,10 @@
 
 Setup: pip install -e '.[yahoo]', then put YAHOO_CONSUMER_KEY and
 YAHOO_CONSUMER_SECRET in .env (create an app at https://developer.yahoo.com/apps/
-with redirect URI "oob"). The first run prints a Yahoo URL (or the web app shows it): open it,
-approve access, and paste the code back. Tokens are saved to
+with redirect URI https://localhost:8000/yahoo, or set YAHOO_REDIRECT_URI to the one you registered;
+Yahoo no longer accepts "oob"). The first run prints a Yahoo URL (or the web app shows it): open it
+and approve access. Yahoo then sends the browser to the redirect address with the code in it; nothing
+needs to answer there, since the page failing to load is fine: paste that address (or just the code) back. Tokens are saved to
 `token_file` (git-ignored), or, in the web app, sealed in the signed-in account (`token_store`),
 and refreshed automatically after that.
 
@@ -17,13 +19,14 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 from dataclasses import replace
 from datetime import date, datetime, timezone
 from datetime import time as day_time
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode
 
 from fantasygm.adapters.base import NeedsLogin, PlatformAdapter, find_key, in_injured_slot, out_until_week
 from fantasygm.models import (
@@ -47,6 +50,9 @@ log = logging.getLogger(__name__)
 
 AUTHORIZE_URL = "https://api.login.yahoo.com/oauth2/request_auth"
 TOKEN_URL = "https://api.login.yahoo.com/oauth2/get_token"
+# Where Yahoo sends the browser after the user approves. It must match the app registered at
+# developer.yahoo.com exactly; it need not load, since the code is read from the address.
+DEFAULT_REDIRECT = "https://localhost:8000/yahoo"
 
 GAME_CODES = {Sport.BASKETBALL: "nba", Sport.FOOTBALL: "nfl"}
 
@@ -334,12 +340,26 @@ class TokenSession:
 
     def refresh_access_token(self) -> dict:
         fresh = self.adapter._token_request({"refresh_token": self.tokens["refresh_token"],
-                                             "grant_type": "refresh_token", "redirect_uri": "oob"})
+                                             "grant_type": "refresh_token",
+                                             "redirect_uri": self.adapter.redirect_uri})
         self.tokens = {**self.tokens, **fresh}
         self.adapter.token_store.save(self.tokens)
         self.access_token = self.tokens["access_token"]
         self.session = self.get_session(token=self.access_token)
         return self.tokens
+
+
+def login_code(pasted: str) -> str:
+    """The code from what the user pasted: the code itself, or the address Yahoo redirected to."""
+    text = pasted.strip()
+    if "code=" in text:
+        found = parse_qs(text.split("?", 1)[-1].split("#", 1)[0]).get("code")
+        if found and found[0].strip():
+            return found[0].strip()
+        raise ValueError("That address has no code from Yahoo in it. Approve access on Yahoo and paste the address it opens.")
+    if not text:
+        raise ValueError("Paste the address Yahoo opened after you approved access (or the code in it).")
+    return text
 
 
 class YahooAdapter(PlatformAdapter):
@@ -352,6 +372,7 @@ class YahooAdapter(PlatformAdapter):
         token_file: str = ".yahoo_oauth.json",
         interactive: bool = True,
         token_store=None,
+        redirect_uri: str | None = None,
     ):
         """`token_store`: an object with load() -> dict | None and save(dict), such as an account's
         sealed Yahoo login (web.accounts.YahooTokens). Without one, tokens live in `token_file`."""
@@ -360,11 +381,13 @@ class YahooAdapter(PlatformAdapter):
         self.token_file = Path(token_file)
         self.interactive = interactive
         self.token_store = token_store
+        self.redirect_uri = redirect_uri or os.getenv("YAHOO_REDIRECT_URI") or DEFAULT_REDIRECT
 
-    # --- Login (OAuth2 with the "oob" redirect: Yahoo shows a code to paste back) ---
+    # --- Login (OAuth2: Yahoo redirects to an address with the code in it, which is pasted back) ---
 
     def authorize_url(self) -> str:
-        query = urlencode({"client_id": self.consumer_key, "redirect_uri": "oob", "response_type": "code"})
+        query = urlencode({"client_id": self.consumer_key, "redirect_uri": self.redirect_uri,
+                           "response_type": "code"})
         return f"{AUTHORIZE_URL}?{query}"
 
     def _tokens(self) -> dict | None:
@@ -397,9 +420,11 @@ class YahooAdapter(PlatformAdapter):
         }
 
     def complete_login(self, code: str) -> None:
-        """Exchange the code Yahoo showed the user for tokens, and save them."""
+        """Exchange Yahoo's code for tokens, and save them. `code` is the code itself or the whole
+        address Yahoo sent the browser to (the code is read from it)."""
         tokens = {"consumer_key": self.consumer_key,
-                  **self._token_request({"code": code.strip(), "redirect_uri": "oob", "grant_type": "authorization_code"})}
+                  **self._token_request({"code": login_code(code), "redirect_uri": self.redirect_uri,
+                                         "grant_type": "authorization_code"})}
         if self.token_store is not None:
             self.token_store.save(tokens)
             return
@@ -411,8 +436,9 @@ class YahooAdapter(PlatformAdapter):
         if not self.is_authorized():
             if not self.interactive:
                 raise NeedsLogin(self.platform, self.authorize_url())
-            print(f"Open this URL, approve access, and paste the code Yahoo shows you:\n{self.authorize_url()}")
-            self.complete_login(input("Code: "))
+            print("Open this URL and approve access. Your browser then goes to an address that may not load:\n"
+                  f"{self.authorize_url()}")
+            self.complete_login(input("Paste that address (or the code in it): "))
         if self.token_store is not None:
             return TokenSession(self, self.token_store.load())
         from yahoo_oauth import OAuth2

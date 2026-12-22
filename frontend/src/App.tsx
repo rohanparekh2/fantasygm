@@ -15,7 +15,8 @@ import { LuckView } from "./components/Luck";
 import { TeamView } from "./components/TeamView";
 import { TradeBuilder } from "./components/TradeBuilder";
 import { LineupView, PickupsView } from "./components/ThisWeek";
-import { Home, MyInjuries } from "./components/Home";
+import { Home } from "./components/Home";
+import { useGm, type Gm } from "./components/GmPanel";
 import { TradeFinder, useFinderJob, type FinderState } from "./components/TradeFinder";
 import { SeasonPlan, type PlanState } from "./components/SeasonPlan";
 import { Waivers, type PickupsState } from "./components/Waivers";
@@ -72,6 +73,9 @@ export default function App() {
 
   const me = useMemo(() => pickMe(league.data, url.me), [league.data, url.me]);
   useFinderJob(finder, setFinder);
+  const gm = useGm(league.data, me);
+  const gmSignIn = () => setAccountView({ kind: account.data?.signups === false ? "signin" : "signup",
+    reason: "Make a free account to have your GM update your plan and watch your team." });
 
   // The player panel and the GM chat sit over every page.
   const [playerId, setPlayerId] = useState<string | null>(null);
@@ -206,6 +210,7 @@ export default function App() {
                       aria-current={active ? "page" : undefined}
                       onClick={() => setUrl({ tab: n.tabs[0] })} disabled={!league.data}>
                       {n.label}
+                      {n.label === "Today" && gm.unseen > 0 && <span className="tab-count" aria-label={`${gm.unseen} new alerts`}>{gm.unseen}</span>}
                     </button>
                   );
                 })}
@@ -316,7 +321,8 @@ export default function App() {
             )}
             <SubNav tab={url.tab} go={(tab) => setUrl({ tab })} plan={hasPlan(league.data)} />
             <ViewSwitch league={league.data!} me={me!} url={url} setUrl={setUrl} openTrade={openTrade} onAsk={ask}
-              finder={finder} setFinder={setFinder} pickups={pickups} setPickups={setPickups} plan={plan} setPlan={setPlan}>
+              finder={finder} setFinder={setFinder} pickups={pickups} setPickups={setPickups} plan={plan} setPlan={setPlan}
+              gm={gm} signedIn={!!user} onSignIn={gmSignIn}>
               {source?.demo && <DemoBanner hasOwn={ownLeagues.length > 0} onConnect={startConnect} />}
               <InjuryNews league={league.data!} me={me!} />
               <ScoringNotes notes={league.data!.scoring_notes ?? []} />
@@ -353,6 +359,7 @@ export default function App() {
                 onClick={() => setUrl({ tab: n.tabs[0] })} disabled={!league.data}>
                 <NavIcon name={n.label} />
                 <span>{n.label}</span>
+                {n.label === "Today" && gm.unseen > 0 && <span className="tab-count" aria-label={`${gm.unseen} new alerts`}>{gm.unseen}</span>}
               </button>
             );
           })}
@@ -386,6 +393,9 @@ interface ViewProps {
   setPickups: (s: PickupsState | null) => void;
   plan: PlanState | null;
   setPlan: (s: PlanState | null) => void;
+  gm: Gm;
+  signedIn: boolean;
+  onSignIn: () => void;
   /** Home's extras: the demo banner, injury news, scoring notes. */
   children?: React.ReactNode;
 }
@@ -405,13 +415,12 @@ function SubNav({ tab, go, plan }: { tab: Tab; go: (tab: Tab) => void; plan: boo
   );
 }
 
-function ViewSwitch({ league, me, url, setUrl, openTrade, onAsk, finder, setFinder, pickups, setPickups, plan, setPlan, children }: ViewProps) {
+function ViewSwitch({ league, me, url, setUrl, openTrade, onAsk, finder, setFinder, pickups, setPickups, plan, setPlan, gm, signedIn, onSignIn, children }: ViewProps) {
   return (
     <div key={league.loaded_at ?? ""} className="view">
       {url.tab === "home" && (
         <Home league={league} me={me} finder={finder} setFinder={setFinder} go={(tab) => setUrl({ tab })}
-          openTrade={openTrade} onAsk={onAsk}>
-          <MyInjuries league={league} me={me} />
+          openTrade={openTrade} onAsk={onAsk} gm={gm} signedIn={signedIn} onSignIn={onSignIn}>
           {children}
         </Home>
       )}

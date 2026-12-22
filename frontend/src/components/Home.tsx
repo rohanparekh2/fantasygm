@@ -1,9 +1,10 @@
 import { useEffect, useRef, type Dispatch, type ReactNode, type SetStateAction } from "react";
-import type { League, LineupSwap, Player, PlayerUpdate, StreamOption, TradeResult } from "../api";
+import type { League, LineupSwap, Player, StreamOption, TradeResult } from "../api";
 import { pts, signed, tradeDeadline } from "../format";
 import type { Tab } from "../hooks";
 import { useOpenPlayer } from "../playerContext";
 import { STARTERS } from "./ChatPanel";
+import { GmPanel, type Gm } from "./GmPanel";
 import { WeekChip } from "./MoveRows";
 import { gain } from "./PickupList";
 import { useRootFor } from "./Rooting";
@@ -18,6 +19,9 @@ interface Props {
   go: (tab: Tab) => void;
   openTrade: (partner: string, give: string[], get: string[]) => void;
   onAsk: (question?: string) => void;
+  gm: Gm;
+  signedIn: boolean;
+  onSignIn: () => void;
   /** The demo banner, injury news and the like, shown beside the feed. */
   children?: ReactNode;
 }
@@ -25,7 +29,7 @@ interface Props {
 type Card = { key: string; node: ReactNode } | { key: string; done: string };
 
 /** Today: this week's moves as a feed of cards, each with what it's worth and one thing to do about it. */
-export function Home({ league, me, finder, setFinder, go, openTrade, onAsk, children }: Props) {
+export function Home({ league, me, finder, setFinder, go, openTrade, onAsk, gm, signedIn, onSignIn, children }: Props) {
   const lineup = useStartSit(league, me);
   const streams = useStreams(league, me);
   const root = useRootFor(league, me);
@@ -121,9 +125,10 @@ export function Home({ league, me, finder, setFinder, go, openTrade, onAsk, chil
   return (
     <div className="today">
       <section className="today-main">
+        <GmPanel gm={gm} go={go} openTrade={openTrade} signedIn={signedIn} onSignIn={onSignIn} />
         <div className="feed-head">
           <h1>{live.length === 0 ? "Nothing to do this week" : `${live.length} ${live.length === 1 ? "move" : "moves"} this week`}</h1>
-          <span className="muted">What to do before this week's games, and what each is worth</span>
+          <span className="muted">Right now: what to do before this week's games, and what each is worth</span>
         </div>
         <div className="feed">{live.map((c) => <div key={c.key}>{c.node}</div>)}</div>
       </section>
@@ -230,25 +235,6 @@ function pickupWeeks(o: StreamOption, league: League): string {
 /** A pickup's change in the chance to win this week's matchup; null when its first week isn't this one (a bye). */
 function thisWeeks(o: StreamOption, league: League): number | null {
   return o.weeks.length === 0 || o.weeks[0].week === league.current_week ? o.win_change : null;
-}
-
-/** Injury news from the last day on my team, for Today. */
-export function MyInjuries({ league, me }: { league: League; me: string }) {
-  const cutoff = Date.now() - 24 * 3600 * 1000;
-  const mine: PlayerUpdate[] = league.updates
-    .filter((u) => u.team_id === me && u.kind === "status" && Date.parse(u.at) >= cutoff)
-    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
-  if (mine.length === 0) return null;
-  return (
-    <div className="notice warn" role="status">
-      <div>
-        <strong>Injury news on your team</strong>
-        <ul className="update-list">
-          {mine.map((u) => <li key={`${u.player_id}|${u.at}`}>{u.name}: {u.before} → <strong>{u.after}</strong></li>)}
-        </ul>
-      </div>
-    </div>
-  );
 }
 
 /** "trades are closed" -> "Trades are closed.": the done items read as sentences in a row. */

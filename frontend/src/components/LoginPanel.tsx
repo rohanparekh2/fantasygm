@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api } from "../api";
 import { ErrorCard } from "./common";
 
-/** Yahoo's "oob" OAuth flow: open Yahoo, approve, paste back the code it shows. */
+/** Yahoo's login: open Yahoo, approve, then paste back the address Yahoo sends the browser to (the code is in it). */
 export function LoginPanel({ login, onDone }: { login: { platform: string; url: string }; onDone: () => void }) {
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
@@ -35,17 +35,17 @@ export function LoginPanel({ login, onDone }: { login: { platform: string; url: 
           <div className="step-body">
             <h3>Approve access on Yahoo</h3>
             <div><a className="btn primary" href={login.url} target="_blank" rel="noreferrer">Open Yahoo login ↗</a></div>
-            <p className="hint">Log in if asked, then click <b>Agree</b>. Yahoo then shows a short code.</p>
+            <p className="hint">Log in if asked, then click <b>Agree</b>. Yahoo then opens a page that won't load (&ldquo;can&rsquo;t connect&rdquo; or similar). That's expected: the code is in its address.</p>
           </div>
         </li>
         <li className="wizard-step">
           <span className="step-num" aria-hidden>2</span>
           <div className="step-body">
-            <h3>Paste the code here</h3>
+            <h3>Paste that page's address here</h3>
             <form onSubmit={submit} className="inline-form">
               <label className="field grow" htmlFor="yahoo-code">
-                <span>Code from Yahoo</span>
-                <input id="yahoo-code" value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" spellCheck={false} placeholder="e.g. abcd1234" />
+                <span>Address from the browser bar</span>
+                <input id="yahoo-code" value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" spellCheck={false} placeholder="https://localhost:8000/yahoo?code=…" />
               </label>
               <button className="btn primary" type="submit" disabled={!code.trim() || busy}>{busy ? "Connecting…" : "Finish"}</button>
             </form>

@@ -334,3 +334,24 @@ def test_availability_learns_the_next_games_too():
     assert out_next < 0.6 < out_later  # most are back two games later
     assert am.chance("Out", "DNP", "WR") == (0.0, 0.0)  # this week, Out is out
     assert am.chance_ahead("", "Full", "WR", 1)[0] == pytest.approx(1.0)  # healthy: nothing extra
+
+
+def test_yahoo_login_reads_the_code_from_the_pasted_address(monkeypatch):
+    import pytest
+
+    from fantasygm.adapters.yahoo import DEFAULT_REDIRECT, YahooAdapter, login_code
+
+    assert login_code("https://localhost:8000/yahoo?code=abc123&state=x") == "abc123"
+    assert login_code("  localhost:8000/yahoo?code=abc123 ") == "abc123"
+    assert login_code("code=abc123") == "abc123"
+    assert login_code(" abc123 ") == "abc123"
+    for bad in ("", "https://localhost:8000/yahoo?error=access_denied&code="):
+        with pytest.raises(ValueError):
+            login_code(bad)
+
+    monkeypatch.delenv("YAHOO_REDIRECT_URI", raising=False)
+    y = YahooAdapter("key", "secret", interactive=False)
+    assert y.redirect_uri == DEFAULT_REDIRECT and "oob" not in y.authorize_url()
+    assert "redirect_uri=https%3A%2F%2Flocalhost%3A8000%2Fyahoo" in y.authorize_url()
+    monkeypatch.setenv("YAHOO_REDIRECT_URI", "https://example.test/cb")
+    assert YahooAdapter("key", "secret").redirect_uri == "https://example.test/cb"

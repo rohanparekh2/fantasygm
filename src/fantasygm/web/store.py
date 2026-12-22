@@ -205,6 +205,8 @@ class Store:
         # Chat questions get their own workers, so they never wait behind a long trade search.
         self._chat_executor = ThreadPoolExecutor(max_workers=2)
         self.cards: dict[str, tuple[dict, dict]] = {}  # card id -> (trade result, context), newest last
+        # Told after a league reloads: (source, the copy before, the new copy, what changed). web.gm sets it.
+        self.on_reload: Callable[[Source, LoadedLeague, LoadedLeague, list[PlayerUpdate]], None] | None = None
 
     def save_card(self, result: dict, context: dict) -> str:
         """Keep a trade result for its shareable card; returns the card's id. Only the last MAX_CARDS stay."""
@@ -289,10 +291,16 @@ class Store:
             if refresh or slot not in self.leagues:
                 league, sport = source.build(refresh)
                 old = self.leagues.get(slot)
-                updates = []
+                fresh, updates = [], []
                 if old is not None:
-                    updates = (player_updates(old.league, league) + old.updates)[:MAX_UPDATES]
+                    fresh = player_updates(old.league, league)
+                    updates = (fresh + old.updates)[:MAX_UPDATES]
                 self.leagues[slot] = LoadedLeague(source, league, sport, updates=updates)
+                if old is not None and self.on_reload is not None:
+                    try:
+                        self.on_reload(source, old, self.leagues[slot], fresh)
+                    except Exception as e:  # the league is loaded either way
+                        log.warning("After reloading %s: %s", key, e)
             return self.leagues[slot]
 
     def start_auto_refresh(self, minutes: float) -> None:

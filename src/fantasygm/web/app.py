@@ -36,6 +36,7 @@ from fantasygm.web import cards, connections, history
 from fantasygm.web.accounts import AccountError, User, daily_limit
 from fantasygm.web import serialize
 from fantasygm.web.assistant import Assistant, AssistantError, status as assistant_status_info
+from fantasygm.web.gm import GM, PLANS_PER_DAY
 from fantasygm.web.store import Job, LoadedLeague, Store
 
 log = logging.getLogger(__name__)
@@ -57,6 +58,10 @@ class AskRequest(BaseModel):
     me: str
     question: str = Field(min_length=1, max_length=2000)
     conversation_id: str | None = Field(None, max_length=40)
+
+
+class TeamRequest(BaseModel):
+    me: str = Field(min_length=1, max_length=100)
 
 
 class SearchRequest(BaseModel):
@@ -122,6 +127,7 @@ def signups_open(accounts) -> bool:
 
 def create_app(store: Store | None = None) -> FastAPI:
     app = FastAPI(title="fantasygm", version="0.1.0")
+    watch = store is None
     if store is None:
         store = Store()
         # Reload open platform leagues in the background so injury news shows up on its own.
@@ -704,6 +710,64 @@ def create_app(store: Store | None = None) -> FastAPI:
             return {**out, "left_today": max(limit - accounts.used(user.id, "chat"), 0)}
 
         return {"job_id": store.start_job(work, chat=True, owner=user.id).id}
+
+    # --- Your GM: the weekly game plan and alerts ---
+
+    def gm_writer(system: str, prompt: str) -> tuple[str, str]:
+        if os.getenv("FANTASYGM_GM_AI", "on").strip().lower() in ("off", "0", "false", "no"):
+            raise AssistantError("The GM's note is set to the template.")
+        return assistant.write(system, prompt)
+
+    gm = GM(store, gm_writer)
+    app.state.gm = gm
+    if watch:
+        gm.start_watching()
+
+    def plans_left(user: User | None) -> int | None:
+        return None if user is None else max(daily_limit("FANTASYGM_PLANS_PER_DAY", PLANS_PER_DAY)
+                                              - accounts.used(user.id, "plan"), 0)
+
+    def gm_state(request: Request, ll: LoadedLeague, team: str) -> dict:
+        job = gm.making(ll, team)
+        plan = gm.plan(ll, team)
+        failed = gm.failed.get((ll.source.owner, ll.source.key, team, ll.league.current_week))
+        return {
+            "week": ll.league.current_week, "plan": plan,
+            "making": None if job is None else {"stage": job.stage},
+            "failed": failed if plan is None and job is None else None,
+            "history": gm.history(ll, team), "alerts": gm.alerts(ll, team), "plans_left": plans_left(user_of(request)),
+        }
+
+    @app.get("/api/leagues/{key}/gm")
+    def gm_get(request: Request, key: str, team: str):
+        """This week's plan for the team (started if there isn't one), earlier weeks' and its alerts.
+        While a plan is being made, `making` says what it's on: ask again in a few seconds."""
+        ll = loaded(request, key)
+        check_team(ll, team)
+        gm.viewed(ll, team)
+        gm.start(ll, team)
+        return gm_state(request, ll, team)
+
+    @app.post("/api/leagues/{key}/gm/plan")
+    def gm_again(request: Request, key: str, body: TeamRequest):
+        """Make this week's plan over, with what's changed since (a few times a day per account)."""
+        user = need_user(request)
+        ll = loaded(request, key)
+        check_team(ll, body.me)
+        if gm.making(ll, body.me) is None:
+            limit = daily_limit("FANTASYGM_PLANS_PER_DAY", PLANS_PER_DAY)
+            if not accounts.take(user.id, "plan", limit):
+                raise HTTPException(429, f"You've updated your plan {limit} {'time' if limit == 1 else 'times'} today. You can again tomorrow, "
+                                         "or on its own when the week changes.")
+            gm.start(ll, body.me, again=True, refund=lambda: accounts.give_back(user.id, "plan"))
+        return gm_state(request, ll, body.me)
+
+    @app.post("/api/leagues/{key}/gm/seen")
+    def gm_seen(request: Request, key: str, body: TeamRequest):
+        ll = loaded(request, key)
+        check_team(ll, body.me)
+        gm.seen(ll, body.me)
+        return {"ok": True}
 
     @app.get("/api/jobs/{job_id}")
     def job(request: Request, job_id: str):

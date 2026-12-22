@@ -497,6 +497,62 @@ export interface Account {
   signups: boolean;
 }
 
+/** Your GM: one step of the weekly game plan. `value` is a change in the chance to win (unit "win"), in
+ * title odds ("title"), or in categories expected ("categories"). */
+export interface GmStep {
+  kind: "lineup" | "pickup" | "trade" | "injuries" | "root";
+  title: string;
+  detail: string;
+  value: number | null;
+  unit: "win" | "title" | "categories" | null;
+  tab: string;
+  players: { id: string; name: string }[];
+  bid?: number | null;
+  partner?: string;
+  give?: string[];
+  get?: string[];
+}
+
+export interface GmPlan {
+  week: number;
+  made_at: number;
+  team_id: string;
+  team_name: string;
+  matchup: { opponent_id: string; opponent: string; win: number } | null;
+  bye: string | null;
+  steps: GmStep[];
+  take: string;
+  written_by: string | null;
+  outcome?: { result: "win" | "loss" | "tie"; score: number; opponent_score: number } | null;
+}
+
+export interface GmAlert {
+  id: number;
+  week: number;
+  at: number;
+  seen: boolean;
+  player: { id: string; name: string };
+  before: string;
+  after: string;
+  kind: "status" | "team";
+  level: "act" | "watch" | "info";
+  title: string;
+  text: string;
+  news?: string | null;
+  tab: string;
+  win?: number | null;
+}
+
+export interface GmState {
+  week: number;
+  plan: GmPlan | null;
+  making: { stage: string } | null;
+  failed: string | null;
+  history: GmPlan[];
+  alerts: GmAlert[];
+  plans_left: number | null;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api${path}`, {
     ...init,
@@ -562,6 +618,9 @@ export const api = {
   sleeperLeagues: (username: string) =>
     request<{ id: string; name: string; teams: number | null }[]>(`/sleeper/leagues?username=${encodeURIComponent(username)}`),
   espnBrowserCookies: () => post<{ browser: string; espn_s2: string; swid: string }>("/espn/browser-cookies", {}),
+  gm: (key: string, team: string) => request<GmState>(`/leagues/${key}/gm?team=${encodeURIComponent(team)}`),
+  gmAgain: (key: string, me: string) => post<GmState>(`/leagues/${key}/gm/plan`, { me }),
+  gmSeen: (key: string, me: string) => post<{ ok: boolean }>(`/leagues/${key}/gm/seen`, { me }),
   yahooAuth: () => request<YahooAuth>("/auth/yahoo"),
   yahooLogin: (code: string) => post<YahooAuth>("/auth/yahoo", { code }),
 };

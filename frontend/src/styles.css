@@ -992,3 +992,76 @@ button, select, input { font: inherit; color: inherit; }
   .h2h-team { white-space: normal; font-size: 0.9rem; line-height: 1.2; }
   .h2h-benches { grid-template-columns: 1fr; gap: 16px; }
 }
+
+/* --- Your GM: alerts and the weekly game plan, at the top of Today --- */
+.gm { display: flex; flex-direction: column; gap: 12px; margin-bottom: 28px; }
+.gm-plan { position: relative; overflow: hidden; background: linear-gradient(180deg, rgba(198, 244, 50, 0.06), rgba(198, 244, 50, 0) 140px), var(--surface); border: 1px solid rgba(198, 244, 50, 0.22); border-radius: var(--radius); padding: 18px 22px 16px; margin-bottom: 28px; }
+.gm .gm-plan { margin-bottom: 0; }
+.gm-plan.pending { border-color: var(--border); background: var(--surface); }
+.gm-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.gm-head-text { flex: 1; min-width: 0; }
+.gm-mark { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; background: var(--volt); color: var(--on-accent); font: 800 0.85rem var(--display); letter-spacing: 0.04em; flex: none; }
+.gm-plan.pending .gm-mark { background: var(--surface-3); color: var(--ink-2); }
+.gm-meta { font-size: 0.78rem; color: var(--ink-3); margin-top: 2px; }
+.gm-plan.pending .gm-meta { color: var(--ink-2); font-size: 0.9rem; }
+.gm-chip { font-size: 0.8rem; font-weight: 700; padding: 5px 10px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); color: var(--ink); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.gm-take { font-size: 1.02rem; line-height: 1.55; margin: 14px 0 6px; color: var(--ink); max-width: 72ch; }
+.gm-steps { list-style: none; margin: 10px 0 0; padding: 0; border-top: 1px solid var(--hairline); }
+.gm-step { display: flex; align-items: center; gap: 14px; padding: 12px 0; border-bottom: 1px solid var(--hairline); }
+.gm-n { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; border: 1px solid var(--baseline); font-size: 0.75rem; font-weight: 750; color: var(--ink-2); flex: none; }
+.gm-step.lineup .gm-n, .gm-step.pickup .gm-n, .gm-step.trade .gm-n { border-color: var(--volt); color: var(--volt); }
+.gm-step.injuries .gm-n { border-color: var(--warn-ink); color: var(--warn-ink); }
+.gm-step-main { flex: 1; min-width: 0; }
+.gm-step-title { font-weight: 700; line-height: 1.35; }
+.gm-step-detail { font-size: 0.85rem; color: var(--ink-2); margin-top: 3px; line-height: 1.45; }
+.gm-fig { display: flex; flex-direction: column; align-items: flex-end; line-height: 1.1; min-width: 76px; }
+.gm-fig b { font-family: var(--display); font-size: 1.35rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+.gm-fig.up b { color: var(--good); }
+.gm-fig.down b { color: var(--bad); }
+.gm-fig span { font-size: 0.68rem; font-weight: 600; color: var(--ink-2); white-space: nowrap; }
+.gm-go { flex: none; }
+.gm-foot { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; margin-top: 12px; }
+.gm-error { color: var(--bad); }
+.gm-history { margin-left: auto; font-size: 0.85rem; }
+.gm-history summary { cursor: pointer; color: var(--ink-2); font-weight: 650; }
+.gm-history ul { list-style: none; padding: 0; margin: 10px 0 0; display: flex; flex-direction: column; gap: 10px; }
+.gm-history li p { margin: 4px 0 0; line-height: 1.45; }
+.gm-history-head { display: flex; gap: 6px 12px; flex-wrap: wrap; align-items: baseline; }
+.gm-result { font-weight: 750; font-size: 0.8rem; padding: 1px 7px; border-radius: 5px; background: var(--surface-2); }
+.gm-result.win { color: var(--good); background: var(--good-wash); }
+.gm-result.loss { color: var(--bad); background: var(--bad-wash); }
+.gm-foot:has(.gm-history[open]) .gm-history { flex-basis: 100%; margin-left: 0; }
+.move-progress.indeterminate { margin-top: 14px; max-width: none; }
+.move-progress.indeterminate span { width: 35%; animation: gm-slide 1.4s ease-in-out infinite; }
+@keyframes gm-slide { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
+@media (prefers-reduced-motion: reduce) { .move-progress.indeterminate span { animation: none; width: 100%; opacity: 0.4; } }
+
+.gm-alerts { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 18px 6px; }
+.gm-alerts-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.gm-alerts ul { list-style: none; padding: 0; margin: 8px 0 0; }
+.gm-alert { display: flex; align-items: flex-start; gap: 12px; padding: 10px 0; border-top: 1px solid var(--hairline); }
+.gm-alert:first-child { border-top: 0; }
+.gm-dot { width: 9px; height: 9px; border-radius: 50%; margin-top: 6px; flex: none; background: var(--ink-3); }
+.gm-alert.act .gm-dot { background: var(--bad); box-shadow: 0 0 0 4px var(--bad-wash); }
+.gm-alert.watch .gm-dot { background: var(--warn-ink); }
+.gm-alert.seen .gm-dot { box-shadow: none; opacity: 0.6; }
+.gm-alert-main { flex: 1; min-width: 0; }
+.gm-alert-title { font-weight: 700; }
+.gm-alert.seen .gm-alert-title { color: var(--ink-2); }
+.gm-when { font-weight: 500; font-size: 0.75rem; color: var(--ink-3); margin-left: 8px; }
+.gm-alert-text { font-size: 0.88rem; color: var(--ink-2); margin-top: 2px; }
+.gm-alert-news { font-size: 0.8rem; color: var(--ink-3); margin-top: 4px; font-style: italic; }
+.tab-count { display: inline-grid; place-items: center; min-width: 17px; height: 17px; padding: 0 4px; margin-left: 6px; border-radius: 999px; background: var(--bad); color: #fff; font-size: 0.66rem; font-weight: 800; vertical-align: 2px; }
+.bottom-tabs button { position: relative; }
+.bottom-tabs .tab-count { position: absolute; top: 4px; left: calc(50% + 6px); margin: 0; }
+
+@media (max-width: 640px) {
+  .gm-plan { padding: 16px 16px 14px; }
+  .gm-head-text { flex: 1 1 calc(100% - 48px); }
+  .gm-head .gm-chip { margin-left: 48px; }
+  .gm-step { flex-wrap: wrap; gap: 8px 12px; }
+  .gm-step-main { flex-basis: calc(100% - 40px); }
+  .gm-fig { margin-left: 36px; align-items: flex-start; flex-direction: row; gap: 6px; align-items: baseline; min-width: 0; }
+  .gm-go { margin-left: auto; }
+  .gm-history { margin-left: 0; flex-basis: 100%; }
+}
